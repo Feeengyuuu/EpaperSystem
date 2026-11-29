@@ -1029,6 +1029,33 @@ def test_apply_store_metadata_prefers_schinese_name_and_cover_image():
     assert games[0]["image"] == "data:image/jpeg;base64,https://example.test/capsule.jpg"
     assert calls == [(730, "schinese"), (730, "english")]
 
+
+def test_a_store_refresh_in_tests_asks_steam_nothing_and_leaves_the_checkout_alone(monkeypatch, caplog):
+    """A test that stands in for the store facts alone still runs the studio logo lookup. With no
+    client of its own that lookup finds none, and what the plugin keeps goes to a scratch folder
+    (tests/conftest.py), not beside its code."""
+    monkeypatch.delenv("INKYPI_CACHE_DIR", raising=False)
+    plugin = _plugin()
+    beside_the_code = Path(plugin.get_plugin_dir()) / "media"
+
+    def listing():
+        return sorted((entry.name, entry.stat().st_mtime_ns) for entry in beside_the_code.iterdir()) \
+            if beside_the_code.is_dir() else []
+
+    before = listing()
+    plugin._fetch_store_appdetails = lambda app_id, language: {"name": "Counter-Strike 2"}
+    plugin._image_url_to_data_uri = lambda image_url: ""
+    games = [{"rank": 1, "app_id": 730, "name": "Counter-Strike 2", "image": ""}]
+
+    with caplog.at_level("WARNING", logger=steam_charts_module.logger.name):
+        plugin._apply_store_metadata(games, include_images=True)
+
+    kept = plugin.cache_dir(leaf="media")
+    assert beside_the_code != kept and beside_the_code not in kept.parents
+    assert listing() == before
+    assert "Steam studio logos unavailable: RuntimeError" in caplog.text
+    assert "studio_logo" not in games[0]["store"]
+
 def test_header_bar_asset_is_exact_transparent_slot():
     path = (
         Path(__file__).resolve().parents[1]

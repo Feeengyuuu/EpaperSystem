@@ -25,6 +25,7 @@ tmp_scp_test.txt
 **/.pixiv_r18_ranking_cache/
 **/.lol_info_cache/
 inkypi-weather/package/InkyPi/src/plugins/*/cache/
+inkypi-weather/package/InkyPi/src/plugins/steam_charts/media/
 inkypi-weather/package/InkyPi/src/plugins/sports_dashboard/fonts/
 **/.magazine_covers_cache/
 inkypi-weather/package/InkyPi/docs/images/readme/.cache/

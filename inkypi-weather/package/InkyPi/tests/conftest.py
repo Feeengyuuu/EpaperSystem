@@ -1,4 +1,5 @@
 import functools
+import os
 import re
 import sys
 import uuid
@@ -157,6 +158,32 @@ def _tech_pulse_extra_boards_offline(monkeypatch):
         raise RuntimeError("Tech Pulse's extra boards are offline in tests")
 
     monkeypatch.setattr(extras, "get_http_client", offline)
+
+
+@pytest.fixture(autouse=True)
+def _steam_charts_offline_and_out_of_the_checkout(monkeypatch):
+    """Steam Charts never reaches Steam in tests and keeps nothing beside its code: its loaders
+    find no client unless a test gives them one, and with no cache root set what it keeps (covers,
+    studio logos, rank state) goes under a scratch folder that the test's teardown removes. A
+    test that sets INKYPI_CACHE_DIR or the plugin's cache_dir still decides for itself."""
+    from plugins.steam_charts import steam_charts
+    from plugins.steam_charts.steam_charts import SteamCharts
+
+    def offline():
+        raise RuntimeError("Steam is offline in tests")
+
+    monkeypatch.setattr(steam_charts, "get_http_client", offline)
+    beside_the_code = SteamCharts.cache_dir
+    scratch = TEST_TMP_ROOT / f"steam-charts-{uuid.uuid4().hex}"
+
+    def cache_dir(self, *args, **kwargs):
+        if os.getenv("INKYPI_CACHE_DIR", "").strip():
+            return beside_the_code(self, *args, **kwargs)
+        with pytest.MonkeyPatch.context() as cache_root:
+            cache_root.setenv("INKYPI_CACHE_DIR", str(scratch))
+            return beside_the_code(self, *args, **kwargs)
+
+    monkeypatch.setattr(SteamCharts, "cache_dir", cache_dir)
 
 
 @pytest.fixture(autouse=True)
