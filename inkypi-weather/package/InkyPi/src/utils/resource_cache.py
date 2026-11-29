@@ -23,6 +23,7 @@ from utils.safe_image import ImageLimits, safe_open_image, safe_open_image_respo
 logger = logging.getLogger(__name__)
 _METRICS = ContextVar("resource_cache_metrics", default=None)
 _MAX_STALE = 90 * 24 * 3600
+_MISSING_RETRY = 6 * 3600
 _LIMITS = ImageLimits(max_pixels=32_000_000)
 
 
@@ -136,10 +137,10 @@ def _stale_image(cached, stat, now, max_stale, label):
     return None
 
 
-def _negative_seconds(error, default):
+def _negative_seconds(error, default, missing):
     status = getattr(getattr(error, "response", None), "status_code", None)
     if status in (404, 410) or re.search(r"\b(?:404|410)\b", str(error)):
-        return 6 * 3600
+        return max(1, missing)
     return max(1, default)
 
 
@@ -155,11 +156,15 @@ def _publish_image(path, image, now):
 
 
 def cached_resource_image(path, fetch, *, ttl, label, read_only=False,
-                          max_stale=_MAX_STALE, retry_seconds=300):
+                          max_stale=_MAX_STALE, retry_seconds=300,
+                          missing_retry_seconds=_MISSING_RETRY):
     """Read a URL-identified image or atomically replace it after a valid fetch.
 
 The callback owns network policy and returns a fully decoded image. Cancellation
 propagates; provider failures may reuse old media without changing its timestamp.
+A failed fetch is not repeated for ``retry_seconds``, or for ``missing_retry_seconds``
+when the source answered that the image does not exist (404 or 410). The second is
+long by default; a caller whose address is filled in later sets it short.
 """
     path = _safe_path(path)
     now = time.time()
@@ -196,7 +201,8 @@ propagates; provider failures may reuse old media without changing its timestamp
         record_resource_event(label, download_failures=1)
         try:
             _atomic_bytes(retry_path, json.dumps({
-                "retry_after": now + _negative_seconds(error, retry_seconds),
+                "retry_after": now + _negative_seconds(
+                    error, retry_seconds, missing_retry_seconds),
             }).encode("ascii"))
         except (OSError, ValueError):
             pass

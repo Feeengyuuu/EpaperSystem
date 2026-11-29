@@ -113,6 +113,7 @@ BATCH_LIMIT = 10
 BATCH_FAILURE_COOLDOWN_SECONDS = 5 * 60
 COVER_MAX_BYTES = 5 * 1024 * 1024
 COVER_MAX_SIZE = (960, 540)
+COVER_RETRY_SECONDS = 60
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
 AVATAR_MAX_SIZE = (256, 256)
 AVATAR_CACHE_SECONDS = 24 * 3600
@@ -3826,10 +3827,14 @@ class LiveRadar(BasePlugin):
             cover.thumbnail(COVER_MAX_SIZE, self._resampling_filter())
             return cover
 
+        # Kick keeps a channel's snapshot at one fixed address, which answers 404 until
+        # the stream that just started has produced a picture. A missing snapshot is
+        # therefore asked for again as soon as any other failed one.
         return cached_resource_image(
             self._cover_cache_path(url), fetch,
             ttl=max(30, int(cache_seconds or 90)), label="live_snapshots",
-            read_only=_THEME_RENDER_ONLY_MEDIA.get(), max_stale=10 * 60, retry_seconds=60,
+            read_only=_THEME_RENDER_ONLY_MEDIA.get(), max_stale=10 * 60,
+            retry_seconds=COVER_RETRY_SECONDS, missing_retry_seconds=COVER_RETRY_SECONDS,
         )
 
     def _load_avatar_source(self, url, cache_seconds=AVATAR_CACHE_SECONDS):

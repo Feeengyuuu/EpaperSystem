@@ -147,6 +147,34 @@ def test_not_found_backoff_is_persistent_and_expires(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
+def test_caller_decides_how_long_a_missing_image_stays_missing(tmp_path, monkeypatch):
+    path = tmp_path / "snapshot.png"
+    now = [1000.0]
+    monkeypatch.setattr(cache.time, "time", lambda: now[0])
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("media request failed with status 404")
+        return picture("blue")
+
+    def load():
+        return cache.cached_resource_image(path, fetch, ttl=1, label="live",
+                                           retry_seconds=300, missing_retry_seconds=60)
+
+    assert load() is None
+    assert json.loads(path.with_suffix(".retry.json").read_text())["retry_after"] == 1060
+    now[0] = 1059
+    assert load() is None
+    assert len(calls) == 1
+    now[0] = 1061
+    image = load()
+    assert image.getpixel((0, 0)) == (0, 0, 255, 255)
+    image.close()
+    assert len(calls) == 2
+
+
 def test_cleanup_preserves_active_media_and_unrelated_files(tmp_path, monkeypatch):
     monkeypatch.setattr(cache.time, "time", lambda: 2000)
     files = [seed(tmp_path / f"cover_{i:024x}.png", 100 + i) for i in range(6)]

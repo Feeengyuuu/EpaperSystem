@@ -1772,6 +1772,53 @@ def test_live_cover_is_refetched_at_exact_snapshot_ttl(monkeypatch, tmp_path):
     assert calls == [url, url]
 
 
+def test_live_cover_missing_when_the_stream_starts_is_fetched_once_it_exists(monkeypatch, tmp_path):
+    """Kick answers 404 at a channel's fixed thumbnail address until the stream has made one."""
+    import requests
+
+    plugin = _plugin()
+    plugin._cache_dir = lambda: tmp_path
+    buffer = BytesIO()
+    Image.new("RGB", (32, 18), (24, 180, 240)).save(buffer, "JPEG")
+    now = [1000.0]
+    statuses = [404, 200]
+    calls = []
+
+    class FakeResponse:
+        headers = {}
+
+        def __init__(self, status_code):
+            self.status_code = status_code
+
+        def raise_for_status(self):
+            if self.status_code != 200:
+                raise requests.HTTPError(f"{self.status_code} Client Error", response=self)
+
+        def iter_content(self, chunk_size):
+            yield buffer.getvalue()
+
+        def close(self):
+            return None
+
+    class FakeSession:
+        trust_env = False
+
+        def get(self, url, timeout, headers, stream=False):
+            calls.append(url)
+            return FakeResponse(statuses[len(calls) - 1])
+
+    monkeypatch.setattr(live_radar_module, "get_http_session", lambda: FakeSession())
+    monkeypatch.setattr(live_radar_module.time, "time", lambda: now[0])
+    url = "https://web.kick.com/api/v1/channels/119117173/thumbnail.jpeg?height=480"
+
+    assert plugin._load_cover_source(url, 90) is None
+    now[0] += 300
+    cover = plugin._load_cover_source(url, 90)
+
+    assert cover is not None and cover.size == (32, 18)
+    assert calls == [url, url]
+
+
 def test_snapshot_default_is_sixty_seconds_independent_of_status_cache(monkeypatch):
     plugin = _plugin()
     _memory_cache(plugin)
