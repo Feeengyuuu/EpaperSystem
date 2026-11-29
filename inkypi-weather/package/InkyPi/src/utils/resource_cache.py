@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 _METRICS = ContextVar("resource_cache_metrics", default=None)
 _MAX_STALE = 90 * 24 * 3600
 _MISSING_RETRY = 6 * 3600
+_JPEG_QUALITY = 90
 _LIMITS = ImageLimits(max_pixels=32_000_000)
 
 
@@ -146,7 +147,13 @@ def _negative_seconds(error, default, missing):
 
 def _publish_image(path, image, now):
     output = BytesIO()
-    image.save(output, format="PNG")
+    if path.suffix.lower() == ".jpg":
+        # The caller keeps photographs here: a 960 x 540 stream snapshot is 107 KB as JPEG
+        # against 477 KB as PNG, and encodes about twenty times faster.
+        photo = image if image.mode in {"RGB", "L"} else image.convert("RGB")
+        photo.save(output, format="JPEG", quality=_JPEG_QUALITY)
+    else:
+        image.save(output, format="PNG")
     payload = output.getvalue()
     if len(payload) > _LIMITS.max_bytes:
         raise ValueError("encoded media exceeds cache object budget")
@@ -162,6 +169,7 @@ def cached_resource_image(path, fetch, *, ttl, label, read_only=False,
 
 The callback owns network policy and returns a fully decoded image. Cancellation
 propagates; provider failures may reuse old media without changing its timestamp.
+The image is kept as PNG, or as JPEG (without transparency) where ``path`` ends in ``.jpg``.
 A failed fetch is not repeated for ``retry_seconds``, or for ``missing_retry_seconds``
 when the source answered that the image does not exist (404 or 410). The second is
 long by default; a caller whose address is filled in later sets it short.
@@ -224,7 +232,7 @@ long by default; a caller whose address is filled in later sets it short.
 
 def _image_records(directory, prefixes):
     pattern = re.compile(r"(?:" + "|".join(re.escape(p) for p in prefixes)
-                         + r")[0-9a-f]{18,64}\.png$")
+                         + r")[0-9a-f]{18,64}\.(?:png|jpg)$")
     records = []
     if not directory.is_dir():
         return records

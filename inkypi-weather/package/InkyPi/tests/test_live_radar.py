@@ -1726,7 +1726,10 @@ def test_load_cover_source_uses_shared_session_headers_and_cache(monkeypatch, tm
     ]
     assert response.closed is True
     assert calls[0]["headers"]["Referer"] == "https://live.bilibili.com/"
-    assert list(tmp_path.glob("cover_*.png"))
+    # A snapshot is a photograph: kept as JPEG it is a fifth of its PNG on the SD card.
+    stored = list(tmp_path.glob("cover_*"))
+    assert [path.suffix for path in stored] == [".jpg"]
+    assert stored[0].read_bytes()[:3] == bytes([0xFF, 0xD8, 0xFF])
 
 
 def test_live_cover_is_refetched_at_exact_snapshot_ttl(monkeypatch, tmp_path):
@@ -2039,7 +2042,7 @@ def test_theme_only_render_reads_stale_cover_and_avatar_disk_cache_without_http(
     )
     cover_color = (31, 101, 181)
     avatar_color = (211, 61, 101)
-    Image.new("RGB", (160, 90), cover_color).save(plugin._cover_cache_path(cover_url), "PNG")
+    Image.new("RGB", (160, 90), cover_color).save(plugin._cover_cache_path(cover_url))
     Image.new("RGB", (64, 64), avatar_color).save(plugin._avatar_cache_path(avatar_url), "PNG")
     stale_time = time.time() - 7 * 24 * 60 * 60
     os.utime(plugin._cover_cache_path(cover_url), (stale_time, stale_time))

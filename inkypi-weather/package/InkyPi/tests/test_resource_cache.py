@@ -175,6 +175,45 @@ def test_caller_decides_how_long_a_missing_image_stays_missing(tmp_path, monkeyp
     assert len(calls) == 2
 
 
+def test_a_jpg_cache_path_keeps_a_photo_as_jpeg(tmp_path):
+    path = tmp_path / "cover_photo.jpg"
+
+    cache.cached_resource_image(path, lambda: Image.new("RGB", (64, 36), (24, 180, 240)),
+                                ttl=1000, label="test").close()
+
+    assert path.read_bytes()[:3] == bytes([0xFF, 0xD8, 0xFF])
+
+    def fail():
+        pytest.fail("the stored photo was not reused")
+
+    again = cache.cached_resource_image(path, fail, ttl=1000, label="test")
+    assert again.size == (64, 36) and again.mode == "RGB"
+    again.close()
+
+
+def test_a_jpg_cache_path_drops_the_transparency_it_cannot_hold(tmp_path):
+    path = tmp_path / "cover_alpha.jpg"
+
+    cache.cached_resource_image(path, picture, ttl=1000, label="test").close()
+
+    with Image.open(path) as stored:
+        assert stored.format == "JPEG" and stored.mode == "RGB"
+
+
+def test_cleanup_bounds_jpg_media_as_it_does_png(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache.time, "time", lambda: 2000)
+    for index in range(6):
+        path = tmp_path / f"cover_{index:024x}.jpg"
+        Image.new("RGB", (12, 8), "red").save(path)
+        os.utime(path, (100 + index, 100 + index))
+
+    result = cache.prune_resource_images(tmp_path, prefixes=("cover_",), max_files=2,
+        max_bytes=1_000_000, max_age=86400, label="test")
+
+    assert result["files"] == 2 and result["evicted_files"] == 4
+    assert len(list(tmp_path.glob("cover_*.jpg"))) == 2
+
+
 def test_cleanup_preserves_active_media_and_unrelated_files(tmp_path, monkeypatch):
     monkeypatch.setattr(cache.time, "time", lambda: 2000)
     files = [seed(tmp_path / f"cover_{i:024x}.png", 100 + i) for i in range(6)]
@@ -272,7 +311,9 @@ def test_live_cleanup_protects_current_room_urls(tmp_path):
     plugin = LiveRadar({"id": "live_radar"})
     plugin._cache_dir = lambda: tmp_path
     url = "https://example.com/active.jpg"
-    current = seed(plugin._cover_cache_path(url), 1)
+    current = plugin._cover_cache_path(url)
+    Image.new("RGB", (12, 8), "red").save(current)
+    os.utime(current, (1, 1))
     for i in range(105):
         seed(tmp_path / f"cover_{i:024x}.png", 100 + i)
     plugin._maintain_resource_images([{"cover": url}])

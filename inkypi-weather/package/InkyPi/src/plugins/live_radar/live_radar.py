@@ -3810,7 +3810,8 @@ class LiveRadar(BasePlugin):
 
     def _cover_cache_path(self, url):
         digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()[:24]
-        return self._cache_dir() / f"cover_{digest}.png"
+        # Kept as JPEG: a dozen snapshots are rewritten on every refresh.
+        return self._cache_dir() / f"cover_{digest}.jpg"
 
     def _avatar_cache_path(self, url):
         digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()[:24]
