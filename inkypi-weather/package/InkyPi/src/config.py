@@ -31,6 +31,7 @@ _VEHICLE_STATUS_THREE_HOUR_REFRESH_MIGRATION = (
 _MAGAZINE_HISTORICAL_LIBRARY_MIGRATION = "magazine_historical_library_v1"
 _RUNTIME_BALANCE_CADENCE_MIGRATION = "runtime_balance_cadence_v1"
 _RUNTIME_BALANCE_SOFT_THRESHOLD_MIGRATION = "runtime_balance_soft_threshold_v1"
+_RUNTIME_BALANCE_DEFAULT_SOFT_THRESHOLD_MIGRATION = "runtime_balance_soft_threshold_v2"
 _LIVERADAR_DOUYU_CAKE_MIGRATION = "liveradar_douyu_4067868_v1"
 _LIVERADAR_DOUYU_CAKE_UUID_SHA256_PREFIX = "14c36f0ef259f0b5"
 _LIVERADAR_DOUYU_CAKE_STRUCTURAL_GENERATION = 1
@@ -197,6 +198,8 @@ _RUNTIME_BALANCE_LEGACY_INTERVAL_SECONDS = 5 * 60
 _RUNTIME_BALANCE_SOFT_THRESHOLD_KEY = "background_cache_refresh_min_available_mb"
 _RUNTIME_BALANCE_LEGACY_SOFT_THRESHOLD_MB = 200
 _RUNTIME_BALANCE_SOFT_THRESHOLD_MB = 175
+# What the scheduler uses when nothing is saved (DEFAULT_BACKGROUND_CACHE_REFRESH_MIN_AVAILABLE_MB).
+_RUNTIME_BALANCE_DEFAULT_SOFT_THRESHOLD_MB = 150
 _RUNTIME_BALANCE_CADENCE_TARGETS = (
     (
         "d45cd9dc716240bea25e3eb77aef406d",
@@ -313,6 +316,10 @@ class Config:
             isinstance(initial_migrations, Mapping)
             and initial_migrations.get(_RUNTIME_BALANCE_CADENCE_MIGRATION) is True
         )
+        soft_threshold_canary_preexisting = (
+            isinstance(initial_migrations, Mapping)
+            and initial_migrations.get(_RUNTIME_BALANCE_SOFT_THRESHOLD_MIGRATION) is True
+        )
         self.plugins_list = self.read_plugins_list()
         self.playlist_manager = self.load_playlist_manager()
         self.refresh_info = self.load_refresh_info()
@@ -334,6 +341,9 @@ class Config:
         self._migrate_runtime_balance_cadences()
         self._migrate_runtime_balance_soft_threshold(
             cadence_marker_preexisting=cadence_marker_preexisting,
+        )
+        self._migrate_runtime_balance_soft_threshold_to_default(
+            canary_marker_preexisting=soft_threshold_canary_preexisting,
         )
         self._repair_legacy_sports_live_refresh_settings()
         self._migrate_missing_sports_background_live_refresh_setting()
@@ -911,6 +921,44 @@ class Config:
             "| previous_mb: %s | current_mb: %s",
             current,
             _RUNTIME_BALANCE_SOFT_THRESHOLD_MB,
+        )
+
+    def _migrate_runtime_balance_soft_threshold_to_default(self, *, canary_marker_preexisting):
+        """Finish the admission canary: the 175 MiB it left becomes the default 150.
+
+        Below this threshold background refreshes are admitted a minute apart. On the
+        device available memory sat just under 175 MiB (median 164 on 2026-11-29), so that
+        spacing applied 79 % of the time and every page refreshed 7 to 9 minutes later than
+        its interval, with the worker idle half the time. Only a 175 the canary itself
+        recorded on an earlier start is changed; any other value is the operator's.
+        """
+
+        if canary_marker_preexisting is not True:
+            return
+        migrations = self.get_config(_RUNTIME_MIGRATIONS_KEY, default={})
+        if (
+            not isinstance(migrations, Mapping)
+            or migrations.get(_RUNTIME_BALANCE_SOFT_THRESHOLD_MIGRATION) is not True
+            or migrations.get(_RUNTIME_BALANCE_DEFAULT_SOFT_THRESHOLD_MIGRATION) is True
+        ):
+            return
+        current = self.get_config(_RUNTIME_BALANCE_SOFT_THRESHOLD_KEY, default=None)
+        if type(current) is not int or current != _RUNTIME_BALANCE_SOFT_THRESHOLD_MB:
+            return
+
+        migration_state = _detach_json(migrations)
+        migration_state[_RUNTIME_BALANCE_DEFAULT_SOFT_THRESHOLD_MIGRATION] = True
+        self.update_config(
+            {
+                _RUNTIME_BALANCE_SOFT_THRESHOLD_KEY: _RUNTIME_BALANCE_DEFAULT_SOFT_THRESHOLD_MB,
+                _RUNTIME_MIGRATIONS_KEY: migration_state,
+            }
+        )
+        logger.warning(
+            "Migrated the background refresh soft threshold. "
+            "| previous_mb: %s | current_mb: %s",
+            current,
+            _RUNTIME_BALANCE_DEFAULT_SOFT_THRESHOLD_MB,
         )
 
     def _repair_legacy_sports_live_refresh_settings(self):

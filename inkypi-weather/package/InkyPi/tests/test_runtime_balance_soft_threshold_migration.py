@@ -11,6 +11,7 @@ from config import Config  # noqa: E402
 
 
 MIGRATION_ID = "runtime_balance_soft_threshold_v1"
+SECOND_STEP_MIGRATION_ID = "runtime_balance_soft_threshold_v2"
 CADENCE_MIGRATION_ID = "runtime_balance_cadence_v1"
 SOFT_THRESHOLD_KEY = "background_cache_refresh_min_available_mb"
 
@@ -138,3 +139,71 @@ def test_exact_200_without_cadence_phase_marker_does_not_write(monkeypatch, tmp_
     assert config.get_config(SOFT_THRESHOLD_KEY) == 200
     assert restarted.get_config(SOFT_THRESHOLD_KEY) == 200
     assert config.get_config("runtime_migrations") == {"existing_migration_v1": True}
+
+
+def test_startup_lowers_the_canary_175_mib_to_the_default_150(monkeypatch, tmp_path):
+    original = _document(
+        threshold=175,
+        migrations={CADENCE_MIGRATION_ID: True, MIGRATION_ID: True},
+    )
+    config, config_path = _write_and_load(monkeypatch, tmp_path, original)
+
+    saved = json.loads(config_path.read_text(encoding="utf-8"))
+    expected = copy.deepcopy(original)
+    expected[SOFT_THRESHOLD_KEY] = 150
+    expected["runtime_migrations"][SECOND_STEP_MIGRATION_ID] = True
+    expected["config_revision"] = 71
+    assert saved == expected
+    assert config.get_config(SOFT_THRESHOLD_KEY) == 150
+    backup = json.loads(
+        config_path.with_name("device.lkg.2.json").read_text(encoding="utf-8")
+    )
+    assert backup == original
+
+
+def test_second_step_marker_preserves_a_later_operator_choice(monkeypatch, tmp_path):
+    document = _document(
+        threshold=175,
+        migrations={
+            CADENCE_MIGRATION_ID: True, MIGRATION_ID: True, SECOND_STEP_MIGRATION_ID: True,
+        },
+    )
+    config, config_path = _write_and_load(monkeypatch, tmp_path, document)
+
+    assert config_path.read_bytes() == json.dumps(document).encode("utf-8")
+    assert config.get_config(SOFT_THRESHOLD_KEY) == 175
+
+
+def test_second_step_leaves_every_value_the_canary_did_not_set(monkeypatch, tmp_path):
+    for threshold in (None, 150, 200, 175.0, "175", True):
+        directory = tmp_path / str(threshold).replace(".", "_")
+        directory.mkdir()
+        document = _document(
+            threshold=threshold,
+            migrations={CADENCE_MIGRATION_ID: True, MIGRATION_ID: True},
+        )
+        config, config_path = _write_and_load(monkeypatch, directory, document)
+
+        assert config_path.read_bytes() == json.dumps(document).encode("utf-8")
+        assert SECOND_STEP_MIGRATION_ID not in config.get_config("runtime_migrations", default={})
+
+
+def test_a_175_the_canary_never_recorded_is_the_operators_own(monkeypatch, tmp_path):
+    document = _document(threshold=175, migrations={CADENCE_MIGRATION_ID: True})
+    config, config_path = _write_and_load(monkeypatch, tmp_path, document)
+
+    assert config_path.read_bytes() == json.dumps(document).encode("utf-8")
+    assert config.get_config(SOFT_THRESHOLD_KEY) == 175
+
+
+def test_the_two_steps_take_two_startups(monkeypatch, tmp_path):
+    document = _document(threshold=200, migrations={CADENCE_MIGRATION_ID: True})
+    first, _config_path = _write_and_load(monkeypatch, tmp_path, document)
+
+    assert first.get_config(SOFT_THRESHOLD_KEY) == 175
+    assert SECOND_STEP_MIGRATION_ID not in first.get_config("runtime_migrations")
+
+    second = Config()
+
+    assert second.get_config(SOFT_THRESHOLD_KEY) == 150
+    assert second.get_config("runtime_migrations")[SECOND_STEP_MIGRATION_ID] is True
