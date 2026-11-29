@@ -46,6 +46,7 @@ def _run_cadence_scenario(
     provider_seconds = 5
     panel_seconds = 60
     writes = []
+    written = []
     renders = []
     receipt_ids = set()
 
@@ -65,6 +66,7 @@ def _run_cadence_scenario(
                 changed_at=now().isoformat(),
             )
             writes.append(began)
+            written.append((logical_target["instance_uuid"], began))
             return SimpleNamespace(commit_id=commit, committed_at=now().isoformat(), hardware_written=True)
 
     cadences = {
@@ -79,6 +81,7 @@ def _run_cadence_scenario(
         entry["refresh"] = {"scheduled": cadence} if isinstance(cadence, str) else {"interval": cadence}
         entry["instance_uuid"] = f"{index:032x}"
         entries.append(entry)
+    pages = {entry["instance_uuid"]: entry["plugin_id"] for entry in entries}
     playlist = _runtime_playlist(*entries)
     monkeypatch.setattr(sys.modules[type(playlist).__module__], "random", random.Random(0))
     config = RuntimeDeviceConfig(tmp_path, [playlist])
@@ -164,6 +167,8 @@ def _run_cadence_scenario(
         },
         "render_starts": data,
         "write_starts": writes,
+        "cadences": cadences,
+        "written_pages": [(pages[instance_uuid], began) for instance_uuid, began in written],
         "write_gap_seconds": [min(write_gaps), max(write_gaps)],
         "probe_metrics": getattr(task, "_cadence_probe_metrics", {}),
         "prepared_commit_count": len(receipt_ids),
@@ -279,3 +284,19 @@ def test_current_28_refresh_schedules_recover_through_a_virtual_day(tmp_path, mo
     monkeypatch.setitem(virtual_day.CADENCES, "live_radar", 300)
     monkeypatch.setitem(virtual_day.CADENCES, "simple_calendar", 3600)
     virtual_day.test_actual_28_cadences_complete_a_virtual_day(tmp_path, monkeypatch, pressure=True)
+
+
+def test_a_page_goes_on_the_panel_with_data_fetched_during_the_rotation_before_it(tmp_path, monkeypatch):
+    result = _run_cadence_scenario(tmp_path, monkeypatch)
+    fetched = result["render_starts"]
+    ages = {}
+    for page, shown in result["written_pages"][1:]:  # the first page of a round is not known ahead
+        cadence = result["cadences"][page]
+        if not 300 < cadence <= 3600:
+            continue
+        before = [began for name, began in fetched if name == page and began <= shown]
+        ages.setdefault(page, []).append(shown - max(before) if before else float("inf"))
+    print({page: max(values) for page, values in ages.items()})
+    assert len(ages) >= 8
+    # One rotation (300 s) plus the two minutes before a write in which no long job may start.
+    assert {page: max(values) for page, values in ages.items() if max(values) > 300 + 120 + 30} == {}

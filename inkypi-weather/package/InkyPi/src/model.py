@@ -235,6 +235,26 @@ class PlaylistManager:
             playlist = self._determine_active_playlist_locked(current_datetime)
             return self._snapshot_playlist(playlist) if playlist else None
 
+    def peek_next_active_instance(
+        self,
+        current_datetime,
+        eligible_instance_uuids=None,
+    ) -> PlaylistSelectionSnapshot | None:
+        """The instance the next automatic rotation would show; nothing is reserved or rotated."""
+        eligible_instance_uuids = self._normalize_eligible_instance_uuids(
+            eligible_instance_uuids
+        )
+        with self._lock:
+            playlist = self._determine_active_playlist_locked(current_datetime)
+            instance = (
+                None
+                if playlist is None
+                else playlist.upcoming_rotation_member(eligible_instance_uuids)
+            )
+            if instance is None:
+                return None
+            return PlaylistSelectionSnapshot(playlist.name, instance.snapshot())
+
     def select_next_active_instance(
         self,
         current_datetime,
@@ -1337,6 +1357,25 @@ class Playlist:
             plugin
             for plugin in self.plugins
             if self._plugin_rotation_key(plugin) == reserved_key
+        )
+
+    def upcoming_rotation_member(self, eligible_instance_uuids=None):
+        """The member the next automatic reservation would pick, read without reserving it.
+
+        None while the round has nobody left for it: the next round is shuffled only when it
+        starts, so its first member cannot be known ahead.
+        """
+        eligible = (
+            None if eligible_instance_uuids is None else frozenset(eligible_instance_uuids)
+        )
+        key = self._plugin_rotation_reserved_key
+        if key not in self.plugin_rotation_queue or (
+            eligible is not None and key not in eligible
+        ):
+            key = self._select_rotation_reservation_key(eligible)
+        return next(
+            (plugin for plugin in self.plugins if self._plugin_rotation_key(plugin) == key),
+            None,
         )
 
     def is_rotation_reservation_current(self, instance_uuid):

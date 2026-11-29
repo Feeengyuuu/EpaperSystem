@@ -978,6 +978,85 @@ class TestPlaylistManagerSchedulerSnapshots:
             "three-uuid",
         ]
 
+    def test_the_page_shown_next_can_be_asked_for_without_reserving_it(self):
+        manager = self._manager(
+            self._playlist(
+                "Default",
+                plugins=[
+                    self._plugin("One", instance_uuid="one-uuid"),
+                    self._plugin("Two", instance_uuid="two-uuid"),
+                    self._plugin("Three", instance_uuid="three-uuid"),
+                ],
+                current_plugin_index=0,
+                plugin_rotation_queue=["two-uuid", "three-uuid"],
+                plugin_rotation_pool=["one-uuid", "two-uuid", "three-uuid"],
+                plugin_rotation_recent_history=["one-uuid"],
+            ),
+            active_playlist="Default",
+        )
+        now = datetime(2026, 11, 29, 12, 0)
+        before = self._rotation_state(manager)
+        ready = frozenset({"one-uuid", "three-uuid"})
+
+        upcoming = manager.peek_next_active_instance(now, ready)
+
+        # Two has nothing to show yet, so Three is next: what a reservation then picks too.
+        assert upcoming.instance.instance_uuid == "three-uuid"
+        assert upcoming.playlist_name == "Default"
+        assert self._rotation_state(manager) == before
+        assert manager.validate_rotation_reservation("three-uuid", expected_playlist_name="Default") is False
+        reserved = manager.reserve_next_active_instance(
+            now, latest_refresh=None, interval_seconds=0, eligible_instance_uuids=ready,
+        )
+        assert reserved.instance.instance_uuid == "three-uuid"
+
+    def test_the_page_shown_next_is_the_one_already_reserved(self):
+        manager = self._manager(
+            self._playlist(
+                "Default",
+                plugins=[
+                    self._plugin("One", instance_uuid="one-uuid"),
+                    self._plugin("Two", instance_uuid="two-uuid"),
+                    self._plugin("Three", instance_uuid="three-uuid"),
+                ],
+                current_plugin_index=0,
+                plugin_rotation_queue=["two-uuid", "three-uuid"],
+                plugin_rotation_pool=["one-uuid", "two-uuid", "three-uuid"],
+                plugin_rotation_recent_history=["one-uuid"],
+            ),
+            active_playlist="Default",
+        )
+        now = datetime(2026, 11, 29, 12, 0)
+        manager.reserve_next_active_instance(
+            now, latest_refresh=None, interval_seconds=0,
+            eligible_instance_uuids=frozenset({"three-uuid"}),
+        )
+
+        upcoming = manager.peek_next_active_instance(now, frozenset({"two-uuid", "three-uuid"}))
+
+        assert upcoming.instance.instance_uuid == "three-uuid"
+
+    def test_the_page_shown_next_is_unknown_before_a_round_is_shuffled(self):
+        manager = self._manager(
+            self._playlist(
+                "Default",
+                plugins=[
+                    self._plugin("One", instance_uuid="one-uuid"),
+                    self._plugin("Two", instance_uuid="two-uuid"),
+                ],
+                current_plugin_index=1,
+                plugin_rotation_queue=[],
+                plugin_rotation_pool=["one-uuid", "two-uuid"],
+                plugin_rotation_recent_history=["two-uuid", "one-uuid"],
+            ),
+            active_playlist="Default",
+        )
+        before = self._rotation_state(manager)
+
+        assert manager.peek_next_active_instance(datetime(2026, 11, 29, 12, 0), None) is None
+        assert manager.peek_next_active_instance(datetime(2026, 11, 29, 12, 0), frozenset()) is None
+        assert self._rotation_state(manager) == before
+
     def test_select_next_active_all_ineligible_preserves_rotation_state(self):
         manager = self._manager(
             self._playlist(

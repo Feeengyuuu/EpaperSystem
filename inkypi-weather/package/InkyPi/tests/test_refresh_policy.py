@@ -1636,3 +1636,89 @@ def test_candidate_order_uses_absolute_instants_across_fall_fold():
 
     assert due_order.candidate == first_instant
     assert attempt_order.candidate == first_attempt
+
+
+SHOWN_NEXT_NOW = datetime(2026, 11, 29, 12, tzinfo=UTC)
+FORTY_PAGES = refresh_policy.display_freshness(None, 300, 40)
+
+
+def _fetched(minutes_ago: float) -> InstanceRuntimeState:
+    return InstanceRuntimeState(data=_lane(success=SHOWN_NEXT_NOW - timedelta(minutes=minutes_ago)))
+
+
+def test_data_of_the_page_shown_next_is_due_once_it_is_one_rotation_old():
+    instance = _instance(refresh={"interval": 1800})
+
+    assert evaluate_data_due(instance, _fetched(6), True, SHOWN_NEXT_NOW).candidate is None
+    candidate = evaluate_data_due(
+        instance, _fetched(6), True, SHOWN_NEXT_NOW, display_freshness=FORTY_PAGES,
+    ).candidate
+
+    assert candidate.reason is DueReason.INTERVAL
+    assert candidate.due_since == SHOWN_NEXT_NOW - timedelta(minutes=1)
+    assert candidate.precedes_display is True
+
+
+def test_data_newer_than_one_rotation_waits_even_when_its_page_is_next():
+    instance = _instance(refresh={"interval": 1800})
+
+    evaluation = evaluate_data_due(
+        instance, _fetched(2), True, SHOWN_NEXT_NOW, display_freshness=FORTY_PAGES,
+    )
+
+    assert evaluation.candidate is None
+    assert evaluation.next_due_at == SHOWN_NEXT_NOW + timedelta(minutes=3)
+
+
+def test_a_cadence_slower_than_an_hour_is_not_shortened_for_its_display():
+    # A long interval is how a provider's quota or cost is kept.
+    instance = _instance(refresh={"interval": 3 * 3600})
+
+    evaluation = evaluate_data_due(
+        instance, _fetched(30), True, SHOWN_NEXT_NOW, display_freshness=FORTY_PAGES,
+    )
+
+    assert evaluation.candidate is None
+    assert evaluation.next_due_at == SHOWN_NEXT_NOW + timedelta(minutes=150)
+
+
+def test_display_freshness_never_lengthens_a_shorter_interval():
+    instance = _instance(refresh={"interval": 120})
+
+    candidate = evaluate_data_due(
+        instance, _fetched(3), True, SHOWN_NEXT_NOW, display_freshness=FORTY_PAGES,
+    ).candidate
+
+    assert candidate.due_since == SHOWN_NEXT_NOW - timedelta(minutes=1)
+
+
+def test_the_page_shown_next_goes_before_data_that_has_waited_longer():
+    waiting = _candidate("waiting", due_since=SHOWN_NEXT_NOW - timedelta(minutes=20))
+    shown_next = replace(
+        _candidate("shown-next", due_since=SHOWN_NEXT_NOW - timedelta(minutes=1)),
+        precedes_display=True,
+    )
+
+    decision = choose_refresh_candidate(
+        [waiting, shown_next], [],
+        tier=ResourceTier.HEALTHY, state=AdmissionState(),
+        now_monotonic=1000.0, thresholds=ResourceThresholds(),
+    )
+
+    assert decision.candidate == shown_next
+
+
+def test_the_freshness_window_is_one_rotation_step_for_pages_refreshed_at_least_hourly():
+    assert FORTY_PAGES == refresh_policy.DisplayFreshness(window_seconds=300.0, max_interval_seconds=3600.0)
+
+
+def test_a_page_shown_more_often_than_its_interval_asks_keeps_that_interval():
+    # Two pages come round every ten minutes: fetching a half-hourly page at each showing
+    # would triple what its owner asked for. With one page, "next" is the page on the panel.
+    instance = _instance(refresh={"interval": 1800})
+    for pages in (1, 2):
+        few = refresh_policy.display_freshness(None, 300, pages)
+        assert few.max_interval_seconds == 300 * pages
+        assert evaluate_data_due(instance, _fetched(6), True, SHOWN_NEXT_NOW, display_freshness=few).candidate is None
+    seven = refresh_policy.display_freshness(None, 300, 7)
+    assert evaluate_data_due(instance, _fetched(6), True, SHOWN_NEXT_NOW, display_freshness=seven).candidate is not None

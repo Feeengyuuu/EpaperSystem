@@ -8,12 +8,13 @@ import pytest
 
 from model import PluginInstanceSnapshot
 from runtime.refresh_contracts import CommandSource, RefreshIntent
-from runtime.refresh_policy import AdmissionState, DueCandidate, DueReason, ResourceTier
+from runtime.refresh_policy import AdmissionState, DueCandidate, DueReason, ResourceTier, display_freshness
 from runtime.refresh_planning import plan_candidate
 from runtime.runtime_state import InstanceRuntimeState, PresentationRequestState, RefreshLane, RefreshLaneState
 
 
 NOW = datetime(2026, 9, 4, 12, tzinfo=timezone.utc)
+FORTY_PAGES = display_freshness(None, 300, 40)
 
 
 def candidate(lane=RefreshLane.DATA, *, identity="page-a", attempted=None):
@@ -245,3 +246,50 @@ def test_an_older_or_missing_live_success_leaves_the_data_cadence_alone():
                                    now=NOW)
     missing = collect_due_candidates([_sports_input(data_ago=timedelta(minutes=20), live_ago=None)], now=NOW)
     assert len(older.data) == 1 and len(missing.data) == 1
+
+
+def _half_hourly_page(*, fetched_ago=timedelta(seconds=400), **capabilities):
+    from runtime.refresh_planning import InstanceDueInput
+
+    page = replace(candidate().instance, refresh=MappingProxyType({"interval": 1800}))
+    state = InstanceRuntimeState(data=RefreshLaneState(last_success_at=(NOW - fetched_ago).isoformat()))
+    return InstanceDueInput(instance=page, state=state, has_cache=True, **capabilities)
+
+
+def test_the_page_shown_next_has_its_data_made_current_before_it_shows():
+    from runtime.refresh_planning import collect_due_candidates
+
+    # Fetched 400 s ago on a half-hour interval: nothing to do unless the page is next.
+    assert not collect_due_candidates([_half_hourly_page()], now=NOW, display_freshness=FORTY_PAGES).data
+    shown_next = collect_due_candidates(
+        [_half_hourly_page(precedes_display=True)], now=NOW, display_freshness=FORTY_PAGES,
+    )
+    assert [entry.precedes_display for entry in shown_next.data] == [True]
+    # With no window the saved interval alone decides, whichever page is next.
+    assert not collect_due_candidates([_half_hourly_page(precedes_display=True)], now=NOW).data
+
+
+def test_a_page_with_its_own_presentation_step_keeps_its_data_cadence():
+    from runtime.refresh_planning import collect_due_candidates
+
+    # Its presentation step already prepares what goes on the panel; its data is a bank to refill.
+    banked = _half_hourly_page(precedes_display=True, presentation_enabled=True)
+
+    assert not collect_due_candidates([banked], now=NOW, display_freshness=FORTY_PAGES).data
+
+
+@pytest.mark.parametrize("saved,window", [
+    (None, 300.0), (120, 120.0), ("90", 90.0), ("soon", 300.0), (True, 300.0),
+    (float("nan"), 300.0), (float("inf"), 300.0),
+])
+def test_the_freshness_window_is_one_rotation_step_unless_another_is_saved(saved, window):
+    from runtime.refresh_policy import display_freshness
+
+    assert display_freshness(saved, 300, 40).window_seconds == window
+
+
+@pytest.mark.parametrize("saved", [0, -5, "0"])
+def test_a_saved_window_of_zero_or_less_switches_the_early_refresh_off(saved):
+    from runtime.refresh_policy import display_freshness
+
+    assert display_freshness(saved, 300, 40) is None

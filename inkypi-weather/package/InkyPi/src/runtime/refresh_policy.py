@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 
 _SCHEDULE_LOOKBACK_DAYS = 8
+# The page shown next gets current data only where its owner asked for a refresh at least
+# hourly. A slower interval is how a provider's quota or cost is kept, and is left as saved.
+DISPLAY_FRESHNESS_MAX_INTERVAL_SECONDS = 3600.0
 
 
 class DueReason(str, Enum):
@@ -57,6 +60,8 @@ class DueCandidate:
     last_attempt_at: datetime | None
     requires_displayed_instance: bool = False
     is_displayed_instance: bool = False
+    # Data of the page the rotation shows next: its first attempt goes before other data.
+    precedes_display: bool = False
 
 
 @dataclass(frozen=True)
@@ -375,6 +380,36 @@ def choose_refresh_candidate(
     return AdmissionDecision(None, state)
 
 
+@dataclass(frozen=True)
+class DisplayFreshness:
+    """How current the data of the page the rotation shows next is kept."""
+
+    # Its data is due once it is this old.
+    window_seconds: float
+    # Only where the page's own interval is no longer than this.
+    max_interval_seconds: float
+
+
+def display_freshness(configured, cycle_seconds: float, page_count: int) -> DisplayFreshness | None:
+    """The window for the page shown next: one rotation step unless
+    ``pre_display_data_freshness_seconds`` is saved; zero or less switches it off.
+
+    A page shown more often than its interval asks would be fetched at every showing, so
+    the interval may be no longer than the whole rotation takes: with one page, "next" is
+    the page already on the panel.
+    """
+    try:
+        window = float(cycle_seconds if configured is None or isinstance(configured, bool) else configured)
+    except (TypeError, ValueError):
+        window = float(cycle_seconds)
+    if not math.isfinite(window):
+        window = float(cycle_seconds)
+    if window <= 0:
+        return None
+    rotation_seconds = float(cycle_seconds) * max(1, int(page_count))
+    return DisplayFreshness(window, min(DISPLAY_FRESHNESS_MAX_INTERVAL_SECONDS, rotation_seconds))
+
+
 def evaluate_data_due(
     instance: PluginInstanceSnapshot,
     runtime_state: InstanceRuntimeState,
@@ -382,8 +417,13 @@ def evaluate_data_due(
     now: datetime,
     *,
     first_due_since: datetime | None = None,
+    display_freshness: DisplayFreshness | None = None,
 ) -> DueEvaluation:
-    """Evaluate ordinary data cadence from immutable caller-supplied facts."""
+    """Evaluate ordinary data cadence from immutable caller-supplied facts.
+
+    ``display_freshness`` is given for the page the rotation shows next: its data is then
+    due once it is as old as the window, sooner than its interval.
+    """
     invalid_fields: list[str] = []
     data_state = runtime_state.data
     last_success = _parse_lane_time(data_state.last_success_at, now)
@@ -399,6 +439,11 @@ def evaluate_data_due(
         candidates.append((now, DueReason.BOOTSTRAP_MISSING))
     else:
         if interval is not None:
+            if (
+                display_freshness is not None
+                and interval <= display_freshness.max_interval_seconds
+            ):
+                interval = min(interval, display_freshness.window_seconds)
             interval_due = (
                 (now if first_due_since is None else first_due_since)
                 if last_success is None
@@ -445,6 +490,7 @@ def evaluate_data_due(
             due_since=due_since,
             reason=reason,
             last_attempt_at=last_attempt,
+            precedes_display=display_freshness is not None,
         ),
         tuple(invalid_fields),
     )
@@ -681,6 +727,8 @@ def _candidate_order(candidate: DueCandidate):
     fairness_time = recorded_last_attempt if attempted_current_due else due_since
     return (
         not bootstrap_first_attempt,
+        # One attempt only: a page whose refresh keeps failing waits its turn like any other.
+        not (candidate.precedes_display and not attempted_current_due),
         fairness_time,
         candidate.reason is not DueReason.BOOTSTRAP_MISSING,
         due_since,

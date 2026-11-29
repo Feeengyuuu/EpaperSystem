@@ -110,6 +110,7 @@ from runtime.refresh_policy import (
     ResourceTier,
     classify_resource_tier,
     choose_refresh_candidate,
+    display_freshness,
     evaluate_data_due,
     evaluate_presentation_due,
     soft_spacing_deadline,
@@ -2593,6 +2594,10 @@ class RefreshTask:
 
     def _collect_due_refresh_candidates(self, active, runtime_instances, cache_candidates, first_due_since, current_dt):
         inputs = []
+        # The page the rotation shows next gets its data made current first.
+        upcoming = self.device_config.get_playlist_manager().peek_next_active_instance(
+            current_dt, frozenset(cache_candidates),
+        )
         for instance in active.plugins:
             plugin_config = self.device_config.get_plugin(instance.plugin_id)
             presentation_enabled = (
@@ -2614,8 +2619,12 @@ class RefreshTask:
                 refresh_data_before_display=plugin_refreshes_data_before_display(plugin_config),
                 theme_mode=resolved_theme.get("mode") if isinstance(resolved_theme, Mapping) else None,
                 live_refresh_renews_data=instance.plugin_id in LIVE_REFRESH_RENEWS_DATA,
+                precedes_display=upcoming is not None and upcoming.instance.instance_uuid == instance.instance_uuid,
             ))
-        due = collect_due_candidates(inputs, now=current_dt)
+        due = collect_due_candidates(inputs, now=current_dt, display_freshness=display_freshness(
+            self._get_config_value("pre_display_data_freshness_seconds", None),
+            self._config_float("plugin_cycle_interval_seconds", DEFAULT_PLUGIN_CYCLE_INTERVAL_SECONDS), len(inputs),
+        ))
         for wakeup in due.wakeups:
             self._note_scheduler_due_at(wakeup, current_dt)
         for plugin_id, invalid_fields in due.invalid_fields:

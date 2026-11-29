@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Mapping, Sequence
 
 from runtime.refresh_contracts import CommandSource, RefreshIntent
 from runtime.refresh_policy import (
-    AdmissionState, DueCandidate, ResourceTier, evaluate_data_due, evaluate_presentation_due,
+    AdmissionState, DisplayFreshness, DueCandidate, ResourceTier, evaluate_data_due, evaluate_presentation_due,
 )
 
 # Plugins whose live refresh renders the whole page through the same provider path as a data
@@ -57,6 +57,7 @@ class InstanceDueInput:
     theme_mode: str | None = None
     refresh_data_before_display: bool = False
     live_refresh_renews_data: bool = False
+    precedes_display: bool = False
 
 
 @dataclass(frozen=True)
@@ -69,8 +70,15 @@ class DueCandidates:
     invalid_fields: tuple[tuple[str, tuple[str, ...]], ...]
 
 
-def collect_due_candidates(inputs: Sequence[InstanceDueInput], *, now: datetime) -> DueCandidates:
-    """Evaluate each immutable input without importing or invoking any plugin."""
+def collect_due_candidates(
+    inputs: Sequence[InstanceDueInput], *, now: datetime, display_freshness: DisplayFreshness | None = None,
+) -> DueCandidates:
+    """Evaluate each immutable input without importing or invoking any plugin.
+
+    With ``display_freshness``, the page the rotation shows next has its data made
+    current first. A page with its own presentation step is left to it: that step already
+    prepares what goes on the panel, and its data is a bank to refill on its own cadence.
+    """
     data, presentations, wakeups, invalid = [], [], [], []
     for item in inputs:
         if item.refresh_data_before_display:
@@ -81,6 +89,10 @@ def collect_due_candidates(inputs: Sequence[InstanceDueInput], *, now: datetime)
         evaluation = evaluate_data_due(
             item.instance, state, item.has_cache, now,
             first_due_since=item.first_due_since,
+            display_freshness=(
+                display_freshness
+                if item.precedes_display and not item.presentation_enabled else None
+            ),
         )
         if evaluation.next_due_at is not None:
             wakeups.append(evaluation.next_due_at)
