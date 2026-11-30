@@ -1070,6 +1070,50 @@ def test_kp_three_hour_grace_and_six_hour_diagnostic_boundaries(
 @pytest.mark.parametrize(
     ("now_utc", "expected_state"),
     [
+        (datetime(2026, 7, 22, 15, 30, 1, tzinfo=timezone.utc), "live"),
+        (datetime(2026, 7, 22, 18, 30, tzinfo=timezone.utc), "live"),
+        (datetime(2026, 7, 22, 18, 30, 1, tzinfo=timezone.utc), "stale_cache"),
+        (datetime(2026, 7, 22, 21, 0, tzinfo=timezone.utc), "stale_cache"),
+        (datetime(2026, 7, 22, 21, 0, 1, tzinfo=timezone.utc), "unavailable"),
+    ],
+)
+def test_kp_last_finished_interval_is_current_through_the_interval_after_it(
+    tmp_path, now_utc, expected_state
+):
+    # 2026-11-29: after the UTC day turned NOAA left the running interval "predicted" for eleven
+    # hours. The newest reading it offered was the last finished interval's, three to six hours
+    # old by its time tag, and every refresh in that time was refused as stale.
+    rows = _fixture("noaa_kp_rows.json")
+    assert rows[2][:3] == ["2026-07-22T12:00:00", "4.67", "estimated"]
+    rows[2][2] = "observed"
+    repository = SpaceWeatherRepository(
+        cache_dir=tmp_path / now_utc.isoformat().replace(":", "-"),
+        http=_core_http(_fixture("noaa_scales.json"), rows),
+    )
+
+    _scales, kp = repository.refresh_core(now_utc=now_utc, context=None)
+
+    assert kp.state == expected_state
+    if expected_state != "unavailable":
+        # The 12:00 interval ends at 15:00 and is the newest until the 15:00 one ends at 18:00.
+        assert kp.envelope.valid_until_utc == datetime(2026, 7, 22, 18, 30, tzinfo=timezone.utc)
+
+
+def test_kp_nowcast_of_the_running_interval_is_valid_for_its_own_interval_only(tmp_path):
+    repository = SpaceWeatherRepository(
+        cache_dir=tmp_path,
+        http=_core_http(_fixture("noaa_scales.json"), _fixture("noaa_kp_rows.json")),
+    )
+
+    _scales, kp = repository.refresh_core(now_utc=NOW_UTC, context=None)
+
+    assert kp.envelope.payload["current"]["observed"] == "estimated"
+    assert kp.envelope.valid_until_utc == datetime(2026, 7, 22, 15, 30, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize(
+    ("now_utc", "expected_state"),
+    [
         (datetime(2026, 7, 22, 12, 48, tzinfo=timezone.utc), "live"),
         (datetime(2026, 7, 22, 12, 48, 1, tzinfo=timezone.utc), "stale_cache"),
         (datetime(2026, 7, 22, 13, 18, tzinfo=timezone.utc), "stale_cache"),

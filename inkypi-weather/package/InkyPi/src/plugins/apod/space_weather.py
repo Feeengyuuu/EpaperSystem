@@ -48,6 +48,14 @@ MAX_SOURCE_CACHE_BYTES = 2 * 1024 * 1024
 MAX_DONKI_CACHE_BYTES = 3 * MAX_PROVIDER_JSON_BYTES + 64 * 1024
 _FUTURE_CLOCK_SKEW = timedelta(minutes=5)
 _FRESH_FETCH_AGE = timedelta(minutes=30)
+# Kp is a three-hour index tagged with its interval's start. NOAA nowcasts the running interval
+# ("estimated") only once the day's forecast is out; on a day that is late, the newest reading it
+# offers is the last finished interval ("observed"), which stays the current one until the
+# interval after it has ended. Either kind may arrive _KP_GRACE late, and is kept for diagnosis
+# _KP_DIAGNOSTIC_EXTRA beyond that.
+_KP_INTERVAL = timedelta(hours=3)
+_KP_GRACE = timedelta(minutes=30)
+_KP_DIAGNOSTIC_EXTRA = timedelta(hours=2, minutes=30)
 
 SourceState = Literal["live", "fresh_cache", "stale_cache", "unavailable"]
 AlertState = Literal["active", "confirmed_empty", "unavailable"]
@@ -1480,7 +1488,7 @@ def _build_envelope(
     valid_until = None
     if freshness_kind == "kp":
         valid_from = observed_at
-        valid_until = observed_at + timedelta(hours=3, minutes=30)
+        valid_until = observed_at + _kp_reading_span(payload)
     elif freshness_kind == "scales":
         forecast = payload.get("forecast_g")
         if isinstance(forecast, Sequence) and forecast:
@@ -1497,6 +1505,15 @@ def _build_envelope(
         payload=_freeze(payload),
         raw_digest=raw_digest,
     )
+
+
+def _kp_reading_span(payload: Mapping[str, Any]) -> timedelta:
+    """How long after its time tag a Kp reading is the current one: a nowcast for its own
+    interval, a finished interval's observation through the interval after it as well."""
+
+    current = payload.get("current")
+    finished = isinstance(current, Mapping) and current.get("observed") == "observed"
+    return _KP_INTERVAL * (2 if finished else 1) + _KP_GRACE
 
 
 def _classify_freshness(
@@ -1540,10 +1557,11 @@ def _classify_freshness(
             and provider_age <= timedelta(hours=2)
         )
     elif freshness_kind == "kp":
-        fresh_provider = now <= provider_time + timedelta(hours=3, minutes=30)
+        span = _kp_reading_span(envelope.payload)
+        fresh_provider = now <= provider_time + span
         diagnostic = (
             fetch_age <= timedelta(hours=6)
-            and now <= provider_time + timedelta(hours=6)
+            and now <= provider_time + span + _KP_DIAGNOSTIC_EXTRA
         )
     else:
         fresh_provider = provider_age <= timedelta(minutes=30)

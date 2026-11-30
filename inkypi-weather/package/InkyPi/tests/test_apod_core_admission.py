@@ -40,6 +40,32 @@ def test_strict_core_admission_stops_optional_requests_and_reports_source(tmp_pa
     assert 'test-key' not in str(failure.value)
 
 
+def test_a_day_noaa_is_late_with_its_nowcast_still_passes_current_cycle_admission(tmp_path):
+    # NOAA marks the running interval "estimated" only once the day's forecast is out. Until then
+    # the newest reading is the finished interval before it: current, not stale.
+    fixtures = Path(__file__).parent / 'fixtures/apod'
+    kp = [
+        {'time_tag': '2026-07-22T06:00:00', 'kp': 2.33, 'observed': 'observed', 'noaa_scale': None},
+        {'time_tag': '2026-07-22T09:00:00', 'kp': 3.0, 'observed': 'observed', 'noaa_scale': None},
+        {'time_tag': '2026-07-22T12:00:00', 'kp': 2.67, 'observed': 'predicted', 'noaa_scale': None},
+        {'time_tag': '2026-07-22T15:00:00', 'kp': 2.0, 'observed': 'predicted', 'noaa_scale': None},
+    ]
+
+    class Http:
+        def request_bytes(self, method, endpoint, **kwargs):
+            body = (fixtures / 'noaa_scales.json').read_bytes() if endpoint == SCALES_ENDPOINT else json.dumps(kp).encode()
+            return SimpleNamespace(data=body)
+
+    repository = SpaceWeatherRepository(cache_dir=tmp_path, http=Http())
+    # 12:40: the 09:00 reading is 3 h 40 min old by its tag, 40 minutes after its interval ended.
+    scales, reading = repository.refresh_core(
+        now_utc=datetime(2026, 7, 22, 12, 40, tzinfo=timezone.utc), context=None)
+
+    assert reading.envelope.payload['current']['time_tag'] == '2026-07-22T09:00:00Z'
+    assert (reading.state, reading.error) == ('live', None)
+    require_current_core(scales, reading)
+
+
 def test_core_failure_details_are_bounded_and_redacted():
     failure = SourceResult(
         name='scales', state='live', envelope=None,
