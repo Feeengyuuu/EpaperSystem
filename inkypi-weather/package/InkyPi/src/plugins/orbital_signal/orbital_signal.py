@@ -96,9 +96,9 @@ TEAM_NAME_GENERIC_WORDS = frozenset({"GAMING", "ESPORTS", "E-SPORTS", "TEAM", "C
 # its team's logo, or for a person their Wikipedia portrait) in a LEADER_AVATAR px disc by its name.
 EVENT_ART_SIDE, ART_H, ART_FADE = 220, 120, 0.55
 # Art whose edge is at least ART_GROUND_SHARE one colour stands on a flat ground, which is cut away
-# (the figure then keeps ART_FIGURE_PAD px clear of the column's sides); a photograph instead thins
-# out into the paper over ART_SIDE_FADE px at either side.
-ART_GROUND_SHARE, ART_FIGURE_PAD, ART_SIDE_FADE = 0.8, 5, 18
+# (the figure then keeps ART_FIGURE_PAD px clear of the column's sides); a photograph instead fills
+# its column from side to side, cut straight at both.
+ART_GROUND_SHARE, ART_FIGURE_PAD = 0.8, 5
 LEADER_AVATAR = 26
 WIKI_SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary/{title}"
 WIKI_USER_AGENT = "InkyPi OrbitalSignal/1.0 (https://github.com/Feeengyuuu/EpaperSystem)"
@@ -1761,8 +1761,8 @@ class OrbitalSignal(BasePlugin):
         columns = markets[:3]
         column_w = (right - left - 24) / 3
         columns_bottom = top + MARKET_COLUMNS_HEIGHT
-        # The event art spans the panel edge to edge, the three pictures a pixel apart.
-        art_w = (right - left - 2) / 3
+        # The event art spans the panel from its rule to its right edge, the three pictures a pixel apart.
+        art_w = (right - left - 1) / 3
         for index, market in enumerate(columns):
             col_left = left + 12 + index * column_w
             art_span = (round(left + 1 + index * art_w) + (1 if index else 0), round(left + 1 + (index + 1) * art_w))
@@ -1910,9 +1910,9 @@ class OrbitalSignal(BasePlugin):
     def _paste_event_art(self, image, key, box, palette):
         """The event's art across the top of ``box`` with nothing of its own ground left on the
         page. Art on a flat ground (a logo, a studio portrait) loses that ground and stands whole
-        and centred on the paper; a photograph is cover-cropped and thins out into the paper at
-        both sides. Either way its foot fades into the paper over its lowest ART_FADE, so the
-        question below starts on clean paper."""
+        and centred on the paper; a photograph is cover-cropped to the box and reaches both of its
+        sides at full strength. Either way its foot fades into the paper over its lowest ART_FADE,
+        so the question below starts on clean paper."""
         mark = launch_photo.load_cached_mark(self._mark_namespace(), key) if key else None
         if mark is None:
             return
@@ -1935,11 +1935,7 @@ class OrbitalSignal(BasePlugin):
         flat = Image.new("RGBA", mark.size, (*palette["paper"], 255))
         flat.alpha_composite(mark)
         art = ImageOps.fit(flat.convert("RGB"), (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.4))
-        side = min(ART_SIDE_FADE, width // 3)
-        across = [round(255 * ((step + 1) / (side + 1)) ** 1.3) for step in range(side)]
-        sides = Image.new("L", (width, 1))
-        sides.putdata(across + [255] * (width - 2 * side) + across[::-1])
-        image.paste(art, (x0, y0), ImageChops.multiply(foot, sides.resize((width, height))))
+        image.paste(art, (x0, y0), foot)
 
     def _draw_league_tag(self, draw, market, cx, width, tag_top, palette, family, image):
         """The league (its icon on a paper square, its name on the category colour) and the day's move.

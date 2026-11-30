@@ -1840,10 +1840,11 @@ def test_event_art_on_a_flat_ground_stands_on_the_page_without_it(tmp_path):
     assert abs((min(reds) + max(reds)) / 2 - (box[0] + box[2]) / 2) <= 2
 
 
-def test_event_art_that_is_a_photograph_melts_into_the_page_at_its_sides_too(tmp_path):
-    # A photo's edge is not one colour: it keeps its frame, and its sides thin out like its foot.
+def test_event_art_that_is_a_photograph_fills_its_column_from_side_to_side(tmp_path):
+    # A photo's edge is not one colour: it keeps its frame and is cut straight at both sides, its
+    # first and last pixel columns as strong as its middle; only its foot thins out.
     art = Image.new("RGBA", (220, 220))
-    art.putdata([(x * 255 // 219, y * 255 // 219, 120, 255) for y in range(220) for x in range(220)])
+    art.putdata([(40 + x * 60 // 219, 30, 90, 255) for _y in range(220) for x in range(220)])
     plugin, key = _event_art(tmp_path, art)
     paper = DAY_PALETTE["paper"]
     image = Image.new("RGB", (200, 200), paper)
@@ -1851,13 +1852,13 @@ def test_event_art_that_is_a_photograph_melts_into_the_page_at_its_sides_too(tmp
 
     plugin._paste_event_art(image, key, box, DAY_PALETTE)
 
-    def distance(point):
-        return sum(abs(a - b) for a, b in zip(image.getpixel(point), paper))
-
-    # Full strength in the middle, nearly paper at either side's first pixel, a ramp between.
-    assert distance((10, 30)) < distance((16, 30)) < distance((40, 30))
-    assert distance((109, 30)) < distance((103, 30)) < distance((80, 30))
-    assert distance((10, 30)) < 40 and distance((109, 30)) < 60
+    # Above the foot's fade every pixel of the row is the photo's own, edge pixels included.
+    for y in (20, 30, 20 + round(ART_H * (1 - ART_FADE)) - 1):
+        row = [image.getpixel((x, y)) for x in range(box[0], box[2])]
+        assert all(green == 30 and blue == 90 for _red, green, blue in row)
+        assert row[0][0] <= 50 and row[-1][0] >= 90
+    # Nothing is painted outside the box.
+    assert image.getpixel((9, 30)) == paper and image.getpixel((110, 30)) == paper
 
 
 def test_event_art_fades_into_the_paper_at_its_foot(tmp_path):
@@ -1956,8 +1957,8 @@ def test_the_market_art_spans_the_panel_edge_to_edge(monkeypatch):
     plugin._draw_markets(ImageDraw.Draw(image), (462, 58, 800, 448), markets, DAY_PALETTE, None, image=image)
 
     assert len(boxes) == 3
-    # The pictures start just inside the panel's rule and end at its right edge, a pixel apart.
-    assert boxes[0][0] == 463 and boxes[-1][2] >= 798
+    # The pictures start just inside the panel's rule and end on its right edge, a pixel apart.
+    assert boxes[0][0] == 463 and boxes[-1][2] == 800
     assert all(right + 1 == following[0] for (_l, _t, right, _b), following in zip(boxes, boxes[1:]))
     assert len({box[2] - box[0] for box in boxes}) <= 2
 
@@ -2026,7 +2027,7 @@ def test_the_markets_lie_on_their_own_doodles_split_by_hairlines(monkeypatch):
     # No card under a market: a hairline in the panel's rule runs between neighbours from the art's
     # top to the facts' foot, and the paper beside it is the panel's own.
     palette = module.market_palette(DAY_PALETTE)
-    art_w = (right - left - 2) / 3
+    art_w = (right - left - 1) / 3
     for index in (1, 2):
         x = round(left + 1 + index * art_w)
         for y in (top + module.ART_TOP + 2, top + module.QUESTION_TOP + 60, top + module.MARKET_COLUMNS_HEIGHT):
