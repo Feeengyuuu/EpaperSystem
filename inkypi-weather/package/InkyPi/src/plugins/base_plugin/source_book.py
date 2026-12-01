@@ -18,7 +18,7 @@ from typing import Any
 
 from plugins.base_plugin.render_provenance import SourceProvenance
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
-from utils.cache_manager import CacheBudget, cache_namespace_for_directory
+from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
 
 
 logger = logging.getLogger(__name__)
@@ -93,7 +93,18 @@ class SourceBook:
                 return None
         except (TypeError, ValueError, KeyError, AttributeError):
             return None
+        self._mark_in_use(path)
         return payload
+
+    def _mark_in_use(self, path):
+        """Count a read as a use. The cache makes room by removing its least recently used files,
+        and on a card mounted noatime a read leaves nothing on the file to go by: a reading
+        fetched every few days but read at every refresh would be the first to go, ahead of
+        files no refresh asks for any more."""
+        try:
+            cache_namespace_for_directory(self.directory, self.budget).get_path(path.name)
+        except (OSError, ValueError, CacheError):
+            pass  # the reading is in hand; only its place in the queue was not moved
 
     def write(self, source, payload):
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")

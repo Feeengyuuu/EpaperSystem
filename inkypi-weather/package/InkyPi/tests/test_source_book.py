@@ -12,7 +12,9 @@ from plugins.base_plugin.render_provenance import SourceProvenance  # noqa: E402
 from plugins.base_plugin.source_book import (  # noqa: E402
     DISABLED, FRESH_CACHE, LIVE, STALE_CACHE, UNAVAILABLE, Source, SourceBook, combined_provenance,
 )
+from plugins.base_plugin import source_book  # noqa: E402
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded  # noqa: E402
+from utils import cache_manager  # noqa: E402
 from utils.cache_manager import CacheBudget  # noqa: E402
 from utils.flat_icons import ICONS, draw_icon  # noqa: E402
 from utils.page_canvas import PageCanvas  # noqa: E402
@@ -72,6 +74,56 @@ def test_cache_only_reads_never_fetch(tmp_path):
     result = book.load(_source(forbidden), NOW + timedelta(minutes=30), allow_network=False, context=_context())
 
     assert (result["state"], result["data"]) == (STALE_CACHE, {"value": 1})
+
+
+def _slow_and_daily(tmp_path, monkeypatch):
+    """A book of four files under a cache manager whose clock runs ten years ahead of this disk's:
+    whatever access time a read leaves on a file is older than the manager's own record of it, so
+    a read leaves no trace on disk, as on the device's card, which is mounted noatime."""
+    clock = {"now": NOW + timedelta(days=3650)}
+    manager = cache_manager.CacheManager(tmp_path / "cache", clock=lambda: clock["now"].timestamp())
+    monkeypatch.setattr(cache_manager, "_GLOBAL_MANAGER", manager)
+    book = SourceBook(tmp_path / "cache" / "page" / "sources", CacheBudget(30 * 86400, 4, 1024 * 1024), schema=1)
+    slow = Source("macro", {"feed": "macro"}, lambda _ctx: {"value": 1}, fresh_seconds=3 * 86400,
+                  usable_seconds=30 * 86400)
+
+    def daily(index):
+        return Source("day", {"date": index}, lambda _ctx: {"value": index}, fresh_seconds=3600,
+                      usable_seconds=30 * 86400)
+
+    return clock, book, slow, daily
+
+
+def test_a_reading_still_read_outlives_the_ones_nobody_asks_for_any_more(tmp_path, monkeypatch):
+    # 2026-12-01, Money Radar: CPI and unemployment are fetched every three days and read at every
+    # refresh, while a new day-keyed file arrives each day. The cache removes its least recently
+    # used file to make room; with reads leaving no trace that was the slow reading, and the redraw
+    # for the panel four minutes after a good refresh had lost both tiles.
+    clock, book, slow, daily = _slow_and_daily(tmp_path, monkeypatch)
+    book.load(slow, clock["now"], allow_network=True, context=_context())
+
+    for index in range(8):
+        clock["now"] += timedelta(hours=6)
+        kept = book.load(slow, clock["now"], allow_network=False, context=_context())
+        assert (index, kept["state"], kept["data"]) == (index, FRESH_CACHE, {"value": 1})
+        book.load(daily(index), clock["now"], allow_network=True, context=_context())
+
+    # Room was made by the files no refresh reads any more, oldest first.
+    assert book.read(daily(0)) is None and book.read(daily(4)) is None
+    assert book.read(daily(7))["data"] == {"value": 7}
+    assert len(list(book.directory.glob("*.json"))) == 4
+
+
+def test_a_reading_is_returned_even_when_its_use_cannot_be_recorded(tmp_path, monkeypatch):
+    book = _book(tmp_path)
+    book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+
+    def refused(*_args, **_kwargs):
+        raise cache_manager.CacheError("managed directory is unavailable")
+
+    monkeypatch.setattr(source_book, "cache_namespace_for_directory", refused)
+
+    assert book.read(_source(None))["data"] == {"value": 1}
 
 
 def test_unconfigured_source_is_disabled_and_ignored_by_provenance(tmp_path):
