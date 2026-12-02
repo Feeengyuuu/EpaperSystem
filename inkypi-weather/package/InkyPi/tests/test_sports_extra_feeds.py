@@ -161,6 +161,86 @@ def test_an_early_round_at_a_small_event_is_not_a_live_game():
     assert paris["score"] >= event_ranking.LIVE_POINTS
 
 
+def _on_court(match, court, serving=None):
+    match["venue"] = {"fullName": "Angers, France", "court": court}
+    for player in match["competitors"]:
+        if serving is not None:
+            player["possession"] = player["id"] == serving
+    return match
+
+
+def _wta_event(event_id, name, place, matches):
+    return {"id": event_id, "name": name, "date": "2026-11-30T05:00Z", "endDate": "2026-12-07T04:59Z", "major": False,
+            "venue": {"displayName": place},
+            "previousWinners": [{"displayName": "A / B", "type": {"slug": "womens-doubles"}},
+                                {"displayName": "Kamilla Rakhimova", "type": {"slug": "womens-singles"}}],
+            "groupings": [{"grouping": {"displayName": "Women's Singles"}, "competitions": matches}]}
+
+
+def _angers():
+    return _wta_event("801-2026", "Open Angers Loire Trelaze", "Central, Angers, France", [
+        _on_court(_match("Round 2", "2026-11-07T15:00Z", "in", _player("31", "Sonay Kartal", "Great Britain", "gbr", [(4, None)], seed=1),
+                         _player("32", "Greet Minnen", "Belgium", "bel", [(5, None)]), "1st Set"), "Central", serving="32"),
+        _on_court(_match("Round 2", "2026-11-07T12:00Z", "post", _player("33", "Jessika Ponchet", "France", "fra", [(6, None), (3, None)]),
+                         _player("34", "Teodora Kostovic", "Serbia", "srb", [(7, None), (6, None)], seed=7, winner=True)), "Court 3"),
+        _match("Round 2", "2026-11-07T19:00Z", "pre", _player("35", "Sarah Iliev", "France", "fra"),
+               _player("36", "Zhang Shuai", "China", "chn", seed=2)),
+        _match("Round 2", "2026-11-07T20:00Z", "pre", _player("37", "Elsa Jacquemot", "France", "fra"),
+               _player("38", "Anna Blinkova", "Russia", "rus", seed=4)),
+        _match("Semifinal", "2026-11-09T12:00Z", "pre", _player("", "TBD", "", ""), _player("", "TBD", "", "")),
+        _match("Round 1", "2026-11-06T12:00Z", "post", _player("39", "Lois Boisson", "France", "fra", [(6, None), (6, None)], winner=True),
+               _player("40", "Mona Barthel", "Germany", "ger", [(2, None), (4, None)]))])
+
+
+def _quito():
+    return _wta_event("1038-2026", "Quito Open", "Quito, Ecuador", [
+        _match("Round 2", "2026-11-07T17:15Z", "in", _player("41", "Julia Riera", "Argentina", "arg", [(6, None), (3, None)], seed=3),
+               _player("42", "Carolina Alves", "Brazil", "bra", [(4, None), (1, None)]), "2nd Set")])
+
+
+def test_a_match_names_its_court_and_its_server_and_a_tournament_its_city_and_champion():
+    event = tennis.parse_scoreboard({"events": [_angers()]}, "WTA")["tournaments"][0]
+
+    # ESPN's place line leads with the centre court; the tournament is in Angers.
+    assert (event["city"], event["place"], event["champion"]) == ("Angers", "Central, Angers, France", "Kamilla Rakhimova")
+    live = next(match for match in event["matches"] if match["state"] == "in")
+    assert (live["court"], live["court_zh"]) == ("Central", "中央球场")
+    assert [player["serving"] for player in live["players"]] == [False, True]
+    assert next(match for match in event["matches"] if match["court"] == "Court 3")["court_zh"] == "3号场"
+    assert tennis.court_zh("Rod Laver Arena") == "Rod Laver Arena" and tennis.court_zh("Center Court") == "中央球场"
+    assert tennis.court_zh("") == "" and tennis.court_zh(None) == ""
+
+
+def test_a_tour_playing_alone_fills_the_second_column_with_its_other_tournament():
+    week = tennis.parse_scoreboard({"events": [_angers(), _quito()]}, "WTA")
+    card = tennis.build_card({"WTA": week}, NOW)
+
+    first, second = card["columns"]
+    assert (first["tour"], second["tour"]) == ("WTA", "WTA")
+    assert {first["tournament"]["name"], second["tournament"]["name"]} == {"Open Angers Loire Trelaze", "Quito Open"}
+    assert "continued" not in first and "continued" not in second
+    # The tour's main tournament stays the card's own; the columns are what the panel draws.
+    assert card["tours"]["WTA"]["tournament"] is first["tournament"] and card["status"] == "LIVE"
+    assert tennis.card_columns(card) == card["columns"]
+    assert tennis.card_columns({"tours": card["tours"]}) == [dict(card["tours"]["WTA"], tour="WTA")]
+
+
+def test_a_single_tournament_carries_on_in_the_second_column():
+    card = tennis.build_card({"WTA": tennis.parse_scoreboard({"events": [_angers()]}, "WTA")}, NOW)
+
+    first, second = card["columns"]
+    assert [match["state"] for match in first["shown"]] == ["in", "post", "pre"]
+    assert second["continued"] and second["tournament"] is first["tournament"]
+    # The next matches in the same order; a later round without its players yet is left out.
+    names = [[player["name"] for player in match["players"]] for match in second["shown"]]
+    assert names == [["Elsa Jacquemot", "Anna Blinkova"], ["Lois Boisson", "Mona Barthel"]]
+    # Two tours each keep their own column, and three matches leave nothing to carry on.
+    both = tennis.build_card({"ATP": tennis.parse_scoreboard(ATP, "ATP"),
+                              "WTA": tennis.parse_scoreboard({"events": [_angers()]}, "WTA")}, NOW)
+    assert [column["tour"] for column in both["columns"]] == ["ATP", "WTA"]
+    assert len(tennis.build_card({"ATP": tennis.parse_scoreboard(ATP, "ATP")}, NOW)["columns"]) == 1
+
+
 SEASONS = [{"id": "s25", "year": 2025, "current": False}, {"id": "s26", "year": 2026, "current": True}]
 EVENTS = [
     {"id": "mal", "name": "GRAND PRIX OF MALAYSIA", "sponsored_name": "PETRONAS GRAND PRIX OF MALAYSIA", "short_name": "MAL",

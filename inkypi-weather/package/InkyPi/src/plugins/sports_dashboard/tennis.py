@@ -6,6 +6,10 @@ result and both players with their seed, country flag, headshot and set scores (
 included). Each tour shows its biggest tournament of the week, live matches first, then the latest
 results, then the next matches. Grand Slams and the year-end Finals rank as big events, the
 1000-level events above the rest; an early round at a small event never counts as a live game.
+
+The panel has two columns. In a week when only one tour plays, the second column is that tour's
+other tournament of the week, else more matches of the same one, so no half of the panel stays
+empty. Each match also names its court, and a match under way the player serving.
 """
 
 from __future__ import annotations
@@ -61,6 +65,36 @@ MARKS = {"australian_open", "roland_garros", "wimbledon", "us_open"}
 # city's own logo where ESPN names only the city (Paris), else the venue's (assets/logos).
 PLACE_MARKS = (("indian wells", "tennis_place_indian_wells"), ("inalpi|turin|torino", "tennis_place_inalpi_arena"),
                ("paris", "tennis_place_paris"))
+# ESPN's court names in Chinese; a named stadium ("Rod Laver Arena") keeps its own name.
+CENTRE_COURT = re.compile(r"central|cent(?:er|re)(?: court)?|court central|pista central|cancha central", re.I)
+NUMBERED_COURT = re.compile(r"court (\d{1,2})", re.I)
+
+
+def court_zh(name):
+    """ESPN's court name for the match's label: "中央球场", "3号场", else the name as it is."""
+    text = str(name or "").strip()
+    if CENTRE_COURT.fullmatch(text):
+        return "中央球场"
+    numbered = NUMBERED_COURT.fullmatch(text)
+    return f"{int(numbered.group(1))}号场" if numbered else text
+
+
+def _city(place):
+    """The tournament's city from ESPN's place line, which may lead with a court ("Central, Angers,
+    France"): the court belongs to a match, not to the tournament."""
+    parts = [part.strip() for part in str(place or "").split(",") if part.strip()]
+    if len(parts) > 2 and court_zh(parts[0]) != parts[0]:
+        parts = parts[1:]
+    return parts[0][:30] if parts else ""
+
+
+def _champion(raw):
+    """Last year's singles winner, as ESPN names them on the tournament."""
+    for winner in raw.get("previousWinners") or []:
+        kind = winner.get("type") if isinstance(winner, dict) else None
+        if isinstance(kind, dict) and str(kind.get("slug") or "").endswith("singles"):
+            return str(winner.get("displayName") or "")[:36]
+    return ""
 
 
 def place_mark(tournament):
@@ -148,7 +182,7 @@ def _player(raw):
             "country": str(flag.get("alt") or "")[:30], "flag": str(flag.get("href") or ""),
             "headshot": HEADSHOT_URL.format(id=player_id) if player_id.isdigit() else "",
             "seed": seed if isinstance(seed, int) and 0 < seed < 99 else None, "winner": bool(raw.get("winner")),
-            "sets": sets, "order": raw.get("order") or 0}
+            "sets": sets, "serving": raw.get("possession") is True, "order": raw.get("order") or 0}
 
 
 def _match(raw):
@@ -157,9 +191,11 @@ def _match(raw):
     note = next((item.get("text") for item in raw.get("notes") or [] if isinstance(item, dict) and item.get("text")), "")
     players = sorted((_player(item) for item in raw.get("competitors") or [] if isinstance(item, dict)),
                      key=lambda player: player["order"])
+    venue = raw.get("venue") if isinstance(raw.get("venue"), dict) else {}
+    court = str(venue.get("court") or "").strip()[:30]
     return {"round": round_name, "round_zh": ROUNDS_ZH.get(round_name, round_name), "date": str(raw.get("date") or ""),
             "state": str(status.get("state") or "pre"), "detail": str(status.get("detail") or "")[:40],
-            "note": str(note or "")[:120],
+            "note": str(note or "")[:120], "court": court, "court_zh": court_zh(court),
             "players": [{key: value for key, value in player.items() if key != "order"} for player in players[:2]]}
 
 
@@ -184,8 +220,8 @@ def parse_scoreboard(payload, tour):
         matches.sort(key=lambda match: _date(match["date"]) or datetime.min.replace(tzinfo=timezone.utc))
         venue = raw.get("venue") if isinstance(raw.get("venue"), dict) else {}
         tournament = {"id": str(raw.get("id") or ""), "tour": tour, "name": str(raw.get("name") or "")[:60],
-                      "city": str(venue.get("displayName") or "").split(",")[0].strip()[:30],
-                      "place": str(venue.get("displayName") or "").strip()[:80],
+                      "city": _city(venue.get("displayName")),
+                      "place": str(venue.get("displayName") or "").strip()[:80], "champion": _champion(raw),
                       "start": str(raw.get("date") or ""), "end": str(raw.get("endDate") or ""),
                       "major": bool(raw.get("major")), "matches": matches[-MATCHES_KEPT:]}
         tournament["name_zh"] = tournament_zh(tournament["name"])
@@ -199,22 +235,54 @@ def _rank(tournament):
     return (live, {"A": 3, "B": 2, "C": 1}.get(tournament.get("tier"), 0))
 
 
-def _shown(tournament, now):
+def _ordered(tournament, now):
+    """The tournament's matches in showing order: those under way, the latest result, the matches to
+    come, then the earlier results."""
     matches = tournament["matches"]
     live = [match for match in matches if match["state"] == "in"]
     done = sorted((match for match in matches if match["state"] == "post"),
                   key=lambda match: _date(match["date"]) or now, reverse=True)
     ahead = [match for match in matches if match["state"] == "pre"]
-    shown = live[:SHOWN]
-    if len(shown) < SHOWN and done:
-        shown.append(done[0])
-    shown += ahead[:SHOWN - len(shown)]
-    shown += done[1:1 + SHOWN - len(shown)]
-    return shown[:SHOWN]
+    return live + done[:1] + ahead + done[1:]
+
+
+def _shown(tournament, now):
+    return _ordered(tournament, now)[:SHOWN]
+
+
+def _drawn(match):
+    """A match with a player known (a later round's "TBD v TBD" says nothing yet)."""
+    return any((player.get("name") or "TBD") != "TBD" for player in match.get("players") or [])
+
+
+def _columns(tours, picked, now):
+    """The panel's columns, two where there is enough to show: each tour's tournament; in a week when
+    only one tour plays, that tour's next tournament, else more of the same one ("continued")."""
+    columns = [dict(entry, tour=tour) for tour, entry in picked.items()]
+    if len(columns) != 1:
+        return columns
+    tour, first = columns[0]["tour"], columns[0]["tournament"]
+    others = sorted((item for item in tours[tour]["tournaments"] if item is not first), key=_rank, reverse=True)
+    if others:
+        columns.append({"tour": tour, "tournament": others[0], "shown": _shown(others[0], now)})
+        return columns
+    more = [match for match in _ordered(first, now)[SHOWN:] if _drawn(match)][:SHOWN]
+    if more:
+        columns.append({"tour": tour, "tournament": first, "shown": more, "continued": True})
+    return columns
+
+
+def card_columns(card):
+    """The card's columns ({"tour", "tournament", "shown"[, "continued"]}); from its tours for a card
+    built without them."""
+    card = card or {}
+    tours = card.get("tours") or {}
+    return card.get("columns") or [dict(tours[tour], tour=tour) for tour in TOURS if tour in tours]
 
 
 def build_card(tours, now):
-    """{"sport": "TENNIS", "status", "tours": {tour: {"tournament", "shown"}}} or None."""
+    """{"sport": "TENNIS", "status", "tours": {tour: {"tournament", "shown"}}, "columns": [...]} or
+    None: "tours" is each tour's main tournament, "columns" what the panel draws (_columns)."""
     now = now.astimezone(timezone.utc)
     picked = {}
     for tour in TOURS:
@@ -224,14 +292,15 @@ def build_card(tours, now):
             picked[tour] = {"tournament": tournament, "shown": _shown(tournament, now)}
     if not picked:
         return None
-    shown = [match for entry in picked.values() for match in entry["shown"]]
+    columns = _columns(tours, picked, now)
+    shown = [match for column in columns for match in column["shown"]]
     if any(match["state"] == "in" for match in shown):
         status = "LIVE"
     elif any(match["state"] == "post" and (_date(match["date"]) or now) >= now - RECENT_WINDOW for match in shown):
         status = "RECENT"
     else:
         status = "NEXT"
-    return {"sport": "TENNIS", "status": status, "tours": picked}
+    return {"sport": "TENNIS", "status": status, "tours": picked, "columns": columns}
 
 
 def _tour_score(tournament, now):
@@ -286,7 +355,7 @@ def load_card(plugin, settings, now):
 def attach_photos(plugin, settings, card, now):
     """Give each shown player the tour's own photo (``photo``), for when ESPN has no headshot of them:
     every match shows its players' faces."""
-    shown = [(tour, player) for tour, entry in card["tours"].items() for match in entry["shown"]
+    shown = [(column["tour"], player) for column in card_columns(card) for match in column["shown"]
              for player in match["players"]]
     photos = tennis_photos.official_photos(plugin, settings, [dict(player, tour=tour) for tour, player in shown], now)
     for tour, player in shown:

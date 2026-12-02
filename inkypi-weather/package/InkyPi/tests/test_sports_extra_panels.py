@@ -213,6 +213,33 @@ def test_the_tennis_header_shows_the_events_mark_and_its_venue(monkeypatch):
     assert image.getbbox() is not None
 
 
+def test_a_tour_playing_alone_fills_both_columns_of_the_tennis_panel(monkeypatch):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    week = tennis.parse_scoreboard({"events": [feeds._angers()]}, "WTA")
+    boxes = []
+    original = plugin._draw_tennis_match
+    monkeypatch.setattr(plugin, "_draw_tennis_match", lambda image, draw, box, *args, **kwargs: boxes.append(box)
+                        or original(image, draw, box, *args, **kwargs))
+    drawn = []
+    image = _render(plugin, "_draw_tennis_panel", tennis.build_card({"WTA": week}, feeds.NOW), feeds.NOW, DAY_COLORS,
+                    monkeypatch, drawn)
+
+    # The second column carries on the tournament under its own header, with last year's champion.
+    assert {"更多对阵", "上届冠军", "Kamilla Rakhimova", "Elsa Jacquemot", "中央球场", "3号场"} <= set(drawn), set(drawn)
+    assert "Angers" in drawn and "Central" not in drawn
+    lefts = sorted({box[0] for box in boxes})
+    assert len(boxes) == 5 and len(lefts) == 2 and lefts[1] > BOX[2] // 2
+    # The player serving has the ball beside their name.
+    from plugins.sports_dashboard.tennis_render import SEED_BALL
+
+    assert SEED_BALL in set(image.convert("RGB").get_flattened_data())
+
+    two = tennis.build_card({"WTA": tennis.parse_scoreboard({"events": [feeds._angers(), feeds._quito()]}, "WTA")}, feeds.NOW)
+    drawn.clear()
+    _render(plugin, "_draw_tennis_panel", two, feeds.NOW, DEEP_NIGHT_COLORS, monkeypatch, drawn)
+    assert {"Quito Open", "Julia Riera", "Sonay Kartal"} <= set(drawn) and "更多对阵" not in drawn
+
+
 def test_venues_with_their_own_logo_show_it_and_the_rest_are_named():
     import hashlib
     import json

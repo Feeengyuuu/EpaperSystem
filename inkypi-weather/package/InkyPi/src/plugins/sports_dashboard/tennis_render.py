@@ -2,8 +2,11 @@
 
 ATP on the left, WTA on the right: each tour's biggest tournament of the week under its official
 mark (Chinese name where it has one, the city and the round), then three matches, live first: the
-round and state, and each player's seed as a medal disc, flag icon, name and set scores in boxes
-(tie-break points small beside the games), the winner's line in ink and the loser's muted.
+round, court and state, and each player's seed as a medal disc, flag icon, name and set scores in
+boxes (tie-break points small beside the games), the winner's line in ink and the loser's muted; a
+match under way marks the player serving with a small ball. In a week when one tour plays alone,
+the second column is its other tournament, else more matches of the same one under "更多对阵" and
+last year's champion (tennis._columns).
 """
 
 from datetime import datetime
@@ -65,20 +68,57 @@ class TennisRenderMixin:
         self._draw_halftone(draw, (x1, y1, x2, y2), accent, COLORS["panel"], 22, 1)
         self._draw_standalone_sport_header(image, draw, x1, y1, x2, "TENNIS", card, source_state)
         left, top, right, bottom = x1 + 12, y1 + 56, x2 - 12, y2 - 6
-        tours = (card or {}).get("tours") or {}
-        names = [tour for tour in tennis.TOURS if tour in tours]
-        if not names:
+        columns = tennis.card_columns(card)
+        if not columns:
             self._draw_centered_in_box(draw, (left, top, right, bottom), "本周暂无网球赛事", self._font(14, True), COLORS["muted"])
             return
-        width = (right - left - COLUMN_GAP * (len(names) - 1)) // len(names)
-        for index, tour in enumerate(names):
+        width = (right - left - COLUMN_GAP * (len(columns) - 1)) // len(columns)
+        for index, entry in enumerate(columns):
             column = (left + index * (width + COLUMN_GAP), top, left + index * (width + COLUMN_GAP) + width, bottom)
-            self._draw_tennis_column(image, draw, column, tour, tours[tour], now, accent)
+            self._draw_tennis_column(image, draw, column, entry["tour"], entry, now, accent)
 
     def _draw_tennis_column(self, image, draw, box, tour, entry, now, accent):
         x1, y1, x2, y2 = [int(value) for value in box]
         tournament = entry.get("tournament") or {}
         self._draw_hub_card_shell(draw, x1, y1, x2, y1 + HEAD_HEIGHT, accent)
+        if entry.get("continued"):
+            self._draw_tennis_continued_head(draw, (x1, y1, x2, y1 + HEAD_HEIGHT), tour, tournament, accent)
+        else:
+            self._draw_tennis_event_head(image, draw, (x1, y1, x2, y1 + HEAD_HEIGHT), tour, tournament, accent)
+        shown = entry.get("shown") or []
+        block_top = y1 + HEAD_HEIGHT + 4
+        block_h = (y2 - block_top - 4 * max(0, len(shown) - 1)) // max(1, len(shown)) if shown else 0
+        block_h = min(block_h, 58)
+        for index, match in enumerate(shown):
+            top = block_top + index * (block_h + 4)
+            self._draw_tennis_match(image, draw, (x1, top, x2, top + block_h), match, now, accent, tour=tour)
+
+    def _draw_tennis_continued_head(self, draw, box, tour, tournament, accent):
+        """The header of a column that carries on the tournament beside it: what it holds and, where
+        ESPN names one, last year's champion."""
+        x1, y1, x2, y2 = [int(value) for value in box]
+        title_font = self._tennis_font(tour, 12, True)
+        title = "更多对阵"
+        self._draw_text_in_box(draw, (x1 + 8, y1, x2 - 8, y2), title, title_font, COLORS["text"])
+        champion = str(tournament.get("champion") or "")
+        if not champion:
+            return
+        left = x1 + 8 + self._text_width(draw, title, title_font) + 12
+        tag_font = self._tennis_font(tour, 9, True)
+        tag = "上届冠军"
+        tag_w = self._text_width(draw, tag, tag_font) + 8
+        champion, name_font = self._tennis_fit(draw, champion, x2 - 8 - left - tag_w - 5, 10, tour, bold=True, min_size=8)
+        name_w = self._text_width(draw, champion, name_font)
+        tag_left = x2 - 8 - name_w - 5 - tag_w
+        if not champion or tag_left < left:
+            return
+        draw.rounded_rectangle((tag_left, y1 + 5, tag_left + tag_w, y2 - 5), radius=4, fill=accent,
+                               outline=COLORS["border"], width=1)
+        self._draw_centered_in_box(draw, (tag_left, y1 + 5, tag_left + tag_w, y2 - 5), tag, tag_font, (255, 255, 255))
+        self._draw_text_in_box(draw, (x2 - 8 - name_w, y1, x2 - 6, y2), champion, name_font, COLORS["text"], align="right")
+
+    def _draw_tennis_event_head(self, image, draw, box, tour, tournament, accent):
+        x1, y1, x2, _y2 = [int(value) for value in box]
         # The tournament by its official mark: a Grand Slam's logo, else the event's own logo
         # (tennis_events), else the ATP's tier stamp or the WTA's tier tag; a WTA event without either
         # by the tour's wordmark and its tier as a badge.
@@ -135,13 +175,6 @@ class TennisRenderMixin:
             self._draw_tennis_venue_icon(draw, left, y1 + (HEAD_HEIGHT - VENUE_ICON_HEIGHT) // 2)
             self._draw_text_in_box(draw, (left + icon_room, y1, x2 - 6, y1 + HEAD_HEIGHT), city, city_font, COLORS["text"],
                                    align="right")
-        shown = entry.get("shown") or []
-        block_top = y1 + HEAD_HEIGHT + 4
-        block_h = (y2 - block_top - 4 * max(0, len(shown) - 1)) // max(1, len(shown)) if shown else 0
-        block_h = min(block_h, 58)
-        for index, match in enumerate(shown):
-            top = block_top + index * (block_h + 4)
-            self._draw_tennis_match(image, draw, (x1, top, x2, top + block_h), match, now, accent, tour=tour)
 
     @staticmethod
     def _draw_tennis_venue_icon(draw, x, y):
@@ -164,6 +197,15 @@ class TennisRenderMixin:
         label_font = self._tennis_font(tour, 9, True)
         round_label = match.get("round_zh") or match.get("round") or ""
         self._draw_text_in_box(draw, (x1 + 7, y1 + 2, x2 - 80, y1 + 15), round_label, label_font, accent)
+        # The court the match is on, after its round and a dot ("第二轮 · 中央球场"); the dot is drawn,
+        # since the fonts' own middle dot is a full-width glyph.
+        court_left = x1 + 7 + self._text_width(draw, round_label, label_font) + (9 if round_label else 0)
+        court = match.get("court_zh") or match.get("court") or ""
+        if court and x2 - 80 - court_left > 30:
+            court, court_font = self._tennis_fit(draw, court, x2 - 80 - court_left, 9, tour, min_size=8)
+            if round_label:
+                draw.ellipse((court_left - 6, y1 + 8, court_left - 4, y1 + 10), fill=COLORS["muted"])
+            self._draw_text_in_box(draw, (court_left, y1 + 2, x2 - 78, y1 + 15), court, court_font, COLORS["muted"])
         state = match_state_label(match, now)
         if live:
             # The live dot leads its own label ("● 进行中"), right against it.
@@ -273,6 +315,10 @@ class TennisRenderMixin:
             check_x = x2 - sets_w - 12
             draw.line((check_x, (y1 + y2) // 2, check_x + 3, (y1 + y2) // 2 + 3), fill=COLORS["green"], width=2)
             draw.line((check_x + 3, (y1 + y2) // 2 + 3, check_x + 9, (y1 + y2) // 2 - 4), fill=COLORS["green"], width=2)
+        elif match.get("state") == "in" and player.get("serving"):
+            # The player serving, by a small ball where a finished match has its tick.
+            ball_x, ball_y = x2 - sets_w - 12, (y1 + y2) // 2 - 4
+            draw.ellipse((ball_x, ball_y, ball_x + 8, ball_y + 8), fill=SEED_BALL, outline=SEED_RIM, width=1)
         for index, (games, tiebreak) in enumerate(player.get("sets") or []):
             cell = (x2 - sets_w + index * SET_W, y1 + 2, x2 - sets_w + (index + 1) * SET_W - 2, y2 - 2)
             won_set = self._tennis_set_won(match, index, player)
