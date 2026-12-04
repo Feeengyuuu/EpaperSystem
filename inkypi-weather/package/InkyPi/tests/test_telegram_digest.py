@@ -2150,3 +2150,146 @@ def test_list_row_evens_out_a_headline_whose_second_line_would_be_a_single_chara
 
     assert "".join(lines) == headline and len(lines) == 2
     assert draw.textlength(lines[1], font=font) >= 300 * 0.25
+
+
+@pytest.mark.parametrize("settings, failing", [
+    ({"accessMode": "account"}, "_fetch_account_payload"),
+    ({"botToken": "token-123"}, "_fetch_live_payload"),
+])
+def test_a_cancelled_refresh_is_not_answered_from_the_cache(tmp_path, monkeypatch, settings, failing):
+    from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
+
+    plugin = _plugin(tmp_path)
+    now = datetime(2026, 9, 4, 2, 40, tzinfo=timezone.utc)
+    plugin._write_state({"schema": STATE_VERSION, "messages": [{"key": "c:1", "title": "old", "media_kind": "text"}],
+                         "stats": {}, "status": {"source_state": "live"}})
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskDeadlineExceeded("task deadline expired")
+
+    monkeypatch.setattr(plugin, failing, cancelled)
+
+    with pytest.raises(TaskCancelled):
+        plugin._payload(settings, DummyDeviceConfig(), now)
+
+
+def test_a_cancelled_bot_media_download_stops_the_message(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = _plugin(tmp_path)
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("task was canceled")
+
+    monkeypatch.setattr(plugin, "_download_media", cancelled)
+    message = {"message_id": 7, "date": 1, "chat": {"id": -1, "title": "c"}, "caption": "hello",
+               "photo": [{"file_id": "f", "file_unique_id": "u", "width": 10, "height": 10}]}
+
+    with pytest.raises(TaskCancelled):
+        plugin._message_item(message, 1, "token-123", {})
+
+
+def test_each_picture_file_is_decoded_once_in_a_render_and_none_is_kept(tmp_path, monkeypatch):
+    import plugins.telegram_digest.briefing_page as page_mod
+
+    opened = []
+    real_open = page_mod.Image.open
+
+    def counting_open(path, *args, **kwargs):
+        if str(path).startswith(str(tmp_path)):
+            opened.append(Path(str(path)).name)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(page_mod.Image, "open", counting_open)
+
+    plugin, image = _landscape_lead_page(tmp_path)
+
+    assert image.info[RENDERED_VISIBLE_KEYS_IMAGE_INFO_KEY][:4] == ("lead", "pic-1", "pic-2", "pic-3")
+    assert sorted(opened) == ["lead.png", "pic-1.png", "pic-2.png", "pic-3.png"]
+    assert plugin._page_media_held is None and plugin._lead_scratch is None
+
+
+def test_a_picture_that_does_not_decode_is_not_chosen_for_the_picture_row(tmp_path):
+    plugin = _plugin(tmp_path)
+    good, broken = tmp_path / "good.png", tmp_path / "broken.png"
+    Image.new("RGB", (320, 180), (23, 139, 81)).save(good)
+    broken.write_bytes(good.read_bytes()[:40])
+    lead = {"key": "lead", "raw_text": "", "media_path": str(good)}
+    stories = [{"key": "broken", "raw_text": "", "media_path": str(broken)},
+               {"key": "good", "raw_text": "", "media_path": str(good)}]
+
+    assert plugin._strip_pictures(lead, stories, 4) == [stories[1]]
+
+
+def test_state_is_written_compactly_and_older_indented_state_still_reads(tmp_path):
+    plugin = _plugin(tmp_path)
+    state = {"schema": STATE_VERSION, "messages": [{"key": "c:1", "title": "头条 😀"}]}
+
+    plugin._write_state(state)
+
+    text = (tmp_path / "state.json").read_text(encoding="utf-8")
+    assert "\n" not in text and "头条 😀" in text
+    assert plugin._read_state() == state
+
+    (tmp_path / "state.json").write_text(json.dumps(state, ensure_ascii=True, indent=2), encoding="utf-8")
+    assert plugin._read_state() == state
+
+    # Text UTF-8 cannot hold (half of a surrogate pair) is still written, escaped.
+    plugin._write_state({"schema": STATE_VERSION, "messages": [{"key": "c:2", "title": "bad \ud83d"}]})
+    assert plugin._read_state()["messages"][0]["key"] == "c:2"
+
+
+def test_a_display_receipt_is_reconciled_with_one_state_write(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    plugin._write_state({
+        "schema": STATE_VERSION,
+        "messages": [{"key": "chat:42", "title": "shown", "media_kind": "text", "date": 42}],
+        "stats": {},
+        "status": {"source_state": "live", "account_api": True},
+        "pending_presentation_display": {
+            "request_id": "c" * 32, "origin_display_commit_id": "origin", "keys": ["chat:42"],
+            "source_state": "live", "account_api": True},
+    })
+    writes = []
+    real_write = plugin._write_state
+    monkeypatch.setattr(plugin, "_write_state", lambda payload: (writes.append(payload), real_write(payload)))
+    receipt = PresentationCommitReceipt(
+        request_id="c" * 32, committed_at="2026-07-13T20:01:00+00:00", display_commit_id="physical",
+        structural_generation=1, settings_revision=1, theme_mode="day")
+
+    plugin.reconcile_presentation_receipt({"markDisplayedRead": True}, receipt)
+
+    saved = plugin._read_state()
+    assert len(writes) == 1
+    assert saved["display_read"]["keys"] == ["chat:42"]
+    assert saved["display_read"]["last_display_commit_id"] == "physical"
+    assert "pending_presentation_display" not in saved
+
+
+def test_media_cleanup_keeps_shown_and_recent_pictures_and_stays_inside_the_media_directory(tmp_path):
+    import os
+
+    plugin = _plugin(tmp_path)
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "nested").mkdir()
+    old = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+    files = {name: media / name for name in ("shown.jpg", "old.jpg", "recent.jpg", "notes.txt")}
+    files["nested"] = media / "nested" / "deep.jpg"
+    files["outside"] = tmp_path / "outside.jpg"
+    files["avatar"] = tmp_path / "avatars" / "c1_p1.jpg"
+    files["avatar"].parent.mkdir()
+    for name, path in files.items():
+        path.write_bytes(b"x")
+        if name != "recent.jpg":
+            os.utime(path, (old, old))
+    state = {"schema": STATE_VERSION, "messages": [
+        {"key": "c:1", "media_path": str(files["shown.jpg"])},
+        {"key": "c:2", "media_path": str(files["outside"])},
+        {"key": "c:3", "media_path": ""},
+    ]}
+
+    plugin._prune_media(state)
+
+    assert not files["old.jpg"].exists()
+    assert all(path.exists() for name, path in files.items() if name != "old.jpg")

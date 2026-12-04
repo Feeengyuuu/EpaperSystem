@@ -70,6 +70,8 @@ RENDERED_VISIBLE_KEYS_IMAGE_INFO_KEY = "inkypi_rendered_visible_message_keys"
 REQUEST_TIMEOUT = (4, 18)
 TELEGRAM_MEDIA_IMAGE_LIMITS = ImageLimits(max_bytes=25 * 1024 * 1024)
 MAX_MEDIA_PIXELS = 1_200_000
+# A cached picture no message shows any more is deleted after a fetch once it is this old.
+MEDIA_KEEP_SECONDS = 3 * 24 * 60 * 60
 RESAMPLE = getattr(Image, "Resampling", Image).LANCZOS
 
 
@@ -205,14 +207,11 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
                     "account_api": bool(pending.get("account_api")),
                 },
             }
-            self._remember_displayed_messages(
-                committed_payload,
-                displayed_settings,
-                committed_at,
-            )
-            next_state = self._read_state()
-            if not self._valid_state(next_state):
-                next_state = dict(state)
+            next_state = dict(state)
+            if self._mark_displayed_read_enabled(displayed_settings, committed_payload):
+                keys = self._rendered_message_keys(committed_payload)
+                if keys:
+                    next_state = self._state_marking_displayed(state, committed_payload, keys, committed_at)
             next_display_read = next_state.get("display_read")
             next_display_read = (
                 dict(next_display_read) if isinstance(next_display_read, dict) else {}
@@ -245,7 +244,10 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
             try:
                 payload = self._fetch_account_payload(settings, device_config, cache, now, max_messages)
                 self._write_state(payload)
+                self._prune_media(payload)
                 return payload
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("Telegram Digest account refresh failed: %s", exc)
                 stale = self._stale_payload(cache, now, str(exc))
@@ -259,7 +261,10 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
                 payload = self._fetch_live_payload(settings, device_config, cache, now, token, max_messages)
                 self._attach_display_read_state(payload, cache)
                 self._write_state(payload)
+                self._prune_media(payload)
                 return payload
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("Telegram Digest live refresh failed: %s", exc)
                 stale = self._stale_payload(cache, now, str(exc))
@@ -1097,6 +1102,8 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         if media and not cached_media_path:
             try:
                 cached_media_path = self._download_media(media, token)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("Could not cache Telegram media for %s: %s", key, exc)
 
@@ -1379,24 +1386,29 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         if not keys:
             return
         try:
-            state = self._read_state()
-            current = self._display_read_key_list(state)
-            seen = set(current)
-            for key in keys:
-                if key not in seen:
-                    current.append(key)
-                    seen.add(key)
-            current = current[-DISPLAY_READ_KEY_LIMIT:]
-            next_state = dict(state) if self._valid_state(state) else dict(payload or {})
-            display_read = next_state.get("display_read") if isinstance(next_state.get("display_read"), dict) else {}
-            display_read = dict(display_read)
-            display_read["keys"] = current
-            display_read["updated_at"] = now.isoformat()
-            display_read["last_marked_count"] = len(keys)
-            next_state["display_read"] = display_read
-            self._write_state(next_state)
+            self._write_state(self._state_marking_displayed(self._read_state(), payload, keys, now))
         except Exception as exc:
             logger.warning("Could not remember Telegram Digest displayed messages: %s", exc)
+
+    def _state_marking_displayed(self, state, payload, keys, now):
+        """A copy of ``state`` (of ``payload`` when the state is not valid) whose read keys also
+        hold ``keys``."""
+        current = self._display_read_key_list(state)
+        seen = set(current)
+        for key in keys:
+            if key not in seen:
+                current.append(key)
+                seen.add(key)
+        current = current[-DISPLAY_READ_KEY_LIMIT:]
+        next_state = dict(state) if self._valid_state(state) else dict(payload or {})
+        display_read = next_state.get("display_read") if isinstance(next_state.get("display_read"), dict) else {}
+        display_read = dict(display_read)
+        display_read["keys"] = current
+        display_read["updated_at"] = now.isoformat()
+        display_read["last_marked_count"] = len(keys)
+        next_state["display_read"] = display_read
+        return next_state
+
     def _rendered_message_keys(self, payload):
         rendered = (payload or {}).get("_rendered_visible_keys")
         if isinstance(rendered, list):
@@ -1658,6 +1670,30 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         digest = hashlib.sha1(str(media.get("file_id") or "").encode("utf-8")).hexdigest()
         return digest[:24]
 
+    def _prune_media(self, state):
+        """Delete the cached pictures no message of ``state`` shows any more, once they are
+        MEDIA_KEEP_SECONDS old. Only plain .jpg files directly inside the media directory go."""
+        try:
+            media_dir = (self._cache_dir() / "media").resolve()
+            if not media_dir.is_dir():
+                return
+            kept = set()
+            for item in (state or {}).get("messages") or []:
+                if isinstance(item, dict) and item.get("media_path"):
+                    kept.add(os.path.normcase(str(Path(str(item["media_path"])).resolve())))
+            cutoff = time.time() - MEDIA_KEEP_SECONDS
+            with os.scandir(media_dir) as entries:
+                for entry in entries:
+                    if not entry.name.endswith(".jpg") or not entry.is_file(follow_symlinks=False):
+                        continue
+                    path = Path(entry.path).resolve()
+                    if path.parent != media_dir or os.path.normcase(str(path)) in kept:
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                        os.unlink(path)
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not prune the Telegram Digest media cache: %s", exc)
+
     def _media_thumbnail_size(self, size):
         width, height = max(1, int(size[0])), max(1, int(size[1]))
         pixels = width * height
@@ -1685,13 +1721,18 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
     def _write_state(self, payload):
         path = self._state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(payload if isinstance(payload, dict) else {}, ensure_ascii=True, indent=2)
+        payload = payload if isinstance(payload, dict) else {}
+        # One compact line, Chinese as UTF-8; text that UTF-8 cannot hold is escaped instead.
+        try:
+            data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        except UnicodeEncodeError:
+            data = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii")
         tmp = path.with_suffix(path.suffix + ".tmp")
         try:
-            tmp.write_text(text, encoding="utf-8")
+            tmp.write_bytes(data)
             os.replace(tmp, path)
         except Exception:
-            path.write_text(text, encoding="utf-8")
+            path.write_bytes(data)
             try:
                 tmp.unlink(missing_ok=True)
             except Exception:

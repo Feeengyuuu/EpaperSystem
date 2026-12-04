@@ -107,16 +107,22 @@ class BriefingPageMixin:
         lead, rest = self._split_page_lead(messages)
         self._draw_doodles(image, p)
         drawn = []
-        if lead:
-            promoted = self._draw_lead(image, draw, lead, p, rest)
-            drawn.append(lead)
-            if promoted:
-                # The stories promoted under the lead leave the list, which shows as many more instead.
-                drawn.extend(promoted)
-                rest = [item for item in rest if all(item is not story for story in promoted)]
-            drawn.extend(self._draw_story_list(image, draw, rest[:LIST_ROWS], p))
-        else:
-            self._draw_empty_page(draw, p)
+        # Pictures decoded to decide the layout wait here for the place that draws them, and
+        # the lead's text is measured on one scratch page; neither outlives this render.
+        self._page_media_held, self._lead_scratch = {}, None
+        try:
+            if lead:
+                promoted = self._draw_lead(image, draw, lead, p, rest)
+                drawn.append(lead)
+                if promoted:
+                    # The stories promoted under the lead leave the list, which shows as many more instead.
+                    drawn.extend(promoted)
+                    rest = [item for item in rest if all(item is not story for story in promoted)]
+                drawn.extend(self._draw_story_list(image, draw, rest[:LIST_ROWS], p))
+            else:
+                self._draw_empty_page(draw, p)
+        finally:
+            self._page_media_held, self._lead_scratch = None, None
         payload["_rendered_visible_keys"] = self._message_keys_for_items(drawn)
         self._draw_header(image, draw, payload, p, now, len(drawn))
         self._draw_footer(draw, payload, settings or {}, p)
@@ -247,8 +253,13 @@ class BriefingPageMixin:
         return (second, same_story) if box[3] - end >= self._y(SECOND_MIN_H) else None
 
     def _lead_text_end(self, item, p, box, headline_size, headline_lines, summary_lines, show_tag=True):
-        scratch = Image.new("RGB", (self._x(800), self._y(480)))
-        return self._draw_lead_text(scratch, ImageDraw.Draw(scratch), item, p, box, headline_size, headline_lines,
+        scratch = getattr(self, "_lead_scratch", None)
+        if scratch is None:
+            scratch = Image.new("RGB", (self._x(800), self._y(480)))
+            scratch = (scratch, ImageDraw.Draw(scratch))
+            if getattr(self, "_page_media_held", None) is not None:
+                self._lead_scratch = scratch
+        return self._draw_lead_text(scratch[0], scratch[1], item, p, box, headline_size, headline_lines,
                                     summary_lines, show_tag=show_tag, meta_after=True)
 
     def _fitting_strip(self, item, p, box, rest):
@@ -273,11 +284,11 @@ class BriefingPageMixin:
         rest = [story for story in rest if story is not lead]
         chosen = []
         for story in sorted((story for story in rest if not worded(story)), key=lambda story: not feature_picture(story)):
-            if len(chosen) < count and self._open_page_media(story) is not None:
+            if len(chosen) < count and self._page_media_shows(story):
                 chosen.append(story)
         spare = len(rest) - len(chosen) - LIST_ROWS
         for story in sorted((story for story in rest if worded(story)), key=lambda story: not feature_picture(story)):
-            if len(chosen) < count and spare > 0 and self._open_page_media(story) is not None:
+            if len(chosen) < count and spare > 0 and self._page_media_shows(story):
                 chosen.append(story)
                 spare -= 1
         return chosen
@@ -392,8 +403,7 @@ class BriefingPageMixin:
         def own(story):
             return bool(group) and str(story.get("grouped_id") or "") == group and str(story.get("chat_id") or "") == chat
 
-        def shown(story):
-            return self._open_page_media(story) is not None
+        shown = self._page_media_shows
 
         for story in rest:
             if feature_picture(story) and shown(story):
@@ -683,13 +693,32 @@ class BriefingPageMixin:
         return p["tags"].get(self._tag(item), p["tags"]["其他"])
 
     def _open_page_media(self, item):
+        """The story's picture for the place that draws it: the copy a layout test decoded
+        during this render when there is one, else a fresh decode."""
         if not self._media_path_exists(item):
             return None
+        path = str(item.get("media_path"))
+        held = getattr(self, "_page_media_held", None)
+        if held and path in held:
+            return held.pop(path)
         try:
-            with Image.open(Path(str(item.get("media_path")))) as source:
+            with Image.open(Path(path)) as source:
                 return ImageOps.exif_transpose(source).convert("RGB")
         except Exception:  # noqa: BLE001 - a broken cache file just drops the picture.
             return None
+
+    def _page_media_shows(self, item):
+        """Whether the story's picture is on disk and decodes. During a render the decoded
+        picture (or the failure) is held for the story's draw, so its file is read once."""
+        if not self._media_path_exists(item):
+            return False
+        held = getattr(self, "_page_media_held", None)
+        if held is None:
+            return self._open_page_media(item) is not None
+        path = str(item.get("media_path"))
+        if path not in held:
+            held[path] = self._open_page_media(item)
+        return held[path] is not None
 
     def _paste_media(self, image, picture, box, p, featured=False, centering=(0.5, 0.5), radius=8):
         x0, y0, x1, y1 = [int(value) for value in box]
