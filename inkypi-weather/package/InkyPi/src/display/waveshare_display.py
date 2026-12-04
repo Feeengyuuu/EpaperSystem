@@ -13,6 +13,11 @@ from runtime.refresh_contracts import TaskContext
 
 logger = logging.getLogger(__name__)
 
+# Full-colour panels whose refresh already cycles every pigment (Spectra 6).
+SELF_CLEARING_PANELS = frozenset({"epd7in3e"})
+# One clear in this many writes for those panels.
+CLEAR_EVERY_WRITES = 12
+
 
 def split_image_for_bi_color_epd(image):
     """
@@ -157,6 +162,29 @@ class WaveshareDisplay(AbstractDisplay):
                 write=True)
 
 
+    def _clear_before_write(self, display_type):
+        """Whether this write starts with a full white refresh of the panel.
+
+        A panel of SELF_CLEARING_PANELS drives every pigment through its whole waveform on each
+        refresh, so a clear before every picture only doubles the time the write takes; it gets one
+        on the first write of the process and on every CLEAR_EVERY_WRITES-th after it, which keeps
+        a periodic scrub. The saved setting "display_clear_every" overrides the interval for any
+        panel: 1 clears before every write, 0 never after the first. Every other panel clears
+        before every write, as its driver's own examples do.
+        """
+        device_config = getattr(self, "device_config", None)
+        configured = device_config.get_config("display_clear_every") if device_config is not None else None
+        try:
+            every = int(configured)
+        except (TypeError, ValueError):
+            every = CLEAR_EVERY_WRITES if str(display_type) in SELF_CLEARING_PANELS else 1
+        writes = getattr(self, "_writes_since_clear", None)
+        if writes is None or every == 1 or (every > 1 and writes + 1 >= every):
+            self._writes_since_clear = 0
+            return True
+        self._writes_since_clear = writes + 1
+        return False
+
     def display_image(self, image, image_settings=()):
         return self.display_image_with_context(image, image_settings)
 
@@ -203,9 +231,10 @@ class WaveshareDisplay(AbstractDisplay):
             self.epd_display_init()
             task_context.raise_if_cancelled()
 
-            # Clear residual pixels before updating the image.
-            self.epd_display.Clear()
-            task_context.raise_if_cancelled()
+            # Clear residual pixels before updating the image, when this write is due one.
+            if self._clear_before_write(display_type):
+                self.epd_display.Clear()
+                task_context.raise_if_cancelled()
 
             # Display the image on the WS display.
             if not self.bi_color_display:

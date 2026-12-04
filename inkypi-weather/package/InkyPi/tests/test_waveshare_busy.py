@@ -172,3 +172,65 @@ def test_display_manager_passes_context_to_context_aware_driver():
     )
 
     assert calls == [(image, ("keep-width",), context)]
+
+
+class _CountingEpd:
+    def __init__(self):
+        self.calls = []
+
+    def init(self):
+        self.calls.append("init")
+
+    def Clear(self):
+        self.calls.append("clear")
+
+    def display(self, _buffer):
+        self.calls.append("display")
+
+    def sleep(self):
+        self.calls.append("sleep")
+
+    @staticmethod
+    def getbuffer(_image):
+        return b"pixels"
+
+
+class _DisplaySettings:
+    def __init__(self, **values):
+        self.values = values
+
+    def get_config(self, key):
+        return self.values.get(key)
+
+
+def _clears(writes, **settings):
+    epd = _CountingEpd()
+    display = WaveshareDisplay.__new__(WaveshareDisplay)
+    display.epd_display = epd
+    display.epd_display_init = epd.init
+    display.bi_color_display = False
+    display.device_config = _DisplaySettings(**settings)
+    context = TaskContext.never_cancelled(deadline_monotonic=10**12)
+    cleared = []
+    for _ in range(writes):
+        before = epd.calls.count("clear")
+        display.display_image_with_context(Image.new("RGB", (2, 1), "white"), task_context=context)
+        cleared.append(epd.calls.count("clear") > before)
+    assert epd.calls.count("display") == writes
+    return cleared
+
+
+def test_a_full_colour_panel_clears_on_its_first_write_and_every_twelfth_after():
+    cleared = _clears(25, display_type="epd7in3e")
+
+    assert [index for index, was in enumerate(cleared) if was] == [0, 12, 24]
+
+
+def test_other_panels_clear_before_every_write():
+    assert _clears(3, display_type="epd7in5_V2") == [True, True, True]
+
+
+def test_the_saved_clear_interval_overrides_the_panel_default():
+    assert _clears(3, display_type="epd7in3e", display_clear_every=1) == [True, True, True]
+    assert _clears(4, display_type="epd7in3e", display_clear_every=0) == [True, False, False, False]
+    assert _clears(4, display_type="epd7in5_V2", display_clear_every=2) == [True, False, True, False]

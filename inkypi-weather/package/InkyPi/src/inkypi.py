@@ -16,6 +16,13 @@ import warnings
 from collections.abc import Sequence
 from pathlib import Path
 
+from runtime.bytecode_cache import enable as _enable_bytecode_cache
+
+# The service's own start, and each child multiprocessing spawns from it (which gets -B from the
+# unit's environment and imports this file as __mp_main__): before the imports it is to speed up.
+if __name__ in {"__main__", "__mp_main__"}:
+    _enable_bytecode_cache(Path(__file__).resolve().parent)
+
 from flask import Flask
 from jinja2 import ChoiceLoader, FileSystemLoader
 
