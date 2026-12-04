@@ -1,0 +1,17 @@
+{
+ "source": "Tabler Icons 3.52.0 (https://tabler.io/icons), filled set, from https://cdn.jsdelivr.net/npm/@tabler/icons@3.52.0/icons/filled/",
+ "licence": "MIT, TABLER-LICENSE.txt",
+ "rendered": "PyMuPDF; visible bounds fitted inside 48x48, centred on 64x64, alpha only",
+ "icons": {
+  "charger_open": {
+   "tabler": "charging-pile",
+   "svg_sha256": "65c68c6095ae29b27253b323cc7dd271e3b31fa5d01c09a5eb2037b440e9e7b8",
+   "sha256": "5ce192e96a1c535316e0d4066fe86d8749d77969e5995de933bc328236ec7e77"
+  },
+  "charger_building": {
+   "tabler": "barrier-block",
+   "svg_sha256": "b6da82ab6cbf5035fa58b5691d536c0af6d1edb99c064f57f87d2e2afa819994",
+   "sha256": "751354456641f20c81455d781fceae9d43cf1efd9a0818048858a70220350e4f"
+  }
+ }
+}

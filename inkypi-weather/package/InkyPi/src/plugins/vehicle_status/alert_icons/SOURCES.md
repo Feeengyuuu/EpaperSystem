@@ -24,3 +24,10 @@ with GPT Image 2.5 (job `01d725c5-3651-4fff-b760-b961b7e75963`): a solid black l
 transparent 1232x1232 background, source SHA-256
 `f5e7bfae7c7f102431879e185af02230d204a2770da65eb3eb4e71146d560b62`. It went through the same
 clean-up and fitting as the sheet's cells and is drawn in the page's alert red.
+
+`charger_open.png` and `charger_building.png`, the glyphs before each site in the Supercharger
+news (a charger for a site that has opened, a barrier for one under construction), are not from
+that sheet: they are Tabler Icons' filled `charging-pile` and `barrier-block` (MIT licence,
+`TABLER-LICENSE.txt`), built on 2026-12-04 by `tools/build_vehicle_charger_icons.py`, which fits
+them like the sheet's cells; `charger_icons.source.json` has their version and hashes. The page
+draws the first in its green and the second in its amber.

@@ -163,6 +163,11 @@ def _render(news, mode="day", language="zh-CN", update=None):
                                   supercharger_news=news)
 
 
+def _colours(image):
+    """How many pixels the image has of each colour."""
+    return {colour: count for count, colour in image.getcolors(image.width * image.height)}
+
+
 def _news():
     return {"opened": superchargers.parse_opened(CHANGES), "building": superchargers.parse_building(SITES)}
 
@@ -183,6 +188,17 @@ def test_the_news_takes_the_vehicle_strip_and_nothing_else(monkeypatch, mode):
     assert page.crop(strip).tobytes() != plain.crop(strip).tobytes()
     for box in ((0, 0, 800, vehicle_module.STRIP_RULE_Y + 1), (0, vehicle_module.FOOTER_Y - 4, 800, 480)):
         assert page.crop(box).tobytes() == plain.crop(box).tobytes()
+    # Each site follows a glyph in its kind's colour: two opened in green, then two building in
+    # amber, and nothing else in the strip is in either colour.
+    colours = vehicle_module._render_colors({"mode": mode})
+    green, amber = colours["alert_active"], colours["alert_warn"]
+    cell = (vehicle_module.PAGE_RIGHT - vehicle_module.PAGE_LEFT) // 4
+    for index, (own, other) in enumerate(((green, amber), (green, amber), (amber, green), (amber, green))):
+        left = vehicle_module.PAGE_LEFT + index * cell
+        found = _colours(page.crop((left, strip[1], left + cell, strip[3])))
+        assert found.get(own, 0) > 150 and other not in found
+        assert not {green, amber} & set(_colours(page.crop((left + 42, strip[1], left + cell, strip[3]))))
+    assert not {green, amber} & set(_colours(plain.crop(strip)))
     # In English too; an update waiting to install keeps the vehicle strip (its progress is there).
     drawn.clear()
     _render(_news(), mode, language="en")
@@ -190,6 +206,30 @@ def test_the_news_takes_the_vehicle_strip_and_nothing_else(monkeypatch, mode):
     pending = {"version": "2026.40.1", "download_percent": 100, "install_percent": 10, "expected_duration_minutes": 25}
     assert _render(_news(), mode, update=pending).tobytes() == _render(None, mode, update=pending).tobytes()
     assert _render({"opened": [], "building": []}, mode).tobytes() == plain.tobytes()
+
+
+def test_a_missing_glyph_leaves_the_site_its_text(monkeypatch):
+    drawn = []
+    original = vehicle_module._ellipsize_text
+    monkeypatch.setattr(vehicle_module, "_ellipsize_text",
+                        lambda draw, text, font, room: drawn.append((text, room)) or original(draw, text, font, room))
+    _render(_news())
+    with_glyph = dict(drawn)
+    real_open = vehicle_module.safe_open_image
+
+    def no_charger_glyphs(path, *args, **kwargs):
+        if str(path).endswith(("charger_open.png", "charger_building.png")):
+            raise OSError("synthetic icon decode failure")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(vehicle_module, "safe_open_image", no_charger_glyphs)
+    drawn.clear()
+    page = _render(_news())
+
+    # The text moves into the glyph's place and keeps all of the cell's room.
+    without_glyph = dict(drawn)
+    assert without_glyph["Castaic"] > with_glyph["Castaic"]
+    assert page.size == (800, 480)
 
 
 def test_a_theme_redraw_reads_the_cache_and_a_refresh_reads_the_news_once(tmp_path, monkeypatch):

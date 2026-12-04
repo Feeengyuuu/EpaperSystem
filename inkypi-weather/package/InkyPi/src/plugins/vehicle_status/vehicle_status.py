@@ -107,7 +107,7 @@ ALERT_ICON_DIR_NAME = "alert_icons"
 ALERT_ICON_NAMES = frozenset({
     "signal", "asleep", "stale", "battery_low", "plug", "charge_port", "locked", "unlocked", "door_open",
     "window_open", "trunk_open", "frunk_open", "tpms", "cabin_hot", "update", "sentry", "service", "pet", "ok",
-    "warning", "pin",
+    "warning", "pin", "charger_open", "charger_building",
 })
 DASHBOARD_ICON_LIMITS = ImageLimits(
     max_bytes=64 * 1024,
@@ -3455,6 +3455,11 @@ FOOTER_Y = 445
 LABEL_SIZE, VALUE_SIZE = 10, 13
 # The vehicle strip's grid: where its first cell starts and how wide each cell but the last is.
 STRIP_GRID_LEFT, STRIP_CELL_WIDTHS = 122, (80, 100, 56, 118, 158)
+# The Supercharger news: the square each site's glyph is drawn in, the colour of each kind (solid
+# shapes only: the text stays in ink) and the room between a cell's hairline and its glyph.
+CHARGER_GLYPH_SIZE = 34
+CHARGER_GLYPH_COLOURS = {"charger_open": "alert_active", "charger_building": "alert_warn"}
+STRIP_CELL_GAP = 9
 # Tesla, whose fleet API the snapshot comes from, named by its wordmark after the freshness line
 # (assets/logos/tesla.png, tools/build_source_logos.py).
 TESLA_LOGO_PATH = Path(__file__).resolve().parent / "assets" / "logos" / "tesla.png"
@@ -4025,21 +4030,28 @@ def _draw_vehicle_strip(canvas, draw, vehicle, software_update, extended, settin
 
 
 def _draw_supercharger_strip(canvas, draw, cells, colors, language):
-    """The vehicle strip's grid with the Supercharger news in it: each site's name under what is
-    new about it (opened on a date, or days under construction and how far from San Francisco)."""
+    """The Supercharger news in the vehicle strip's place: each site's name under what is new
+    about it (opened on a date, or days under construction and how far from San Francisco), after
+    a glyph in the colour of which it is: a charger at work in green, a barrier in amber. The
+    glyphs say what the strip is, so it has no heading and the cells take its whole width."""
     draw.line((PAGE_LEFT, STRIP_RULE_Y, PAGE_RIGHT, STRIP_RULE_Y), fill=colors["rule"], width=1)
-    title = (superchargers.TEXT.get(language) or superchargers.TEXT["en"])["title"]
-    heading_right = _section_label(canvas, draw, PAGE_LEFT, STRIP_RULE_Y + 11, title, colors, "charging")
     label_font, value_font = _font(LABEL_SIZE), _font(VALUE_SIZE, True)
-    left = max(heading_right + 22, STRIP_GRID_LEFT)
-    width = (PAGE_RIGHT - left) / len(cells)
-    for index, (label, value) in enumerate(cells):
-        x = round(left + index * width)
-        room = width - (12 if index < len(cells) - 1 else 0)
-        draw.line((x - 8, STRIP_RULE_Y + 7, x - 8, STRIP_RULE_Y + 30), fill=colors["rule"], width=1)
-        draw.text((x, STRIP_RULE_Y + 5), _ellipsize_text(draw, label, label_font, room), font=label_font,
+    width = (PAGE_RIGHT - PAGE_LEFT) / len(cells)
+    # An alert glyph fills three quarters of its square: this one is drawn 26 px wide.
+    inset = (CHARGER_GLYPH_SIZE + 4) // 8
+    for index, (icon, label, value) in enumerate(cells):
+        x = round(PAGE_LEFT + index * width) + (STRIP_CELL_GAP if index else 0)
+        if index:
+            draw.line((x - STRIP_CELL_GAP, STRIP_RULE_Y + 7, x - STRIP_CELL_GAP, STRIP_RULE_Y + 30),
+                      fill=colors["rule"], width=1)
+        colour = colors[CHARGER_GLYPH_COLOURS.get(icon, "ink")]
+        text_left = x
+        if _draw_alert_glyph(canvas, icon, x - inset, STRIP_RULE_Y + 1, CHARGER_GLYPH_SIZE, colour):
+            text_left = x + CHARGER_GLYPH_SIZE - 2 * inset + 7
+        room = round(PAGE_LEFT + (index + 1) * width) - text_left - 4
+        draw.text((text_left, STRIP_RULE_Y + 5), _ellipsize_text(draw, label, label_font, room), font=label_font,
                   fill=colors["ink"])
-        draw.text((x, STRIP_RULE_Y + 16), _ellipsize_text(draw, value, value_font, room), font=value_font,
+        draw.text((text_left, STRIP_RULE_Y + 16), _ellipsize_text(draw, value, value_font, room), font=value_font,
                   fill=colors["ink"])
 
 

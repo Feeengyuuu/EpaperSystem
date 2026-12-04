@@ -34,8 +34,8 @@ CACHE_MAX_BYTES = 16 * 1024
 # Sites open and break ground days apart: read twice a day, shown for a week without a new reading.
 FRESH_SECONDS, USABLE_SECONDS = 12 * 3600, 7 * 86400
 TEXT = {
-    "zh-CN": {"title": "超充", "opened": "{date} 开放", "building": "在建 {days} 天", "stalls": "{count} 桩"},
-    "en": {"title": "CHARGERS", "opened": "Opened {date}", "building": "Building {days} d", "stalls": "{count} stalls"},
+    "zh-CN": {"opened": "{date} 开放", "building": "在建 {days} 天", "stalls": "{count} 桩"},
+    "en": {"opened": "Opened {date}", "building": "Building {days} d", "stalls": "{count} stalls"},
 }
 
 
@@ -174,9 +174,9 @@ def for_display(directory, now):
 
 
 def cells(news, language):
-    """The strip's cells as (label, value): the two newest openings, then the two nearest sites
-    under construction (with how far each is from downtown San Francisco), each under its stalls
-    and power."""
+    """The strip's cells as (icon, label, value): the two newest openings, then the two nearest
+    sites under construction (with how far each is from downtown San Francisco), each under its
+    stalls and power. The icon is the alert glyph that says which of the two a site is."""
     text = TEXT.get(language) or TEXT["en"]
 
     def detail(lead, item):
@@ -186,8 +186,8 @@ def cells(news, language):
     found = []
     for item in (news.get("opened") or [])[:2]:
         month, day = item["date"][5:7], item["date"][8:10]
-        found.append((detail(text["opened"].format(date=f"{month}/{day}"), item), item["name"]))
+        found.append(("charger_open", detail(text["opened"].format(date=f"{month}/{day}"), item), item["name"]))
     for item in (news.get("building") or [])[:2]:
         lead = text["building"].format(days=item["days"]) if item.get("days") is not None else text["building"].split()[0]
-        found.append((detail(lead, item), f"{item['name']} · {item['km']} km"))
+        found.append(("charger_building", detail(lead, item), f"{item['name']} · {item['km']} km"))
     return found
