@@ -1336,3 +1336,31 @@ def test_a_page_cleans_the_image_cache_once_and_keeps_every_image_it_loaded(tmp_
         pass
     plugin._image_from_url(urls[1])
     assert cleanups[1:] == [(tmp_path, {plugin._image_cache_path(urls[1])})]
+
+
+def test_champion_detail_keeps_only_the_skins_and_the_catalogue_is_stored_compact(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    skins = [{"id": "103000", "num": 0, "name": "default"}, {"id": "103001", "num": 1, "name": "王朝阿狸"}]
+    records = [{"id": 103001, "championId": 103, "name": "Dynasty Ahri"}]
+
+    class Session:
+        def get(self, url, **_kwargs):
+            if url == lol_info_module.CDRAGON_SKINS_URL:
+                return _RiotResponse(records)
+            return _RiotResponse({"data": {"Ahri": {"id": "Ahri", "lore": "x" * 5000, "spells": [{}] * 4, "skins": skins}}})
+
+    monkeypatch.setattr(lol_info_module, "get_http_session", lambda: Session())
+
+    assert plugin._dragon_champion_detail("Ahri", "16.21.1") == {"skins": skins}
+    stored = tmp_path / "ddragon_champion_16.21.1_Ahri_zh.json"
+    assert json.loads(stored.read_text(encoding="utf-8"))["detail"] == {"skins": skins}
+    # A whole document stored before is read as it is.
+    whole = {"updated_ts": time.time(), "detail": {"id": "Ahri", "lore": "old", "skins": skins[:1]}}
+    stored.write_text(json.dumps(whole), encoding="utf-8")
+    assert plugin._dragon_champion_detail("Ahri", "16.21.1")["skins"] == skins[:1]
+
+    assert plugin._communitydragon_skins() == records
+    text = (tmp_path / lol_info_module.SKIN_CATALOGUE_FILE).read_text(encoding="utf-8")
+    assert len(text.splitlines()) == 1 and json.loads(text)["records"] == records
+    monkeypatch.setattr(lol_info_module, "get_http_session", lambda: None)
+    assert plugin._communitydragon_skins() == records

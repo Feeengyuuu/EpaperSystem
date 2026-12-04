@@ -913,7 +913,9 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
                 records = payload
             else:
                 records = []
-            self._write_json(cache_path, {"updated_ts": time.time(), "records": records})
+            # Several megabytes that only this code reads: written without indentation.
+            self._write_text(cache_path, json.dumps({"updated_ts": time.time(), "records": records},
+                                                    ensure_ascii=False, separators=(",", ":")))
             return records
         except Exception as exc:
             logger.warning("LoL CommunityDragon skin catalog unavailable: %s", exc)
@@ -1132,6 +1134,8 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
             response = get_http_session().get(f"{DDRAGON_BASE}/{version}/data/zh_CN/champion/{safe_key}.json", timeout=25)
             response.raise_for_status()
             detail = (response.json().get("data") or {}).get(safe_key) or {}
+            # Only the champion's skins are used; the rest of the document is not kept.
+            detail = {"skins": detail.get("skins") or []}
             self._write_json(cache_path, {"updated_ts": time.time(), "detail": detail})
             return detail
         except Exception as exc:
