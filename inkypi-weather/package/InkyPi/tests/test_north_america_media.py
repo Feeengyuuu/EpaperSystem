@@ -12,7 +12,8 @@ from plugins.box_office_top_movies.china_source import ChinaFetchBudget
 import plugins.china_box_office_top_movies.china_box_office_top_movies as plugin_module
 from plugins.china_box_office_top_movies.china_box_office_top_movies import ChinaBoxOfficeTopMovies
 from plugins.china_box_office_top_movies.north_america_media import (
-    POSTER_LIMITS, canonical_movie_url, matches_tmdb, movie_identity, page_poster, reuse_posters,
+    POSTER_LIMITS, canonical_movie_url, find_tmdb_film, matches_tmdb, movie_identity, page_poster,
+    presented_title, reuse_posters,
 )
 from runtime.refresh_contracts import TaskCancelled, TaskContext
 from tests.test_china_box_office_top_movies import DummyDeviceConfig, canonical_theme
@@ -93,6 +94,108 @@ def test_tmdb_match_reads_a_slug_whose_article_follows_the_title(slug, title):
     assert not matches_tmdb(movie, {**film, "release_date": "2025-11-20"})
     for other in ("The Hunger Games", "Sunrise on the Reaping", "The Cat in a Hat", "Plan B", ""):
         assert not matches_tmdb(movie, {**film, "title": other, "original_title": other})
+
+
+@pytest.mark.parametrize("slug, title", [
+    ("Disneys-Hexed-(2026)", "Disney’s Hexed"),
+    ("Bridget-Joness-Baby-(2026)", "Bridget Jones's Baby"),
+    ("Five-Nights-at-Freddys-3-(2026)", "Five Nights at Freddy’s 3"),
+])
+def test_a_title_with_an_apostrophe_matches_the_slug_that_drops_it(slug, title):
+    url = "https://www.the-numbers.com/movie/" + slug
+    poster = f"https://media.the-numbers.com/images/movie-posters/{slug}.jpg"
+    page = f"<h1>{title} (2026)</h1><img src='{poster}' alt=\"{title} poster\">"
+
+    assert matches_tmdb(SimpleNamespace(chart_url=url), {"title": title, "release_date": "2026-11-25"})
+    assert page_poster(page, url, url) == poster
+
+
+@pytest.mark.parametrize("title, parts", [
+    ("Disney’s Hexed", ("Disney", "Hexed")),
+    ("Tyler Perry's Joe’s College Road Trip", ("Tyler Perry", "Joe’s College Road Trip")),
+    ("Dr. Seuss’ The Grinch", ("Dr. Seuss", "The Grinch")),
+    ("Guillermo del Toro’s Frankenstein", ("Guillermo del Toro", "Frankenstein")),
+    ("Five Nights at Freddy’s 3", ("", "")),
+    ("Ocean’s 8", ("", "")),
+    ("Hexed", ("", "")),
+    ("", ("", "")),
+])
+def test_a_title_that_opens_with_its_presenter_is_told_from_its_own_name(title, parts):
+    assert presented_title(title) == parts
+
+
+class PresenterTmdb:
+    """TMDB's search by query and each film's production companies."""
+
+    def __init__(self, search, companies):
+        self.search, self.companies, self.calls = search, companies, []
+
+    def _tmdb_get_json(self, _session, url, _auth, params=None):
+        if url.endswith("/search/movie"):
+            self.calls.append("search:" + params["query"])
+            return {"results": self.search.get(params["query"], [])}
+        movie_id = int(url.rsplit("/", 1)[-1])
+        self.calls.append(f"details:{movie_id}")
+        return {"id": movie_id, "production_companies": [{"name": name} for name in self.companies.get(movie_id, [])]}
+
+
+HEXED = SimpleNamespace(title="Disney’s Hexed", chart_url="https://www.the-numbers.com/movie/Disneys-Hexed-(2026)")
+
+
+FILM = {"id": 8, "title": "Hexed", "original_title": "Hexed", "release_date": "2026-11-25"}
+
+
+def test_a_presented_film_is_taken_from_the_search_for_the_charts_title():
+    # As TMDB answers: the chart's title finds the film under its own, shorter title.
+    tmdb = PresenterTmdb({HEXED.title: [FILM]}, {8: ["Walt Disney Pictures", "Walt Disney Animation Studios"]})
+
+    assert find_tmdb_film(tmdb, HEXED, None, None, "en-US", "US") == FILM
+    assert tmdb.calls == ["search:Disney’s Hexed", "details:8"]
+
+
+def test_a_presented_film_the_first_search_misses_is_searched_for_by_its_own_title():
+    short = {**FILM, "id": 7, "release_date": "2026-03-01"}
+    tmdb = PresenterTmdb({"Hexed": [{"id": 6, "title": "Hexed", "release_date": "1993-01-22"},
+                                    {"id": 5, "title": "Hexed Again", "release_date": "2026-05-01"}, short, FILM]},
+                         {7: ["Some Studio"], 8: ["Walt Disney Animation Studios"]})
+
+    assert find_tmdb_film(tmdb, HEXED, None, None, "en-US", "US") == FILM
+    assert tmdb.calls == ["search:Disney’s Hexed", "search:Hexed", "details:7", "details:8"]
+
+
+def test_a_film_listed_under_the_charts_title_needs_no_second_question():
+    listed = {**FILM, "id": 3, "title": "Disney's Hexed"}
+    tmdb = PresenterTmdb({HEXED.title: [FILM, listed]}, {})
+
+    assert find_tmdb_film(tmdb, HEXED, None, None, "en-US", "US") == listed
+    assert tmdb.calls == ["search:Disney’s Hexed"]
+
+
+def test_a_shorter_title_alone_does_not_name_the_film():
+    # "A Dog’s Purpose" is not "Purpose": no production company of that film is called "A Dog".
+    movie = SimpleNamespace(title="A Dog’s Purpose",
+                            chart_url="https://www.the-numbers.com/movie/Dogs-Purpose-A-(2026)")
+    other = {"id": 9, "title": "Purpose", "original_title": "Purpose", "release_date": "2026-02-02"}
+    tmdb = PresenterTmdb({"Purpose": [other]}, {9: ["Amblin Entertainment", "Dog Star Films"]})
+
+    assert find_tmdb_film(tmdb, movie, None, None, "en-US", "US") is None
+    assert tmdb.calls == ["search:A Dog’s Purpose", "search:Purpose", "details:9"]
+    # A title without a presenter, or one that is not the chart's own, asks once and no more.
+    for title in ("Hexed", "Marvel’s Hexed"):
+        quiet = PresenterTmdb({}, {})
+        assert find_tmdb_film(quiet, SimpleNamespace(title=title, chart_url=HEXED.chart_url),
+                              None, None, "en-US", "US") is None
+        assert quiet.calls == ["search:" + title]
+
+
+def test_the_chart_page_asks_tmdb_through_the_presenter_rule(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKYPI_CHINA_BOX_OFFICE_CACHE", str(tmp_path))
+    plugin = ChinaBoxOfficeTopMovies({"id": "china_box_office_top_movies"})
+    tmdb = PresenterTmdb({HEXED.title: [FILM]}, {8: ["Walt Disney Animation Studios"]})
+    monkeypatch.setattr(plugin, "_tmdb_get_json", tmdb._tmdb_get_json)
+
+    assert plugin._search_tmdb_movie(None, None, HEXED, "en-US", "US") == FILM
+    assert tmdb.calls == ["search:Disney’s Hexed", "details:8"]
 
 
 def test_publishers_full_size_poster_files_fit_the_download_limit():

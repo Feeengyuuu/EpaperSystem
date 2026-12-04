@@ -69,7 +69,8 @@ _ARTICLES = frozenset({"a", "an", "the"})
 
 def _title_words(value):
     value = unicodedata.normalize("NFKD", str(value or "")).casefold()
-    return re.findall(r"[a-z0-9]+", value)
+    # A slug drops the apostrophe a title is written with: Disneys-Hexed for "Disney’s Hexed".
+    return re.findall(r"[a-z0-9]+", re.sub("[’ʼ'`]", "", value))
 
 
 def title_key(value):
@@ -104,6 +105,66 @@ def matches_tmdb(movie, item):
     return bool(slug_title_keys(identity[1]) & {
         title_key(item.get("title")), title_key(item.get("original_title")),
     })
+
+
+# The Numbers opens some titles with the film's presenter in the possessive ("Disney’s Hexed",
+# "Tyler Perry’s Duplicity", "Dr. Seuss’ The Grinch") where TMDB lists the film without it: at
+# most three words, the last one in the possessive, before the film's own title.
+_PRESENTED_TITLE = re.compile(r"((?:[^\s’']+\s+){0,2}[^\s’']+?)(?:[’']s|(?<=s)[’'])\s+(\S.*)")
+
+
+def presented_title(title):
+    """(the presenter, the film's own title) of a title that opens with its presenter in the
+    possessive; ("", "") for any other title."""
+    match = _PRESENTED_TITLE.fullmatch(" ".join(str(title or "").split()))
+    # What is left must read as a title: "Ocean’s 8" keeps its whole name.
+    if not match or not re.search(r"[^\W\d_]{3}", match[2]):
+        return "", ""
+    return match[1], match[2]
+
+
+def _names(words, wanted):
+    return any(words[index:index + len(wanted)] == wanted for index in range(len(words) - len(wanted) + 1))
+
+
+def _search(plugin, session, auth, query, language, region):
+    results = plugin._tmdb_get_json(session, TMDB_SEARCH_URL, auth, {
+        "query": query, "include_adult": "false", "language": language, "region": region,
+    }).get("results") or []
+    return [item for item in results if isinstance(item, dict)]
+
+
+def find_tmdb_film(plugin, movie, session, auth, language, region):
+    """TMDB's entry for a film of the chart, None when no entry is surely that film.
+
+    A search for the chart's title is answered first by the year-and-title rule of
+    ``matches_tmdb``. A film the chart titles with its presenter ("Disney’s Hexed") is "Hexed"
+    at TMDB, which that rule refuses. The shorter title alone could be another film of the year
+    ("A Dog’s Purpose" is not "Purpose"), so such an entry counts only when one of its production
+    companies carries the presenter's name (Walt Disney Animation Studios, Tyler Perry Studios).
+    TMDB's search usually answers the chart's title with that entry already; when it does not,
+    the film's own title is searched for once. At most two entries are asked for their companies."""
+    results = _search(plugin, session, auth, movie.title, language, region)
+    item = next((item for item in results if matches_tmdb(movie, item)), None)
+    identity = movie_identity(movie.chart_url)
+    presenter, title = presented_title(movie.title)
+    wanted = _title_words(presenter)
+    if item or not identity or not wanted or title_key(movie.title) not in slug_title_keys(identity[1]):
+        return item
+
+    def named(found):
+        return [item for item in found
+                if item.get("id") and str(item.get("release_date") or "")[:4] == identity[2]
+                and title_key(title) in {title_key(item.get("title")), title_key(item.get("original_title"))}]
+
+    for item in (named(results) or named(_search(plugin, session, auth, title, language, region)))[:2]:
+        detail = plugin._tmdb_get_json(session, TMDB_MOVIE_URL.format(movie_id=item["id"]), auth,
+                                       {"language": "en-US"})
+        companies = detail.get("production_companies") if isinstance(detail, dict) else None
+        if any(_names(_title_words(company.get("name")), wanted)
+               for company in companies or [] if isinstance(company, dict)):
+            return item
+    return None
 
 
 def official_poster_url(value, canonical):
@@ -331,10 +392,7 @@ def _lookup_localized_title(plugin, movie, budget, auth, language):
     identified yet (its poster came from the chart publisher) is first searched for and matched
     by the same year-and-title rule as the poster lookup."""
     if not movie.tmdb_id:
-        results = plugin._tmdb_get_json(budget, TMDB_SEARCH_URL, auth, {
-            "query": movie.title, "include_adult": "false", "language": "en-US", "region": "US",
-        }).get("results") or []
-        item = plugin._select_tmdb_search_result(movie, results)
+        item = plugin._search_tmdb_movie(budget, auth, movie, "en-US", "US")
         if not item or not item.get("id"):
             return ""
         movie.tmdb_id = item["id"]

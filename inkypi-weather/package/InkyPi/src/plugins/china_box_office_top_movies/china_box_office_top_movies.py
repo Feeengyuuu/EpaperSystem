@@ -26,7 +26,7 @@ from plugins.box_office_top_movies.box_office_top_movies import (
 from plugins.context_cache import write_context
 from plugins.box_office_top_movies.china_source import ChinaFetchBudget
 from .north_america_media import (
-    complete_posters, localized_title_followup, matches_tmdb, movie_identity, reuse_posters,
+    complete_posters, find_tmdb_film, localized_title_followup, matches_tmdb, movie_identity, reuse_posters,
 )
 from utils.http_client import get_http_session
 
@@ -135,6 +135,11 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         if movie_identity(movie.chart_url):
             return next((item for item in results if matches_tmdb(movie, item)), None)
         return super()._select_tmdb_search_result(movie, results)
+
+    def _search_tmdb_movie(self, session, auth, movie, language, region):
+        if movie_identity(movie.chart_url):
+            return find_tmdb_film(self, movie, session, auth, language, region)
+        return super()._search_tmdb_movie(session, auth, movie, language, region)
 
     def _market_snapshot(self, settings, device_config, dimensions):
         # TMDb fallbacks read the device's keys while this chart loads, also as the

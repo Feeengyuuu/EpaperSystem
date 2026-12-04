@@ -748,10 +748,7 @@ class BoxOfficeTopMovies(BasePlugin):
                     self._fetch_official_poster_images(movie, budget, auth, language, region)
                     continue
                 if not movie.poster_url and not movie.tmdb_id:
-                    results = self._tmdb_get_json(budget, TMDB_SEARCH_URL, auth, {
-                        "query": movie.title, "include_adult": "false", "language": language, "region": region,
-                    }).get("results") or []
-                    item = self._select_tmdb_search_result(movie, results)
+                    item = self._search_tmdb_movie(budget, auth, movie, language, region)
                     if not item:
                         continue
                     movie.tmdb_id = item.get("id")
@@ -1206,14 +1203,7 @@ class BoxOfficeTopMovies(BasePlugin):
             ):
                 continue
             try:
-                params = {
-                    "query": movie.title,
-                    "include_adult": "false",
-                    "language": language,
-                    "region": region,
-                }
-                results = self._tmdb_get_json(session, TMDB_SEARCH_URL, auth, params).get("results") or []
-                item = self._select_tmdb_search_result(movie, results)
+                item = self._search_tmdb_movie(session, auth, movie, language, region)
                 if not item:
                     continue
                 movie.tmdb_id = item.get("id")
@@ -1288,6 +1278,13 @@ class BoxOfficeTopMovies(BasePlugin):
             return poster_url
         base_url = poster_url.split("?", 1)[0]
         return f"{base_url}?imageView2/2/w/684/q/80"
+
+    def _search_tmdb_movie(self, session, auth, movie, language, region):
+        """TMDB's entry for the film from a search for its title; None when no result is accepted."""
+        results = self._tmdb_get_json(session, TMDB_SEARCH_URL, auth, {
+            "query": movie.title, "include_adult": "false", "language": language, "region": region,
+        }).get("results") or []
+        return self._select_tmdb_search_result(movie, results)
 
     def _select_tmdb_search_result(self, movie, results):
         if not results:
