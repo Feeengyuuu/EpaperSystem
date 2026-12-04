@@ -3655,3 +3655,22 @@ def test_cancellation_is_not_taken_for_a_rejected_r18_cookie_or_a_failed_candida
     with pytest.raises(TaskCancelled):
         plugin._refill_presentation_bank(bank, profile, resolution, (800, 480))
     assert len(downloads) == 1
+
+
+def test_bank_pictures_are_stored_at_the_default_png_effort(tmp_path, monkeypatch):
+    saved = []
+    real_save = Image.Image.save
+
+    def recording_save(image, target, *args, **kwargs):
+        saved.append(kwargs)
+        return real_save(image, target, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", recording_save)
+    bank, _document, profile, _current = warm_bank(tmp_path, count=2)
+    record = profile["records"][0]
+    path = bank.media.path(record["media_key"], suffix=".png")
+    path.unlink()
+    bank.recover_media(profile, record, Image.new("RGB", (240, 420), (9, 40, 90)))
+
+    assert saved == [{"format": "PNG", "compress_level": 6}] * 3
+    assert bank.load_media(record, allow_stale=True).size == (240, 420)

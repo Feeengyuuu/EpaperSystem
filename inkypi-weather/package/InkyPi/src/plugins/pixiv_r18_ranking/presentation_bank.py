@@ -435,7 +435,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
         normalized_image = self._normalize_media_image(image)
         media_key = sha256(normalized["image_url"].encode("utf-8")).hexdigest()
         output = BytesIO()
-        normalized_image.save(output, format="PNG", optimize=True)
+        normalized_image.save(output, format="PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("Pixiv media exceeds its object budget")
@@ -498,7 +498,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
             raise RuntimeError("Pixiv protected media identity does not match")
         normalized_image = self._normalize_media_image(image)
         output = BytesIO()
-        normalized_image.save(output, format="PNG", optimize=True)
+        normalized_image.save(output, format="PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("Pixiv recovered media exceeds its object budget")
