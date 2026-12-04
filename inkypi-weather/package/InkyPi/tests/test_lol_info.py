@@ -1108,6 +1108,7 @@ def test_the_skin_pool_is_built_again_when_its_file_settings_or_champions_differ
     again = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
     assert again["skin_art_shared"] == first["skin_art_shared"] and len(readings) == 2
     assert (tmp_path / first["skin_art_shared"]).is_file()
+    _keep_as_player_data(plugin, tmp_path, "a", again)
 
     owned = plugin._fetch_dashboard_data({**_player_settings("Faker"), "ownedSkinIds": "Champ2:3"}, FakeDeviceConfig())
     assert len(readings) == 3
@@ -1260,3 +1261,56 @@ def test_rotation_state_that_lists_the_pool_ids_is_continued_and_rewritten(tmp_p
     # A state with neither goes on from the skin it showed last.
     state_path.write_text(json.dumps({"last": "Riven:2"}), encoding="utf-8")
     assert plugin._choose_skin_art(data)["id"] == "Yasuo:3"
+
+
+def _keep_as_player_data(plugin, tmp_path, key, data):
+    (tmp_path / f"{key * 24}.json").write_text(
+        json.dumps({"schema": STYLE_VERSION, "data": plugin._json_safe(data)}), encoding="utf-8")
+
+
+def test_shared_files_no_player_names_are_removed_when_a_pool_is_stored(tmp_path, monkeypatch):
+    plugin, champions, session, _readings = _stored_catalogue_plugin(tmp_path, monkeypatch)
+    faker = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    _keep_as_player_data(plugin, tmp_path, "a", faker)
+    first = {faker["skin_art_shared"], faker["champions_shared"], plugin._skin_index_name(faker["skin_art_shared"])}
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    bystanders = [tmp_path / "shared_notes.json", tmp_path / "shared_skin_art_0123456789abcdef.json.bak",
+                  outside / "shared_skin_art_0123456789abcdef.json", tmp_path / "shared_champions_0123456789abcdef.json"]
+    for path in bystanders[:3]:
+        path.write_text("[]", encoding="utf-8")
+    bystanders[3].mkdir()
+
+    # A new catalogue and champion table: Chovy's data names new files, Faker's still names the first.
+    session.records = session.records[:-1]
+    renamed = json.loads(json.dumps(champions))
+    renamed["by_key"]["2"]["name"] = "新名字"
+    plugin._dragon_champions = lambda: renamed
+    chovy = plugin._fetch_dashboard_data({**_player_settings("Chovy"), "forceRefresh": "true"}, FakeDeviceConfig())
+    _keep_as_player_data(plugin, tmp_path, "b", chovy)
+    second = {chovy["skin_art_shared"], chovy["champions_shared"], plugin._skin_index_name(chovy["skin_art_shared"])}
+    assert not first & second
+    assert {path.name for path in tmp_path.glob("shared_*_*.json") if path.is_file()} == first | second
+    assert len({item["id"] for item in (plugin._choose_skin_art(faker) for _ in range(30))}) == 18
+
+    # Once Faker's data names the new files too, the next stored pool leaves only those.
+    faker = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    _keep_as_player_data(plugin, tmp_path, "a", faker)
+    plugin._fetch_dashboard_data({**_player_settings("Chovy"), "forceRefresh": "true"}, FakeDeviceConfig())
+
+    assert {path.name for path in tmp_path.glob("shared_*_*.json") if path.is_file()} == second
+    assert all(path.exists() for path in bystanders)
+
+
+def test_no_shared_file_is_removed_when_a_players_data_cannot_be_read(tmp_path, monkeypatch):
+    plugin, _champions, _size = _catalogue_plugin(tmp_path, monkeypatch, champion_count=3, skins_per_champion=2)
+    stale = tmp_path / "shared_skin_art_0123456789abcdef.json"
+    stale.write_text("[]", encoding="utf-8")
+    (tmp_path / ("c" * 24 + ".json")).write_bytes(bytes([255, 254, 32, 110]))
+
+    plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    assert stale.exists()
+
+    (tmp_path / ("c" * 24 + ".json")).unlink()
+    plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    assert not stale.exists()

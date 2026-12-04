@@ -63,6 +63,8 @@ RANK_EMBLEM_TIERS = {"iron", "bronze", "silver", "gold", "platinum", "emerald", 
 _ALLOW_PROVIDER_MEDIA = ContextVar("lol_info_allow_provider_media", default=True)
 # Files of the cache that hold what all players' data has in common, named by content.
 SHARED_FILE_NAME = re.compile(r"shared_[a-z_]+_[0-9a-f]{16}\.json")
+# A player's cached data, named by the key of the settings it was fetched with.
+PLAYER_CACHE_NAME = re.compile(r"[0-9a-f]{24}\.json")
 SKIN_POOL_PREFIX = "shared_skin_art_"
 SKIN_INDEX_PREFIX = "shared_skin_art_index_"
 SKIN_CATALOGUE_FILE = "communitydragon_skins_latest.json"
@@ -315,6 +317,9 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         # What every player's page uses alike is kept in one file each; this player's data names them.
         champions_file = self._store_shared("champions", champions)
         skins_file, shared_skins = self._shared_skin_art(champions, champions_file, settings)
+        if shared_skins is not None:
+            # The pool was stored anew: shared files no player's data names any more can go.
+            self._drop_unused_shared({skins_file, champions_file})
         ranked = self._best_rank(leagues)
         return {
             "source": self._match_source_label(match_source_counts),
@@ -1900,6 +1905,40 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         except (OSError, TypeError, ValueError) as exc:
             logger.warning("LoL skin index for %s not stored: %s", name, exc)
         return name
+
+    def _drop_unused_shared(self, keep):
+        """Delete the shared files in the cache directory that are neither in ``keep`` nor named by
+        any player's cached data; a skin index stays or goes with its pool. Only regular files
+        directly inside the directory whose names are shared file names are deleted, and nothing
+        is deleted when the directory or one player's data cannot be read."""
+        try:
+            root = self._cache_dir().resolve()
+            paths = list(root.iterdir())
+        except OSError:
+            return
+        named = {name for name in keep if name}
+        shared = []
+        for path in paths:
+            if SHARED_FILE_NAME.fullmatch(path.name):
+                shared.append(path)
+            elif PLAYER_CACHE_NAME.fullmatch(path.name):
+                try:
+                    named.update(SHARED_FILE_NAME.findall(path.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as exc:
+                    logger.warning("LoL shared files kept, %s not read: %s", path.name, exc)
+                    return
+        for path in shared:
+            owner = path.name
+            if owner.startswith(SKIN_INDEX_PREFIX):
+                owner = SKIN_POOL_PREFIX + owner[len(SKIN_INDEX_PREFIX):]
+            if owner in named:
+                continue
+            try:
+                if path.is_symlink() or not path.is_file() or path.resolve().parent != root:
+                    continue
+                path.unlink()
+            except OSError as exc:
+                logger.warning("LoL shared file %s not removed: %s", path.name, exc)
 
     @staticmethod
     def _skin_index_name(pool_name):
