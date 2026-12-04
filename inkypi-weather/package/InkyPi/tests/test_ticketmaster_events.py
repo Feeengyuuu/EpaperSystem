@@ -1285,3 +1285,93 @@ def test_an_age_limit_after_the_title_is_a_chip_not_the_subtitle():
 
     assert "Oh, Mary! (Touring)" in drawn and "14+" in drawn
     assert not any("No children" in text for text in drawn)
+
+
+def _stub_page(monkeypatch, plugin):
+    monkeypatch.setattr(plugin, "_write_ticketmaster_context", lambda *_args: None)
+    monkeypatch.setattr(plugin, "_render_events", lambda *_args, **_kwargs: Image.new("RGB", (800, 480), "white"))
+
+
+def test_events_kept_without_a_poster_are_loaded_again_after_ten_minutes(monkeypatch, tmp_path):
+    from datetime import timedelta
+
+    monkeypatch.setenv("INKYPI_TICKETMASTER_EVENTS_CACHE", str(tmp_path))
+    plugin = TicketmasterEvents({"id": "ticketmaster_events"})
+    calls = {"load": 0}
+    posters = {"arrive": False}
+
+    def fake_load(_settings, _api_key, _now):
+        calls["load"] += 1
+        return [TicketmasterEvent(rank=1, title="Poster later", image_url="https://example.test/p.jpg"),
+                TicketmasterEvent(rank=2, title="No picture at all")], {}, []
+
+    def fake_download(events, _dimensions):
+        if posters["arrive"]:
+            events[0].poster_path = str(tmp_path / "poster.jpg")
+
+    monkeypatch.setattr(plugin, "_load_overview", fake_load)
+    monkeypatch.setattr(plugin, "_download_event_images", fake_download)
+    _stub_page(monkeypatch, plugin)
+    settings = {"apiKey": "test-key", "cacheHours": "3"}
+
+    def age_cache(minutes):
+        cache = plugin._read_cache()
+        cache["generated_at"] = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+        plugin._write_cache(cache)
+
+    plugin.generate_image(settings, DummyDeviceConfig())
+    assert plugin._read_cache()["posters_missing"] is True
+    # Inside ten minutes the kept events are shown as they are.
+    plugin.generate_image(settings, DummyDeviceConfig())
+    assert calls == {"load": 1}
+    age_cache(11)
+    posters["arrive"] = True
+    plugin.generate_image(settings, DummyDeviceConfig())
+    assert calls == {"load": 2}
+    # With every poster at hand (an event without a picture has none to wait for) the usual hours apply.
+    assert plugin._read_cache()["posters_missing"] is False
+    age_cache(11)
+    plugin.generate_image(settings, DummyDeviceConfig())
+    assert calls == {"load": 2}
+
+
+def test_a_cancelled_refresh_is_not_taken_for_a_failed_download_or_day(monkeypatch, tmp_path):
+    from runtime.refresh_contracts import TaskCancelled
+
+    monkeypatch.setenv("INKYPI_TICKETMASTER_EVENTS_CACHE", str(tmp_path))
+    plugin = TicketmasterEvents({"id": "ticketmaster_events"})
+
+    class CancelledSession:
+        def get(self, _url, **_kwargs):
+            raise TaskCancelled("stop")
+
+    monkeypatch.setattr(ticketmaster_module, "get_http_session", lambda: CancelledSession())
+    event = TicketmasterEvent(rank=1, title="Poster", image_url="https://example.test/poster.jpg")
+    with pytest.raises(TaskCancelled):
+        plugin._download_event_images([event], (800, 480))
+
+    # Cancelled while a later day loads: the day is not written off as unavailable.
+    fetched = []
+
+    def fetch(_params):
+        fetched.append(1)
+        if len(fetched) > 1:
+            raise TaskCancelled("stop")
+        return {"_embedded": {"events": [{"name": "Tonight"}]}}
+
+    monkeypatch.setattr(plugin, "_fetch_ticketmaster_json", fetch)
+    monkeypatch.setattr(plugin, "_request_param_candidates", lambda *_args: [{"apikey": "k"}])
+    with pytest.raises(TaskCancelled):
+        plugin._load_overview({}, "k", datetime(2026, 7, 18, 12, tzinfo=timezone.utc))
+    assert len(fetched) == 2
+
+    # Cancelled while the on-sale list loads.
+    monkeypatch.setattr(plugin, "_fetch_ticketmaster_json", lambda _params: {"_embedded": {"events": []}})
+    monkeypatch.setattr(plugin, "_featured_first", lambda *_args: [TicketmasterEvent(rank=1, title="Tonight")])
+
+    def cancelled(*_args):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(plugin, "_load_on_sale", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin._load_overview({}, "k", datetime(2026, 7, 18, 12, tzinfo=timezone.utc))

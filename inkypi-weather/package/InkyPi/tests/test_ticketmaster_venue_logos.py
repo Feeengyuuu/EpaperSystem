@@ -54,3 +54,17 @@ def test_a_line_logo_takes_the_ink_where_it_would_vanish_and_a_badge_stays_as_pr
     paste_venue_logo(badge, "San Jose Center for the Performing Arts", 4, 20, (20, 20), DAY_INK, DAY_PAPER)
     # Its gold disc is kept, not swapped for ink.
     assert any(r > 180 and g > 120 and b < 80 for r, g, b in badge.crop((4, 10, 24, 30)).get_flattened_data())
+
+
+def test_a_recoloured_logo_is_worked_out_once_per_ground_and_drawn_the_same(monkeypatch):
+    venue_logos._recoloured.cache_clear()
+    pages = [Image.new("RGB", (120, 40), DAY_PAPER) for _ in range(2)]
+    for page in pages:
+        paste_venue_logo(page, "The Midway", 4, 20, (60, 16), DAY_INK, DAY_PAPER)
+    assert pages[0].tobytes() == pages[1].tobytes()
+    assert (venue_logos._recoloured.cache_info().misses, venue_logos._recoloured.cache_info().hits) == (1, 1)
+    # Another ground is another answer: on the night page the lettering is not swapped for dark ink.
+    night = Image.new("RGB", (120, 40), DAY_INK)
+    width = paste_venue_logo(night, "The Midway", 4, 20, (60, 16), DAY_PAPER, DAY_INK)
+    assert venue_logos._recoloured.cache_info().misses == 2
+    assert any(min(pixel) > 200 for pixel in night.crop((4, 12, 4 + width, 28)).get_flattened_data())

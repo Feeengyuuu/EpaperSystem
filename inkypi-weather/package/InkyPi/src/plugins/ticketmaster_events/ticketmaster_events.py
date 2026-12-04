@@ -57,6 +57,8 @@ FEATURE_HOURS = 48
 ON_SALE_DAYS, ON_SALE_ROWS, ON_SALE_SHOWN = 7, 20, 3
 SEGMENT_KEYS = ("music", "sports", "arts & theatre", "film", "miscellaneous")
 DEFAULT_CACHE_HOURS = 3
+# Events kept without a poster whose download failed are loaded again after this long.
+POSTER_RETRY_MINUTES = 10
 DISCOVERY_JSON_MAX_BYTES = 2 * 1024 * 1024
 STATE_CACHE_BUDGET = CacheBudget(
     max_age_seconds=14 * 24 * 60 * 60,
@@ -219,7 +221,7 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
             cache,
             cache_key,
             cache_hours,
-        ):
+        ) and not self._poster_retry_due(cache):
             events = [TicketmasterEvent.from_dict(item) for item in cache.get("events", [])]
             generated_at = self._local_cached_datetime(cache.get("generated_at"), generated_at) or generated_at
             provenance = SourceProvenance.FRESH_CACHE
@@ -241,6 +243,7 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
                     "week": week,
                     "on_sale": on_sale,
                     "local_sources": local_state,
+                    "posters_missing": any(event.image_url and not event.poster_path for event in events),
                 })
                 provenance = SourceProvenance.LIVE
             except MissingTicketmasterCredentials as exc:
@@ -543,6 +546,8 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
                             break
                 else:
                     data = self._fetch_ticketmaster_json(self._day_params(base, window))
+            except (TaskCancelled, TaskDeadlineExceeded):
+                raise
             except Exception as exc:
                 if not offset:
                     raise
@@ -565,6 +570,8 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
             raise RuntimeError("Ticketmaster Discovery API returned no displayable events.")
         try:
             on_sale = self._load_on_sale(base, now)
+        except (TaskCancelled, TaskDeadlineExceeded):
+            raise
         except Exception as exc:
             logger.warning("Ticketmaster on-sale list unavailable. | error_type: %s", type(exc).__name__)
             on_sale = []
@@ -719,6 +726,8 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
                     suffix=".jpg",
                 )
                 event.poster_path = str(path)
+            except (TaskCancelled, TaskDeadlineExceeded):
+                raise
             except Exception as exc:
                 logger.warning("Ticketmaster image download failed for %s: %s", event.title, exc)
 
@@ -993,6 +1002,15 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
         if not generated or not cache.get("events"):
             return False
         return datetime.now(timezone.utc) - generated.astimezone(timezone.utc) < timedelta(hours=cache_hours)
+
+    def _poster_retry_due(self, cache):
+        """Whether the kept events lack a poster whose download failed and are old enough to load
+        again: the posters that did arrive are in the cache, so only the missing ones are fetched."""
+        if not cache.get("posters_missing"):
+            return False
+        generated = self._parse_datetime(cache.get("generated_at"))
+        return not generated or (datetime.now(timezone.utc) - generated.astimezone(timezone.utc)
+                                 >= timedelta(minutes=POSTER_RETRY_MINUTES))
 
     def _cached_events_for_key(self, cache, cache_key):
         if cache.get("version") != STATE_VERSION or cache.get("cache_key") != cache_key:

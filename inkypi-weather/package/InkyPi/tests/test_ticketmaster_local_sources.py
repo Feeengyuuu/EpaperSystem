@@ -296,7 +296,13 @@ def _refreshing_plugin(monkeypatch, tmp_path, load_local):
     monkeypatch.setenv("INKYPI_TICKETMASTER_EVENTS_CACHE", str(tmp_path))
     plugin = TicketmasterEvents({"id": "ticketmaster_events"})
     monkeypatch.setattr(plugin, "_load_overview", lambda _settings, _key, _now: (_ticketmaster(), {}, []))
-    monkeypatch.setattr(plugin, "_download_event_images", lambda _events, _dimensions: None)
+
+    def posters(events, _dimensions):
+        # Every pictured event gets its poster: none is left for a later refresh to fetch.
+        for event in events:
+            event.poster_path = "poster.jpg" if event.image_url else ""
+
+    monkeypatch.setattr(plugin, "_download_event_images", posters)
     monkeypatch.setattr(plugin, "_write_ticketmaster_context", lambda *_args: None)
     monkeypatch.setattr(plugin, "_now_for_device", lambda _device: NOW)
     monkeypatch.setattr(local_sources, "load_local_sources", load_local)

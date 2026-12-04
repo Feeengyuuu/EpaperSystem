@@ -73,6 +73,20 @@ def _is_badge(path):
     return alpha.histogram()[255] >= BADGE_COVER * alpha.width * alpha.height
 
 
+@lru_cache(maxsize=64)
+def _recoloured(path, size, ground, ink, paper):
+    """The logo at ``size`` with its parts too close to ``ground`` in ``ink`` or ``paper``."""
+    logo = _art(path).resize(size, Image.Resampling.LANCZOS)
+    swap = max((ink, paper), key=lambda colour: contrast_ratio(colour, ground))
+    pixels = logo.load()
+    for py in range(logo.height):
+        for px in range(logo.width):
+            red, green, blue, alpha = pixels[px, py]
+            if alpha >= 8 and contrast_ratio((red, green, blue), ground) < MIN_CONTRAST:
+                pixels[px, py] = (*swap, alpha)
+    return logo
+
+
 def paste_venue_logo(image, name, x, middle, box, ink, paper):
     """The venue's logo contained in ``box`` (width, height) from ``x``, centred on ``middle``;
     returns its width, or 0 without one. Its parts too close to the ground show in ``ink`` or
@@ -85,19 +99,14 @@ def paste_venue_logo(image, name, x, middle, box, ink, paper):
     except (OSError, ValueError):
         return 0
     scale = min(box[0] / art.width, box[1] / art.height)
-    logo = art.resize((max(1, round(art.width * scale)), max(1, round(art.height * scale))), Image.Resampling.LANCZOS)
-    top = round(middle - logo.height / 2)
+    size = (max(1, round(art.width * scale)), max(1, round(art.height * scale)))
+    top = round(middle - size[1] / 2)
     left = round(x)
     if _is_badge(path):
+        logo = art.resize(size, Image.Resampling.LANCZOS)
         image.paste(logo, (left, top), logo)
         return logo.width
-    ground = tuple(ImageStat.Stat(image.convert("RGB").crop((left, top, left + logo.width, top + logo.height))).median)
-    swap = max((tuple(ink), tuple(paper)), key=lambda colour: contrast_ratio(colour, ground))
-    pixels = logo.load()
-    for py in range(logo.height):
-        for px in range(logo.width):
-            red, green, blue, alpha = pixels[px, py]
-            if alpha >= 8 and contrast_ratio((red, green, blue), ground) < MIN_CONTRAST:
-                pixels[px, py] = (*swap, alpha)
+    ground = tuple(ImageStat.Stat(image.crop((left, top, left + size[0], top + size[1])).convert("RGB")).median)
+    logo = _recoloured(path, size, ground, tuple(ink), tuple(paper))
     image.paste(logo, (left, top), logo)
     return logo.width
