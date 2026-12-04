@@ -5080,6 +5080,8 @@ class EsportsMixin:
         if age is not None and age >= 0:
             try:
                 events = self._parse_lpl_events(payload, timezone_info)
+            except TaskCancelled:
+                raise
             except Exception:  # noqa: BLE001 - an answer that no longer parses is asked for again.
                 events = None
             if events is not None:
