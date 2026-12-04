@@ -63,6 +63,8 @@ RANK_EMBLEM_TIERS = {"iron", "bronze", "silver", "gold", "platinum", "emerald", 
 _ALLOW_PROVIDER_MEDIA = ContextVar("lol_info_allow_provider_media", default=True)
 # Files of the cache that hold what all players' data has in common, named by content.
 SHARED_FILE_NAME = re.compile(r"shared_[a-z_]+_[0-9a-f]{16}\.json")
+SKIN_POOL_PREFIX = "shared_skin_art_"
+SKIN_INDEX_PREFIX = "shared_skin_art_index_"
 SKIN_CATALOGUE_FILE = "communitydragon_skins_latest.json"
 # Which stored skin pool was built from which state of the catalogue file, per set of inputs.
 SKIN_POOL_SOURCE_FILE = "skin_art_shared_source.json"
@@ -846,10 +848,10 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
                 and SHARED_FILE_NAME.fullmatch(str(entry.get("shared") or ""))
                 and (cache_dir / entry["shared"]).is_file()
             ):
-                touch_in_use(cache_dir / entry["shared"])
+                touch_in_use(cache_dir / entry["shared"], cache_dir / self._skin_index_name(entry["shared"]))
                 return entry["shared"], None
         pool = self._shared_skin_art_pool(champions, settings)
-        name = self._store_shared("skin_art", pool)
+        name = self._store_skin_pool(pool)
         # The catalogue file is written when it is fetched, so its state now is what the pool was built from.
         source = self._file_identity(source_path)
         if key and name and source is not None:
@@ -1449,10 +1451,71 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         return image
 
     def _choose_skin_art(self, data):
+        picked = self._next_skin_art(data, self._skin_art_candidates(data))
+        if not picked or "stored_at" not in picked:
+            return picked
+        return self._stored_skin_art(data.get("skin_art_shared"), picked)
+
+    def _skin_art_candidates(self, data):
+        """The skins a player's page may show, in showing order. Those of the shared pool are
+        stand-ins from its index when it has one, and the pool's whole entries otherwise."""
         pool = data.get("skin_art_pool") or []
-        if data.get("skin_art_shared"):
-            pool = self._merged_skin_art_pool(pool, self._read_shared(data["skin_art_shared"], []))
-        pool = [item for item in pool if item.get("id") and item.get("splash_url")]
+        name = data.get("skin_art_shared")
+        if name:
+            shared = self._skin_art_index(name)
+            if shared is None:
+                shared = self._read_shared(name, [])
+            pool = self._merged_skin_art_pool(pool, shared)
+        return [item for item in pool if item.get("id") and (item.get("splash_url") or "stored_at" in item)]
+
+    def _skin_art_index(self, name):
+        """Stand-ins for the entries of the stored skin pool ``name``, read from the index beside
+        it: each holds what choosing a skin looks at and where the whole entry lies in the pool
+        file. None when there is no index or it does not fit the file."""
+        name = str(name or "")
+        if not SHARED_FILE_NAME.fullmatch(name) or not name.startswith(SKIN_POOL_PREFIX):
+            return None
+        index = self._read_shared(self._skin_index_name(name), {})
+        entries = index.get("entries")
+        path = self._cache_dir() / name
+        identity = self._file_identity(path)
+        if index.get("pool") != name or not isinstance(entries, list) or identity is None \
+                or identity[0] != index.get("bytes"):
+            return None
+        touch_in_use(path)
+        stand_ins = []
+        offset = 1
+        for entry in entries:
+            try:
+                item_id, skin_id, source, length = entry
+                champion_key, skin_num = item_id.rsplit(":", 1)
+            except (AttributeError, TypeError, ValueError):
+                return None
+            if type(length) is not int or length <= 0:
+                return None
+            stand_ins.append({"id": item_id, "skin_id": skin_id, "champion_key": champion_key,
+                              "skin_num": skin_num, "pool_source": source, "stored_at": (offset, length)})
+            offset += length + 1
+        return stand_ins if offset == identity[0] else None
+
+    def _stored_skin_art(self, name, stand_in):
+        """The whole entry of the stored skin pool that ``stand_in`` stands for: read from its
+        place in the file, or found by id in the whole file when that place holds something else."""
+        offset, length = stand_in["stored_at"]
+        item = None
+        try:
+            with open(self._cache_dir() / name, "rb") as handle:
+                handle.seek(offset)
+                item = json.loads(handle.read(length).decode("utf-8"))
+        except (OSError, ValueError) as exc:
+            logger.warning("LoL skin entry %s not read from %s: %s", stand_in["id"], name, exc)
+        if isinstance(item, dict) and item.get("id") == stand_in["id"] and item.get("splash_url"):
+            return item
+        return next((entry for entry in self._read_shared(name, [])
+                     if isinstance(entry, dict) and entry.get("id") == stand_in["id"] and entry.get("splash_url")), None)
+
+    def _next_skin_art(self, data, pool):
+        """The candidate whose turn it is for this player, recorded as shown."""
         if not pool:
             return None
         if len(pool) == 1:
@@ -1804,17 +1867,69 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         if not value:
             return ""
         try:
-            text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            name = f"shared_{kind}_{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}.json"
-            path = self._cache_dir() / name
-            if path.exists():
-                touch_in_use(path)
-            else:
-                self._write_text(path, text)
-            return name
+            return self._store_shared_text(
+                kind, json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
         except (OSError, TypeError, ValueError) as exc:
             logger.warning("LoL shared %s not stored: %s", kind, exc)
             return ""
+
+    def _store_shared_text(self, kind, text):
+        name = f"shared_{kind}_{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}.json"
+        path = self._cache_dir() / name
+        if path.exists():
+            touch_in_use(path)
+        else:
+            self._write_text(path, text)
+        return name
+
+    def _store_skin_pool(self, pool):
+        """Keep the shared skin pool as ``_store_shared`` keeps a document, with a small index
+        beside it that lets a page pick a skin and read that one entry without the whole file."""
+        if not pool:
+            return ""
+        try:
+            parts = [json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":")) for item in pool]
+            # The parts joined this way are the text the whole list is written as.
+            name = self._store_shared_text("skin_art", "[" + ",".join(parts) + "]")
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("LoL shared skin_art not stored: %s", exc)
+            return ""
+        try:
+            self._store_skin_index(name, pool, parts)
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("LoL skin index for %s not stored: %s", name, exc)
+        return name
+
+    @staticmethod
+    def _skin_index_name(pool_name):
+        return SKIN_INDEX_PREFIX + str(pool_name)[len(SKIN_POOL_PREFIX):]
+
+    def _store_skin_index(self, name, pool, parts):
+        """Write the index of the stored skin pool ``name``: per entry its id, skin id, source and
+        length in bytes, in the pool's order. No index is written for a pool with an entry whose
+        id is not its champion and skin number or that has no splash, which only the whole file
+        can describe."""
+        path = self._cache_dir() / self._skin_index_name(name)
+        if path.exists():
+            touch_in_use(path)
+            return
+        entries = []
+        for item, part in zip(pool, parts):
+            item_id = item.get("id") if isinstance(item, dict) else None
+            source = item.get("pool_source") if item_id else None
+            if (
+                not isinstance(item_id, str)
+                or not isinstance(item.get("champion_key"), str)
+                or type(item.get("skin_num")) is not int
+                or item_id != f"{item['champion_key']}:{item['skin_num']}"
+                or not isinstance(source, str)
+                or not item.get("splash_url")
+            ):
+                return
+            entries.append([item_id, str(item.get("skin_id") or ""), source, len(part.encode("utf-8"))])
+        size = 1 + sum(entry[3] + 1 for entry in entries)
+        self._write_text(path, json.dumps({"pool": name, "bytes": size, "entries": entries},
+                                          ensure_ascii=False, separators=(",", ":")))
 
     def _read_shared(self, name, default):
         """The document ``_store_shared`` kept under ``name``, counted as just used; ``default``

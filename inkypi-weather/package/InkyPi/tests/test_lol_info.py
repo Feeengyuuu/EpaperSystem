@@ -968,7 +968,7 @@ def test_players_share_one_stored_catalogue_and_champion_table(tmp_path, monkeyp
     assert faker["skin_art_shared"] == chovy["skin_art_shared"]
     assert faker["champions_shared"] == chovy["champions_shared"]
     assert sorted(path.name for path in tmp_path.glob("shared_*.json")) == sorted(
-        [faker["skin_art_shared"], faker["champions_shared"]])
+        [faker["skin_art_shared"], faker["champions_shared"], plugin._skin_index_name(faker["skin_art_shared"])])
     assert len(json.dumps(plugin._json_safe(faker))) < 4096
     assert len(json.loads((tmp_path / faker["skin_art_shared"]).read_text(encoding="utf-8"))) == catalogue_size
 
@@ -1139,3 +1139,82 @@ def test_an_old_or_force_refreshed_catalogue_is_fetched_and_read_again(tmp_path,
     assert (len(readings), session.catalogue_fetches) == (3, 3)
     plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
     assert (len(readings), session.catalogue_fetches) == (3, 3)
+
+
+def _count_whole_pool_reads(plugin, pool_name):
+    reads = []
+    read_shared = plugin._read_shared
+
+    def counted(name, default):
+        if name == pool_name:
+            reads.append(name)
+        return read_shared(name, default)
+
+    plugin._read_shared = counted
+    return reads
+
+
+def test_a_page_picks_its_skin_from_the_index_and_reads_only_that_entry(tmp_path, monkeypatch):
+    plugin, champions, catalogue_size = _catalogue_plugin(tmp_path, monkeypatch)
+    settings = {**_player_settings("Faker"), "ownedSkinIds": "Champ9:4, Nobody:7"}
+    data = plugin._fetch_dashboard_data(settings, FakeDeviceConfig())
+    pool_path = tmp_path / data["skin_art_shared"]
+    index_path = tmp_path / plugin._skin_index_name(data["skin_art_shared"])
+    expected = plugin._skin_art_pool(data["featured_champions"], champions, settings)
+    # The pool file keeps the name and text it had when written as one list.
+    text = json.dumps(json.loads(pool_path.read_text(encoding="utf-8")), ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"))
+    assert pool_path.read_text(encoding="utf-8") == text
+    assert data["skin_art_shared"] == plugin._store_shared("skin_art", json.loads(text))
+    assert index_path.stat().st_size * 4 < pool_path.stat().st_size
+    reads = _count_whole_pool_reads(plugin, data["skin_art_shared"])
+    old = time.time() - 3 * 24 * 60 * 60
+    for path in (pool_path, index_path):
+        os.utime(path, (old, old))
+
+    shown = [plugin._choose_skin_art(data) for _ in range(len(expected) + 1)]
+
+    assert shown == expected + expected[:1]
+    assert len(expected) == catalogue_size + 1 and reads == []
+    assert all(path.stat().st_mtime > old + 24 * 60 * 60 for path in (pool_path, index_path))
+
+
+def test_a_stored_pool_without_a_fitting_index_is_read_whole_in_the_same_order(tmp_path, monkeypatch):
+    plugin, champions, _catalogue_size = _catalogue_plugin(tmp_path, monkeypatch, champion_count=4, skins_per_champion=2)
+    data = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    index_path = tmp_path / plugin._skin_index_name(data["skin_art_shared"])
+    index_text = index_path.read_text(encoding="utf-8")
+    expected = plugin._skin_art_pool(data["featured_champions"], champions, _player_settings("Faker"))
+    reads = _count_whole_pool_reads(plugin, data["skin_art_shared"])
+
+    def one_round(puuid):
+        player = {**data, "account": {"puuid": puuid}}
+        return [plugin._choose_skin_art(player) for _ in expected]
+
+    index_path.unlink()
+    assert one_round("no-index") == expected and len(reads) == len(expected)
+    # An index written for another file, or one that is not an index at all, is not used.
+    index = json.loads(index_text)
+    index["entries"][0][3] += 1
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    assert one_round("wrong-lengths") == expected
+    index_path.write_text("[1, 2]", encoding="utf-8")
+    assert one_round("not-an-index") == expected
+    # Lengths that add up but point between entries: the entry is found by its id in the whole file.
+    index = json.loads(index_text)
+    index["entries"][0][3] += 1
+    index["entries"][1][3] -= 1
+    index_path.write_text(json.dumps(index), encoding="utf-8")
+    assert one_round("shifted") == expected
+
+
+def test_a_pool_the_index_cannot_describe_gets_no_index(tmp_path):
+    plugin = make_plugin(tmp_path)
+    pool = [{"id": "Ahri:1", "champion_key": "Ahri", "skin_num": 1, "pool_source": "catalog", "splash_url": "u1"},
+            {"id": "odd", "champion_key": "Riven", "skin_num": 2, "pool_source": "catalog", "splash_url": "u2"}]
+
+    name = plugin._store_skin_pool(pool)
+
+    assert [path.name for path in tmp_path.glob("shared_*.json")] == [name]
+    data = {"account": {"puuid": "odd"}, "skin_art_pool": [], "skin_art_shared": name}
+    assert [plugin._choose_skin_art(data)["id"] for _ in range(3)] == ["Ahri:1", "odd", "Ahri:1"]
