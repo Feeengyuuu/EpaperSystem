@@ -1342,7 +1342,7 @@ class ClubFootballMixin:
 
     @staticmethod
     def _club_read_cached_payload(current_path, last_good_path, version, league_code):
-        for path in (current_path, last_good_path):
+        for path in dict.fromkeys((current_path, last_good_path)):
             cache = SportsDashboard._read_json_file(path)
             if (
                 cache.get("version") == version
@@ -1402,6 +1402,27 @@ class ClubFootballMixin:
         if fetched_at is None:
             return False
         return now_utc - fetched_at <= timedelta(seconds=cache_seconds)
+
+    def _club_keep_parsed_events(self, provider, payload, timezone_info, fetched_at, events):
+        """Leave the events a provider loader parsed from the payload it returns for
+        _load_club_football_data, so a season of fixtures is parsed once per refresh."""
+        self._club_parsed_events = {
+            **(getattr(self, "_club_parsed_events", None) or {}),
+            provider: (payload, timezone_info, fetched_at, events),
+        }
+
+    def _club_take_parsed_events(self, provider, payload, timezone_info, fetched_at):
+        """The events left for this exact payload, time zone and fetch time, else None. Whatever
+        was left for the provider is dropped either way."""
+        kept = (getattr(self, "_club_parsed_events", None) or {}).pop(provider, None)
+        if (
+            kept is not None
+            and kept[0] is payload
+            and kept[1] is timezone_info
+            and kept[2] == fetched_at
+        ):
+            return kept[3]
+        return None
 
     def _club_espn_calls_left(self, settings, now_utc):
         limit = self._int_setting(
@@ -1489,12 +1510,12 @@ class ClubFootballMixin:
             "ESPN cache",
         )
         cached_payload = cache.get("payload") or {}
+        fetched_at = cache.get("fetched_at")
         cached_events = self._parse_club_espn_events(
-            league_code, cached_payload, timezone_info
+            league_code, cached_payload, timezone_info, fetched_at
         )
         cache_seconds = self._club_espn_wide_cache_seconds(cached_events, now)
         force_refresh = self._force_refresh_requested(settings)
-        fetched_at = cache.get("fetched_at")
         live_current_path = self._club_football_cache_path("espn_live", league_code)
         live_last_good_path = self._club_football_last_good_cache_path(
             "espn_live", league_code
@@ -1523,9 +1544,20 @@ class ClubFootballMixin:
             if live_is_newer
             else cached_payload
         )
-        combined_events = self._parse_club_espn_events(
-            league_code, combined_payload, timezone_info
+        combined_fetched_at = live_fetched_at if live_is_newer else fetched_at
+        # Without a newer live window the combined payload is the kept one, already parsed.
+        combined_events = (
+            self._parse_club_espn_events(
+                league_code, combined_payload, timezone_info, combined_fetched_at
+            )
+            if live_is_newer
+            else cached_events
         )
+
+        def parsed(payload, state, stamp, events):
+            self._club_keep_parsed_events("espn", payload, timezone_info, stamp, events)
+            return payload, state, stamp
+
         wide_cache_fresh = bool(
             cache and self._club_cache_fresh(cache, cache_seconds, now_utc)
         )
@@ -1544,7 +1576,6 @@ class ClubFootballMixin:
         needs_overlay_refresh = (
             overlay_cache_seconds < CLUB_FOOTBALL_NORMAL_CACHE_SECONDS
         )
-        combined_fetched_at = live_fetched_at if live_is_newer else fetched_at
         source_state = "ESPN CACHE" if wide_cache_fresh else "ESPN STALE"
         wide_fetch_failed = False
         if self._bool_setting(settings, "_inkypi_ewc_cache_only", False):
@@ -1552,17 +1583,20 @@ class ClubFootballMixin:
                 live_is_newer and self._club_cache_fresh(live_cache, overlay_cache_seconds, now_utc)
             ):
                 source_state = "ESPN STALE"
-            return combined_payload, source_state, combined_fetched_at
+            return parsed(combined_payload, source_state, combined_fetched_at, combined_events)
 
         def fetch_wide_payload():
             payload = self._fetch_club_espn_payload(
                 league_code, settings, now_utc
             )
             self._validate_club_espn_payload(payload)
-            self._parse_club_espn_events(league_code, payload, timezone_info)
             refreshed_at = now_utc.isoformat()
             payload = dict(payload)
             payload["fetched_at"] = refreshed_at
+            # Parsing comes before the write: a payload that cannot be parsed is not kept.
+            events = self._parse_club_espn_events(
+                league_code, payload, timezone_info, refreshed_at
+            )
             self._club_write_cached_payload(
                 current_path,
                 last_good_path,
@@ -1571,14 +1605,11 @@ class ClubFootballMixin:
                 payload,
                 refreshed_at,
             )
-            return payload, "ESPN LIVE", refreshed_at
+            return payload, "ESPN LIVE", refreshed_at, events
 
         if force_refresh or not cache:
             try:
-                cached_payload, source_state, fetched_at = fetch_wide_payload()
-                cached_events = self._parse_club_espn_events(
-                    league_code, cached_payload, timezone_info
-                )
+                cached_payload, source_state, fetched_at, cached_events = fetch_wide_payload()
                 base_fetched_utc = self._parse_cached_utc(fetched_at)
                 combined_payload = cached_payload
                 combined_events = cached_events
@@ -1602,7 +1633,7 @@ class ClubFootballMixin:
             if live_is_newer and self._club_cache_fresh(
                 live_cache, overlay_cache_seconds, now_utc
             ):
-                return combined_payload, "ESPN CACHE", live_fetched_at
+                return parsed(combined_payload, "ESPN CACHE", live_fetched_at, combined_events)
 
             try:
                 live_payload = self._fetch_club_espn_payload(
@@ -1639,18 +1670,18 @@ class ClubFootballMixin:
                     refreshed_at,
                 )
             except Exception:
-                return combined_payload, source_state, combined_fetched_at
+                return parsed(combined_payload, source_state, combined_fetched_at, combined_events)
 
         if wide_fetch_failed:
-            return combined_payload, "ESPN STALE", combined_fetched_at
+            return parsed(combined_payload, "ESPN STALE", combined_fetched_at, combined_events)
 
         if wide_cache_fresh:
-            return combined_payload, source_state, combined_fetched_at
+            return parsed(combined_payload, source_state, combined_fetched_at, combined_events)
 
         try:
-            return fetch_wide_payload()
+            return parsed(*fetch_wide_payload())
         except Exception:
-            return combined_payload, "ESPN STALE", combined_fetched_at
+            return parsed(combined_payload, "ESPN STALE", combined_fetched_at, combined_events)
 
     def _load_club_football_data_league_payload(
         self,
@@ -1683,6 +1714,9 @@ class ClubFootballMixin:
         )
         cache_seconds = self._club_football_data_cache_seconds(cached_events, now)
         force_refresh = self._force_refresh_requested(settings)
+        self._club_keep_parsed_events(
+            "football_data", cached_payload, timezone_info, cache.get("fetched_at"), cached_events
+        )
         if cache and not force_refresh and self._club_cache_fresh(
             cache, cache_seconds, now_utc
         ):
@@ -1846,12 +1880,16 @@ class ClubFootballMixin:
                         league_code,
                         _safe_exception_text(exc),
                     )
-                football_events = self._parse_club_football_data_events(
-                    league_code,
-                    football_payload.get("matches") or [],
-                    timezone_info,
-                    fetched_at=football_fetched_at,
+                football_events = self._club_take_parsed_events(
+                    "football_data", football_payload, timezone_info, football_fetched_at
                 )
+                if football_events is None:
+                    football_events = self._parse_club_football_data_events(
+                        league_code,
+                        football_payload.get("matches") or [],
+                        timezone_info,
+                        fetched_at=football_fetched_at,
+                    )
                 try:
                     standings_payload, _standings_state, standings_fetched_at = (
                         self._load_club_standings_league_payload(
@@ -1877,12 +1915,16 @@ class ClubFootballMixin:
                 football_events = []
                 standings[league_code] = []
 
-            espn_events = self._parse_club_espn_events(
-                league_code,
-                espn_payload,
-                timezone_info,
-                espn_fetched_at,
+            espn_events = self._club_take_parsed_events(
+                "espn", espn_payload, timezone_info, espn_fetched_at
             )
+            if espn_events is None:
+                espn_events = self._parse_club_espn_events(
+                    league_code,
+                    espn_payload,
+                    timezone_info,
+                    espn_fetched_at,
+                )
             merged_events = self._merge_club_football_events(
                 football_events, espn_events
             )

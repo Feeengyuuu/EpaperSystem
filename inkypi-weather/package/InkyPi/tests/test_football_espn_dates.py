@@ -137,6 +137,35 @@ def test_failed_month_keeps_previous_payload_and_timestamp(monkeypatch, tmp_path
     assert current.read_bytes() == before
 
 
+def test_club_data_parses_each_league_schedule_once_per_refresh(monkeypatch, tmp_path):
+    session = ESPN({"202610": {"events": [match()]}})
+    plugin = plugin_for(monkeypatch, tmp_path, session)
+    settings = {"clubFootballEnabledLeagues": "PL"}
+    plugin._football_data_key = lambda *_args: ""
+    parses = []
+    parse = SportsDashboard._parse_club_espn_events
+
+    def counted(league_code, payload, *args, **kwargs):
+        parses.append(len(payload.get("events") or []))
+        return parse(league_code, payload, *args, **kwargs)
+
+    monkeypatch.setattr(SportsDashboard, "_parse_club_espn_events", staticmethod(counted))
+    reference = {}
+    for label, moment in (("fetched", NOW), ("kept", NOW + timedelta(minutes=1))):
+        parses.clear()
+        by_league, _standings, state, fetched = plugin._load_club_football_data(settings, None, timezone.utc, moment)
+        # A first fetch also parses the empty kept payload; the fixture list itself is parsed once.
+        assert [count for count in parses if count] == [1], label
+        assert [event["provider_event_id"] for event in by_league["PL"]] == ["game"]
+        assert by_league["PL"][0]["fetched_at"] == fetched == NOW.isoformat()
+        reference[label] = by_league["PL"]
+    assert reference["kept"] == reference["fetched"]
+    assert reference["kept"] == plugin._merge_club_football_events(
+        [], parse("PL", plugin._load_club_espn_league_payload("PL", settings, timezone.utc, NOW)[0], timezone.utc)
+    )
+    assert not plugin._club_parsed_events.get("football_data")
+
+
 def test_request_budget_checked_before_each_month(monkeypatch, tmp_path):
     session = ESPN({})
     plugin = plugin_for(monkeypatch, tmp_path, session)
