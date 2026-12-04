@@ -1787,6 +1787,88 @@ def test_donki_repository_uses_exact_query_windows_and_hides_diagnostic_stale(
     assert (tmp_path / "donki.json").is_file()
 
 
+def test_donki_fresh_cache_is_served_without_asking_nasa_again(tmp_path):
+    http = FakeHttp(
+        {
+            DONKI_FLR_ENDPOINT: [_fixture("donki_flr.json"), []],
+            DONKI_CME_ENDPOINT: [_fixture("donki_cme.json"), []],
+        }
+    )
+    repository = SpaceWeatherRepository(cache_dir=tmp_path, http=http)
+
+    live, live_event = repository.refresh_donki(
+        nasa_api_key="test-secret", now_utc=NOW_UTC, context=None
+    )
+    fresh, fresh_event = repository.refresh_donki(
+        nasa_api_key="test-secret",
+        now_utc=NOW_UTC + timedelta(minutes=60),
+        context=None,
+    )
+    assert len(http.calls) == 2
+    assert (live.state, fresh.state, fresh.error) == ("live", "fresh_cache", None)
+    assert fresh.envelope.fetched_at_utc == NOW_UTC
+    assert fresh_event["kind"] == "CME"
+
+    refetched, refetched_event = repository.refresh_donki(
+        nasa_api_key="test-secret",
+        now_utc=NOW_UTC + timedelta(minutes=60, seconds=1),
+        context=None,
+    )
+    assert len(http.calls) == 4
+    assert (refetched.state, refetched_event) == ("live", None)
+
+
+def test_donki_fresh_cache_does_not_outlive_a_cancelled_task(tmp_path):
+    http = FakeHttp(
+        {
+            DONKI_FLR_ENDPOINT: [_fixture("donki_flr.json")],
+            DONKI_CME_ENDPOINT: [_fixture("donki_cme.json")],
+        }
+    )
+    repository = SpaceWeatherRepository(cache_dir=tmp_path, http=http)
+    repository.refresh_donki(nasa_api_key="test-secret", now_utc=NOW_UTC, context=None)
+
+    def stop():
+        raise TaskCancelled("stop")
+
+    with pytest.raises(TaskCancelled):
+        repository.refresh_donki(
+            nasa_api_key="test-secret",
+            now_utc=NOW_UTC + timedelta(minutes=1),
+            context=SimpleNamespace(raise_if_cancelled=stop),
+        )
+
+
+def test_corrupt_donki_cache_is_asked_for_again(tmp_path):
+    http = FakeHttp(
+        {
+            DONKI_FLR_ENDPOINT: [_fixture("donki_flr.json")] * 2,
+            DONKI_CME_ENDPOINT: [_fixture("donki_cme.json")] * 2,
+        }
+    )
+    repository = SpaceWeatherRepository(cache_dir=tmp_path, http=http)
+    repository.refresh_donki(nasa_api_key="test-secret", now_utc=NOW_UTC, context=None)
+    (tmp_path / "donki.json").write_text("{", encoding="utf-8")
+
+    again, _event = repository.refresh_donki(
+        nasa_api_key="test-secret", now_utc=NOW_UTC + timedelta(minutes=1), context=None
+    )
+
+    assert (again.state, len(http.calls)) == ("live", 4)
+
+
+def test_alerts_are_asked_for_on_every_refresh_even_with_a_fresh_cache(tmp_path):
+    http = FakeHttp({ALERTS_ENDPOINT: [_alerts("ALTK20"), _alerts("ALTK20")]})
+    repository = SpaceWeatherRepository(cache_dir=tmp_path, http=http)
+
+    repository.refresh_alerts(now_utc=NOW_UTC, context=None)
+    again, state, _alert = repository.refresh_alerts(
+        now_utc=NOW_UTC + timedelta(minutes=1), context=None
+    )
+
+    assert (again.state, state, len(http.calls)) == ("live", "active", 2)
+
+
 def test_donki_combined_cache_above_generic_limit_remains_readable_on_failure(
     monkeypatch, tmp_path
 ):

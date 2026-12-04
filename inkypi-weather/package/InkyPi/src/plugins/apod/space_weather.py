@@ -918,6 +918,21 @@ class SpaceWeatherRepository:
         now = _as_utc(now_utc)
         path = self.cache_dir / "donki.json"
         today = now.date()
+        fresh = self._fresh_cached_result(
+            name="donki",
+            path=path,
+            endpoint=_DONKI_CACHE_ENDPOINT,
+            freshness_kind="donki",
+            now_utc=now,
+        )
+        _task_checkpoint(context)
+        if fresh is not None:
+            selected = select_donki_event(
+                flr=fresh.envelope.payload["flr"],
+                cme=fresh.envelope.payload["cme"],
+                now_utc=now,
+            )
+            return fresh, selected
         try:
             flr_response = self.http.request_bytes(
                 "GET",
@@ -1046,8 +1061,15 @@ class SpaceWeatherRepository:
         self, *, name: str, endpoint: str, filename: str, fetch, freshness_kind: FreshnessKind,
         now_utc: datetime, context: TaskContext | None,
     ) -> SourceResult:
-        """One optional product: fetch, normalise and cache it, or fall back to its cache."""
+        """One optional product: its cache while that is fresh, else fetch, normalise and cache
+        it, or fall back to its cache."""
         path = self.cache_dir / filename
+        fresh = self._fresh_cached_result(
+            name=name, path=path, endpoint=endpoint, freshness_kind=freshness_kind, now_utc=now_utc,
+        )
+        _task_checkpoint(context)
+        if fresh is not None:
+            return fresh
         try:
             payload, raw_bytes = fetch()
             _task_checkpoint(context)
@@ -1069,6 +1091,29 @@ class SpaceWeatherRepository:
             return self._cached_optional_result(
                 name=name, cached=cached, error=error, now_utc=now_utc, freshness_kind=freshness_kind,
             )
+
+    def _fresh_cached_result(
+        self,
+        *,
+        name: str,
+        path: Path,
+        endpoint: str,
+        freshness_kind: FreshnessKind,
+        now_utc: datetime,
+    ) -> SourceResult | None:
+        """The cached answer while it is inside its fresh window, so the provider is not asked
+        again; None once it is older, missing or invalid."""
+        cached = _read_envelope(
+            path, expected_endpoint=endpoint, freshness_kind=freshness_kind
+        )
+        if cached is None:
+            return None
+        state = _classify_freshness(
+            cached, now_utc=now_utc, freshness_kind=freshness_kind
+        )
+        if state != "fresh_cache":
+            return None
+        return SourceResult(name=name, state=state, envelope=cached)
 
     def _cached_optional_result(
         self,

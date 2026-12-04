@@ -110,6 +110,25 @@ def test_repository_caches_each_flare_product_and_falls_back_to_it(tmp_path):
     assert (xray.state, chances.state) == ("unavailable", "fresh_cache")
 
 
+def test_fresh_flare_caches_are_served_without_asking_noaa_again(tmp_path):
+    http = _flare_http(**{solar_flares.XRAY_FLARES_ENDPOINT: [LATEST, LATEST],
+                          solar_flares.XRAY_FLARES_WEEK_ENDPOINT: [WEEK, WEEK]})
+    repository = SpaceWeatherRepository(cache_dir=tmp_path, http=http)
+    repository.refresh_flares(now_utc=NOW, context=None)
+    assert len(http.calls) == 3
+
+    xray, chances = repository.refresh_flares(now_utc=NOW + timedelta(minutes=30), context=None)
+    assert len(http.calls) == 3
+    assert (xray.state, chances.state, xray.error, chances.error) == ("fresh_cache", "fresh_cache", None, None)
+    assert xray.envelope.fetched_at_utc == NOW
+
+    # Past its half hour the class is asked for again; the day's chances are not for six hours.
+    xray, chances = repository.refresh_flares(now_utc=NOW + timedelta(minutes=31), context=None)
+    assert http.calls[3:] == [solar_flares.XRAY_FLARES_ENDPOINT, solar_flares.XRAY_FLARES_WEEK_ENDPOINT]
+    assert (xray.state, chances.state) == ("live", "fresh_cache")
+    assert xray.envelope.fetched_at_utc == NOW + timedelta(minutes=31)
+
+
 def test_week_list_failure_keeps_the_xray_source(tmp_path):
     http = _flare_http(**{solar_flares.XRAY_FLARES_WEEK_ENDPOINT: [RuntimeError("week offline")]})
     xray, _chances = SpaceWeatherRepository(cache_dir=tmp_path, http=http).refresh_flares(now_utc=NOW, context=None)
