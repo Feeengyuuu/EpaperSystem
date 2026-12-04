@@ -125,10 +125,11 @@ class TechPlay(BasePlugin):
         previous = book.read(Source("speedrun-week", identity, None, fresh_seconds=0, usable_seconds=0,
                                     validate=sources.valid_speedrun_week))
         previous_data = (previous or {}).get("data") or {}
-        payload["speedrun"] = load(Source(
+        payload["speedrun"] = book.load(Source(
             "speedrun-week", identity, lambda ctx: sources.fetch_speedrun_week(previous_data, now, ctx),
             fresh_seconds=1500, usable_seconds=7 * 86400, validate=sources.valid_speedrun_week,
-            timeout_seconds=20, min_remaining_seconds=10))
+            timeout_seconds=20, min_remaining_seconds=10),
+            now, allow_network=allow_network, context=context, force=force, kept=previous)
         epic = payload["epic"]["data"]
         # Each shown game's small Steam icon, looked up once a week for the names on the page.
         games = icon_games(payload)

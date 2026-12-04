@@ -676,3 +676,21 @@ def test_the_header_names_the_sources_by_their_logos_between_the_title_and_the_d
     tight = render._header_sources(canvas, 0, (wide[1] - wide[0]) - 1)
     assert tight is not None and tight[1] - tight[0] < wide[1] - wide[0]
     assert render._header_sources(canvas, 0, 5) is None
+
+
+def test_a_cache_only_refresh_reads_the_weekly_run_counts_once(monkeypatch, tmp_path):
+    from collections import Counter
+
+    from plugins.base_plugin.source_book import SourceBook
+    from plugins.tech_play.tech_play import TechPlay
+
+    monkeypatch.setenv("TECH_PLAY_CACHE_DIR", str(tmp_path))
+    plugin = TechPlay({"id": "tech_play"})
+    reads = Counter()
+    read = SourceBook.read
+    monkeypatch.setattr(SourceBook, "read", lambda book, spec: reads.update([spec.name]) or read(book, spec))
+
+    payload, _images = plugin._refresh({}, None, NOW, allow_network=False, context=_context())
+
+    assert payload["speedrun"]["state"] == "unavailable"
+    assert reads["speedrun-week"] == 1 and set(reads.values()) == {1}

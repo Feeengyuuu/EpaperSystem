@@ -485,7 +485,7 @@ def load(book, now, *, allow_network, context, force=False):
     kept = {}
 
     def read(spec):
-        # A feed's kept file is read once for the choices made here, however many ask for it.
+        # A feed's kept file is read once in this call, however many ask for it.
         if spec.name not in kept:
             kept[spec.name] = book.read(spec)
         return kept[spec.name]
@@ -493,7 +493,8 @@ def load(book, now, *, allow_network, context, force=False):
     sources = _sources(read, now, state)
     due = _due(read, sources, state, now, force) if allow_network else None
     missed_before = {name: dict(days) for name, days in state["missed"].items()}
-    loaded = {name: book.load(source, now, allow_network=name == due, context=context, force=name == due)
+    loaded = {name: book.load(source, now, allow_network=name == due, context=context, force=name == due,
+                              kept=read(source))
               for name, source in sources.items()}
     if due is not None:
         failed_before = dict(state["failed"])

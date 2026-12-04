@@ -657,7 +657,7 @@ def test_the_page_draws_each_turn_of_the_yield_curve_card(mode):
     assert len(seen) == 3
 
 
-def test_a_refresh_reads_each_feeds_kept_file_once_before_loading_it(monkeypatch, tmp_path):
+def test_a_refresh_reads_each_feeds_kept_file_once(monkeypatch, tmp_path):
     from collections import Counter
 
     _fetchers(monkeypatch, [])
@@ -671,5 +671,11 @@ def test_a_refresh_reads_each_feeds_kept_file_once_before_loading_it(monkeypatch
 
     extras.load(book, moment + timedelta(minutes=len(extras.FEEDS)), allow_network=True, context=_context())
 
-    # Choosing the feed to fetch asks for each kept file once; the book's own load reads it again.
-    assert {reads[name] for name in extras.FEEDS} == {2}
+    # Choosing the feed to fetch and loading it share one read of each kept file.
+    assert {reads[name] for name in extras.FEEDS} == {1}
+
+    reads.clear()
+    cached = extras.load(book, moment + timedelta(minutes=len(extras.FEEDS)), allow_network=False,
+                         context=_context())
+    assert {reads[name] for name in extras.FEEDS} == {1}
+    assert {result["state"] for result in cached.values()} <= {"fresh_cache", "stale_cache", "unavailable"}

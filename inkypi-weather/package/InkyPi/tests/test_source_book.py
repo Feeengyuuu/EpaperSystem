@@ -50,6 +50,23 @@ def test_live_fetch_is_cached_then_served_fresh(tmp_path):
     assert len(calls) == 1
 
 
+def test_load_takes_the_file_its_caller_just_read_instead_of_reading_it_again(tmp_path, monkeypatch):
+    book = _book(tmp_path)
+    spec = _source(lambda _ctx: {"value": 2})
+    book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    kept = book.read(spec)
+    monkeypatch.setattr(book, "read", lambda _spec: pytest.fail("the kept file was read again"))
+    later = NOW + timedelta(minutes=5)
+
+    fresh = book.load(spec, later, allow_network=True, context=_context(), kept=kept)
+    assert (fresh["state"], fresh["data"], fresh["fetched_at"]) == (FRESH_CACHE, {"value": 1}, kept["fetched_at"])
+    # A caller that found no usable file says so, and the source is fetched or reported missing.
+    assert book.load(spec, later, allow_network=False, context=_context(), kept=None)["state"] == UNAVAILABLE
+    assert book.load(spec, later, allow_network=True, context=_context(), kept=None)["state"] == LIVE
+    forced = book.load(spec, later, allow_network=True, context=_context(), force=True, kept=kept)
+    assert (forced["state"], forced["data"]) == (LIVE, {"value": 2})
+
+
 def test_provider_failure_falls_back_to_usable_cache_then_unavailable(tmp_path):
     book = _book(tmp_path)
     book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())

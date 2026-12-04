@@ -29,6 +29,7 @@ STALE_CACHE = "stale_cache"
 UNAVAILABLE = "unavailable"
 DISABLED = "disabled"
 CLOCK_SKEW_SECONDS = 300
+_UNREAD = object()
 
 
 def _is_dict(data):
@@ -120,10 +121,12 @@ class SourceBook:
         return None if fetched is None else (now - fetched).total_seconds()
 
     def load(self, source: Source, now: datetime, *, allow_network: bool, context: TaskContext,
-             force: bool = False) -> dict:
+             force: bool = False, kept: Any = _UNREAD) -> dict:
+        """``kept`` is what ``read`` just returned for this source's file, from a caller that
+        already read it; without it the file is read here."""
         if source.fetch is None:
             return {"data": {}, "fetched_at": None, "state": DISABLED, "error": "not_configured"}
-        cached = self.read(source)
+        cached = self.read(source) if kept is _UNREAD else kept
         age = self._age(cached, now) if cached else None
         if (cached and not force and age is not None
                 and -CLOCK_SKEW_SECONDS <= age < source.fresh_seconds):
