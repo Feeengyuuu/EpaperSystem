@@ -47,25 +47,6 @@ def _item_icons_offline(monkeypatch):
     monkeypatch.setattr(tech_pulse_module, "get_http_client", offline)
 
 
-def test_background_layer_stays_flat_for_color_epaper():
-    plugin = TechPulse({"id": "tech_pulse"})
-    background = (12, 17, 28)
-    image = Image.new("RGB", (96, 64), background)
-    draw = ImageDraw.Draw(image)
-
-    plugin._draw_background_grid(
-        draw,
-        image.width,
-        image.height,
-        {"grid": (31, 38, 51), "rule": (64, 70, 84)},
-        1.0,
-    )
-
-    assert image.getcolors(maxcolors=image.width * image.height) == [
-        (image.width * image.height, background)
-    ]
-
-
 class FakeDeviceConfig:
     def __init__(self, resolution=(800, 480), timezone_name="America/Los_Angeles", orientation="horizontal"):
         self.resolution = resolution
@@ -960,6 +941,14 @@ def test_history_snapshots_each_fetch_once_and_theme_renders_only_read(tmp_path)
     again = plugin._history(payload, ai, now)
 
     assert again["hn"]["7"] == state["hn"]["7"] and len(state["hn"]["7"]) == 1
+    # The same fetches seen again change nothing: the file is left alone.
+    write = plugin._write_json
+    plugin._write_json = lambda *_args: pytest.fail("unchanged history must not be rewritten")
+    assert plugin._history(payload, ai, now) == state
+    plugin._write_json = write
+    later = plugin._history({**payload, "status": {**payload["status"], "generated_at": now.isoformat()}}, ai, now)
+    assert later["hn"]["7"][-1]["t"] == now.isoformat() and plugin._read_json(tmp_path / "trends.json", {}) == later
+    state = later
     assert state["hn"]["7"][0]["v"] == {"score": 300, "comments": 25}
     assert set(state["skills"]) == {"heygen-com/hyperframes/hyperframes", "vercel-labs/skills/find-skills"}
     # Demo rows stand in for a failed source and are never recorded as history.
@@ -1011,6 +1000,21 @@ def test_dark_source_marks_turn_light_on_the_night_page(tmp_path):
     assert plugin._mark_luminance(plugin._logo("github", 16, day)) < 60
     red, _green, blue = plugin._logo("hn", 16, night).convert("RGB").getpixel((2, 13))
     assert red > 200 and blue < 80
+
+
+def test_logos_and_the_title_wordmark_are_read_once_and_drawn_the_same(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    night = (12, 17, 28)
+    assert plugin._logo("github", 16, night) is plugin._logo("github", 16, night)
+    assert plugin._wordmark("openrouter", 15, night) is plugin._wordmark("openrouter", 15, night)
+    assert plugin._logo("no-such-source", 16, night) is None
+
+    tech_pulse_module._TITLE_LAYERS.clear()
+    first, second = (Image.new("RGB", (320, 80), (245, 240, 226)) for _ in range(2))
+    assert plugin._draw_title_wordmark(first, 10, 12, (214, 40), ink=(24, 27, 31)) is True
+    monkeypatch.setattr(plugin, "_load_title_wordmark", lambda: pytest.fail("the wordmark is read once"))
+    assert plugin._draw_title_wordmark(second, 10, 12, (214, 40), ink=(24, 27, 31)) is True
+    assert first.tobytes() == second.tobytes() and len(first.getcolors(maxcolors=100_000)) > 8
 
 
 def test_wordmark_lettering_takes_the_ink_on_a_light_page(tmp_path):

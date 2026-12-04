@@ -264,6 +264,10 @@ def provider_logo_key(value):
     return PROVIDER_LOGOS.get(provider_author(value))
 
 
+# The title wordmark fitted to its place, by (file, width, height, ink).
+_TITLE_LAYERS = {}
+
+
 @lru_cache(maxsize=64)
 def _provider_badge(path):
     """Whether the mark at ``path`` sits on its own ground (PROVIDER_BADGE_*)."""
@@ -433,7 +437,8 @@ class TechPulse(BasePlugin):
     def _history(self, payload, ai, now, record=True):
         """The boards' snapshot history; a refresh first adds what this fetch saw."""
         path = self._data_dir(create=record) / TRENDS_FILE
-        state = trends.normalise_state(self._read_json(path, {}))
+        saved = self._read_json(path, {})
+        state = trends.normalise_state(saved)
         if not record:
             return state
         keep = {board: set() for board in trends.BOARDS}
@@ -467,6 +472,9 @@ class TechPulse(BasePlugin):
                                                      fetched.get("huggingface"), now)
         for board in trends.BOARDS:
             state[board] = trends.prune(state[board], keep[board], now)
+        if state == saved:
+            # A page drawn again from the same fetches has nothing new to save.
+            return state
         try:
             self._write_json(path, state)
         except OSError as exc:
@@ -815,7 +823,6 @@ class TechPulse(BasePlugin):
         history = history or {}
         icons = icons or {}
 
-        self._draw_background_grid(draw, *PAGE_SIZE, palette, 1.0)
         self._draw_header(image, draw, payload, ai, now, palette, fonts)
         self._draw_hn_panel(image, draw, HN_BOX, payload, settings, palette, fonts, history, now, icons=icons)
         self._draw_skills(image, draw, SKILLS_BOX, ai, palette, fonts, history, now, icons=icons)
@@ -1478,15 +1485,18 @@ class TechPulse(BasePlugin):
             return None
         return item_icons.mark_within(icon, PROVIDER_MARK_WIDTH, PROVIDER_MARK_HEIGHT, palette["row"])
 
-    def _wordmark(self, key, height, background):
-        """A source's wide logo (assets/logos) ``height`` tall; its dark lettering turns light on a dark page."""
+    @staticmethod
+    @lru_cache(maxsize=8)
+    def _wordmark(key, height, background):
+        """A source's wide logo (assets/logos) ``height`` tall; its dark lettering turns light on a
+        dark page. Kept between renders: callers paste it and leave it as it is."""
         try:
             with Image.open(ASSET_DIR / "logos" / f"{key}.png") as source:
                 logo = source.convert("RGBA")
         except (OSError, ValueError):
             return None
         logo = logo.resize((max(1, round(logo.width * height / logo.height)), height), Image.LANCZOS)
-        if sum(background) < 240 and self._mark_luminance(logo) < 60:
+        if sum(background) < 240 and TechPulse._mark_luminance(logo) < 60:
             red, green, blue, alpha = logo.split()
             logo = Image.merge("RGBA", (*ImageOps.invert(Image.merge("RGB", (red, green, blue))).split(), alpha))
         return logo
@@ -1496,8 +1506,11 @@ class TechPulse(BasePlugin):
         if logo is not None:
             image.paste(logo.convert("RGB"), (int(xy[0]), int(xy[1])), logo.getchannel("A"))
 
-    def _logo(self, key, size, background):
-        """A source's official logo; a dark mark turns to its light form on a dark page."""
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def _logo(key, size, background):
+        """A source's official logo; a dark mark turns to its light form on a dark page. Kept
+        between renders: callers paste it and leave it as it is."""
         path = ASSET_DIR / f"logo-{key}.png"
         if not path.is_file():
             # The logos built by tools/build_source_logos.py live in assets/logos.
@@ -1509,7 +1522,7 @@ class TechPulse(BasePlugin):
             return None
         layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         layer.alpha_composite(logo, ((size - logo.width) // 2, (size - logo.height) // 2))
-        if sum(background) < 240 and self._mark_luminance(layer) < 60:
+        if sum(background) < 240 and TechPulse._mark_luminance(layer) < 60:
             red, green, blue, alpha = layer.split()
             inverted = ImageOps.invert(Image.merge("RGB", (red, green, blue)))
             layer = Image.merge("RGBA", (*inverted.split(), alpha))
@@ -1591,16 +1604,22 @@ class TechPulse(BasePlugin):
 
     def _draw_title_wordmark(self, image, x, y, size, ink=None):
         """Paste the wordmark; with ``ink`` its pale lettering takes that colour (for a light page)."""
-        source = self._load_title_wordmark()
-        if source is None:
-            return False
+        target_w, target_h = [max(1, int(value)) for value in size]
+        # The fitted wordmark is kept between renders, one for each size and ink.
+        kept = (str(self._title_wordmark_path()), target_w, target_h, tuple(ink) if ink is not None else None)
+        layer = _TITLE_LAYERS.get(kept)
+        if layer is None:
+            source = self._load_title_wordmark()
+            if source is None:
+                return False
         try:
-            target_w, target_h = [max(1, int(value)) for value in size]
-            if ink is not None:
-                source = self._ink_pale_lettering(source, ink)
-            fitted = ImageOps.contain(source, (target_w, target_h), method=Image.LANCZOS)
-            layer = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
-            layer.alpha_composite(fitted, ((target_w - fitted.width) // 2, (target_h - fitted.height) // 2))
+            if layer is None:
+                if ink is not None:
+                    source = self._ink_pale_lettering(source, ink)
+                fitted = ImageOps.contain(source, (target_w, target_h), method=Image.LANCZOS)
+                layer = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+                layer.alpha_composite(fitted, ((target_w - fitted.width) // 2, (target_h - fitted.height) // 2))
+                _TITLE_LAYERS[kept] = layer
             image.paste(layer.convert("RGB"), (int(x), int(y)), layer.getchannel("A"))
             return True
         except Exception as exc:
@@ -1633,9 +1652,6 @@ class TechPulse(BasePlugin):
 
     def _title_wordmark_path(self):
         return Path(self.get_plugin_dir(TITLE_WORDMARK_IMAGE))
-
-    def _draw_background_grid(self, draw, width, height, palette, scale):
-        return None
 
     def _palette(self, settings):
         theme = settings.get("_inkypi_theme") or self.resolve_theme(settings, None)

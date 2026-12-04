@@ -381,6 +381,20 @@ def test_a_refresh_asks_the_known_hosts_once_and_a_redraw_reads_what_is_kept(tmp
     assert quiet.urls == []
 
 
+def test_a_refresh_counts_the_lookups_file_as_in_use_and_a_redraw_leaves_it(tmp_path, monkeypatch):
+    touched = []
+    monkeypatch.setattr(item_icons, "touch_in_use", lambda *paths: touched.extend(paths))
+    path = tmp_path / "icon-lookups.json"
+
+    _load(tmp_path, _web())
+    before = path.read_bytes()
+    _load(tmp_path, _web(), cached_only=True)
+    assert touched == [path]
+    # Nothing new is learned, so the file is not rewritten: the mark alone says it is in use.
+    _load(tmp_path, _web())
+    assert touched == [path, path] and path.read_bytes() == before
+
+
 def test_a_kept_avatar_address_is_asked_again_after_a_month(tmp_path):
     _load(tmp_path, _web())
     later = _web()

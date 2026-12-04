@@ -41,7 +41,7 @@ from urllib.parse import parse_qs, quote, urlsplit, urlunsplit
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 from runtime.refresh_contracts import TaskCancelled
-from utils.cache_manager import CacheBudget
+from utils.cache_manager import CacheBudget, touch_in_use
 from utils.http_client import HttpClientError, HttpStatusError
 from utils.picture_grounds import cut_flat_ground, light_on_dark
 from utils.remote_thumbnails import MIN_SECONDS_PER_IMAGE, load_thumbnails
@@ -421,6 +421,9 @@ def load(wants, directory, lookups, *, http, context, cached_only, user_agent, n
     directory, lookups = Path(directory), Path(lookups)
     now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     kept = _read(lookups)
+    if not cached_only:
+        # Read at every refresh and rewritten only when an answer changes: count it as in use.
+        touch_in_use(lookups)
     addresses, changed = {}, False
     try:
         for want in wants:
