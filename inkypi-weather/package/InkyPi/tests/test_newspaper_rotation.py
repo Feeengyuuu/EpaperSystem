@@ -2633,3 +2633,154 @@ def test_epaper_scan_may_follow_its_declared_storage_host(monkeypatch):
     plugin._fetch_epaper_cover("YZWB", DeviceConfig())
 
     assert allowed == [("epaper.yzwb.net",), ("epaper.yzwb.net", "doss.xhby.net")]
+
+
+def _six_source_bank(monkeypatch, name):
+    """A plugin whose bank holds six fresh pages, its settings, and a list that receives the
+    size of every stored page decoded from here on."""
+    plugin = make_plugin(name)
+    settings = bound_settings(
+        mediaSources="\n".join(f"Paper {index}|newspaper|paper_{index}" for index in range(6))
+    )
+    monkeypatch.setattr(
+        plugin,
+        "_fetch_source_image",
+        lambda source, *_args, **_kwargs: Image.new("RGB", (800, 480), (int(source["id"][-1]) * 40, 30, 70)),
+    )
+    for _ in range(3):
+        plugin.generate_image(settings, DeviceConfig())
+    state = newspaper_bank.read_state(plugin._presentation_state_path())
+    profile = state["profiles"][state["instance_profiles"]["newspaper-instance"]]
+    assert len(profile["records"]) == 6 and profile["refill_in_progress"] is False
+    decoded = []
+    real_open = newspaper_bank.safe_open_image
+
+    def counting_open(payload, **kwargs):
+        decoded.append(len(payload))
+        return real_open(payload, **kwargs)
+
+    monkeypatch.setattr(newspaper_bank, "safe_open_image", counting_open)
+    return plugin, settings, decoded
+
+
+def test_newspaper_refresh_decodes_each_stored_page_once_to_check_it(monkeypatch):
+    plugin, settings, decoded = _six_source_bank(monkeypatch, "decode-once-refresh")
+
+    image = plugin.generate_image(settings, DeviceConfig())
+
+    assert image.size == (800, 480)
+    # Six pages checked once each, and the selected one decoded again to be shown.
+    assert len(decoded) == 7
+
+
+def test_newspaper_prepare_decodes_the_selection_once_to_show_it(monkeypatch):
+    plugin, settings, decoded = _six_source_bank(monkeypatch, "decode-once-prepare")
+
+    prepared = plugin.prepare_presentation(
+        settings,
+        DeviceConfig(),
+        request=request(),
+        resolved_theme_context=None,
+    )
+
+    assert prepared.changed is True and prepared.image.size == (800, 480)
+    assert prepared.image.info["inkypi_source_provenance"] == "fresh_cache"
+    assert len(decoded) == 7
+
+
+def test_newspaper_bank_checks_a_page_again_after_its_file_changes(monkeypatch):
+    plugin = make_plugin("recheck-changed-media")
+    now = datetime(2026, 7, 22, 19, tzinfo=timezone.utc)
+    monkeypatch.setattr(plugin, "_now_utc", lambda: now)
+    settings = bound_settings(mediaSources="Paper A|newspaper|paper_a")
+    sources = plugin._sources_for_settings(settings)
+    bank = plugin._presentation_bank(settings, sources, (800, 480))
+    document, profile = bank.load_for_data()
+    transaction = bank.transaction()
+    record = bank.ingest(profile, sources[0], Image.new("RGB", (800, 480), "white"), transaction=transaction)
+    bank.save(document, transaction=transaction)
+
+    bank.check_media(record)
+    assert [item["record_key"] for item in bank.ready_records(profile, prune=False)] == [record["record_key"]]
+
+    path = plugin._presentation_media_dir() / f"{record['media_key']}.png"
+    path.write_bytes(b"not a png")
+
+    with pytest.raises(RuntimeError):
+        bank.check_media(record)
+    assert bank.ready_records(profile, prune=False) == []
+
+    path.unlink()
+    with pytest.raises(RuntimeError):
+        bank.check_media(record)
+
+
+def test_newspaper_source_cancellation_is_not_logged_as_a_source_failure(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin("cancel-in-source")
+    settings = bound_settings(mediaSources="Paper A|newspaper|paper_a\nPaper B|newspaper|paper_b")
+    calls = []
+
+    def cancelled(source, *_args, **_kwargs):
+        calls.append(source["id"])
+        raise TaskCancelled("task was canceled")
+
+    monkeypatch.setattr(plugin, "_fetch_source_image", cancelled)
+
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(settings, DeviceConfig())
+    assert len(calls) == 1
+
+
+def test_newspaper_refresh_stops_when_its_task_is_cancelled(monkeypatch):
+    import threading
+    import time
+
+    from runtime.refresh_contracts import TaskCancelled, TaskContext
+
+    plugin = make_plugin("cancelled-task-context")
+    settings = bound_settings(mediaSources="Paper A|newspaper|paper_a")
+    context = TaskContext(threading.Event(), time.monotonic() + 600, time.monotonic)
+    context.cancel_event.set()
+    monkeypatch.setattr(newspaper_module, "current_task_context", lambda: context)
+    calls = []
+    monkeypatch.setattr(plugin, "_fetch_source_image", lambda *_args, **_kwargs: calls.append(1))
+
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(settings, DeviceConfig())
+    assert calls == []
+
+
+def test_newspaper_cover_fetch_lets_cancellation_through(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin("cancel-in-cover")
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("task was canceled")
+
+    monkeypatch.setattr(plugin, "_download_provider_bytes", cancelled)
+    monkeypatch.setattr(plugin, "_provider_failure_is_cooling", lambda *_args, **_kwargs: False, raising=False)
+
+    with pytest.raises(TaskCancelled):
+        plugin._fetch_source_image(
+            {"id": "newspaper:PAPER_A", "name": "Paper A", "type": "newspaper", "value": "PAPER_A"},
+            DeviceConfig(),
+            deadline=None,
+        )
+
+
+def test_newspaper_text_decoding_stops_at_the_first_clean_charset(monkeypatch):
+    plugin = make_plugin("decode-first-clean")
+    scored = []
+    real_score = plugin._mojibake_score
+    monkeypatch.setattr(plugin, "_mojibake_score", lambda text: (scored.append(1), real_score(text))[1])
+    text = "<html><head><meta charset=\"utf-8\"></head><body>洛阳晚报 头版要闻</body></html>"
+
+    assert plugin._decode_response_text(text.encode("utf-8"), {"content-type": "text/html"}) == text
+    # One score for the charset the page names, one for the mojibake repair of the result.
+    assert len(scored) == 2
+
+    gbk = "<html><body>洛阳晚报 头版要闻</body></html>"
+    assert plugin._decode_response_text(gbk.encode("gb18030"), {}) == gbk

@@ -193,6 +193,8 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         self.now = now
         self.local_timezone = local_timezone
         self._loaded_document = None
+        # media key -> the file's size and write time when this bank last decoded it.
+        self._decoded_media = {}
 
     def load_for_data(self):
         document = self._document()
@@ -275,7 +277,7 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         now = self.now()
         for record in profile.get("records") or []:
             try:
-                self.load_media(record)
+                self.check_media(record)
             except RuntimeError:
                 if record.get("record_key") in protected:
                     survivors.append(record)
@@ -417,7 +419,7 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
             "reset_seen": reset_seen,
         }
 
-    def selection_media(self, profile, selection):
+    def selection_record(self, profile, selection):
         if not isinstance(selection, dict):
             raise RuntimeError("Newspaper selection is missing")
         record = next(
@@ -426,6 +428,10 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         )
         if record is None:
             raise RuntimeError("Newspaper selected metadata is missing")
+        return record
+
+    def selection_media(self, profile, selection):
+        record = self.selection_record(profile, selection)
         return record, self.load_media(record)
 
     def set_pending(self, document, profile, request, selection):
@@ -537,19 +543,47 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         check()
         self.load_media(record)
 
-    def load_media(self, record):
+    def check_media(self, record):
+        """Raise RuntimeError unless the record's media is unexpired and decodes. A file this
+        bank already decoded is decoded again only when its size or write time has changed."""
+        self._require_unexpired(record)
+        media_key = record.get("media_key")
+        decoded = self._decoded_media.get(media_key) if _valid_hash(media_key) else None
+        if decoded is not None and decoded == self._media_snapshot(media_key):
+            return
+        self.load_media(record)
+
+    def _require_unexpired(self, record):
         downloaded = _parse_datetime(record.get("downloaded_at"))
         if downloaded is None or (self.now() - downloaded).total_seconds() > MEDIA_MAX_AGE_SECONDS:
             raise RuntimeError("Newspaper media is expired")
+
+    def _media_snapshot(self, media_key):
+        """The size and write time of the media file, or None when it is not a regular file."""
+        try:
+            info = os.lstat(self.media_dir / f"{media_key}.png")
+        except OSError:
+            return None
+        if _is_link_like(info) or not stat.S_ISREG(info.st_mode):
+            return None
+        return info.st_size, info.st_mtime_ns
+
+    def load_media(self, record):
+        self._require_unexpired(record)
         media_key = record.get("media_key")
         if not _valid_hash(media_key):
             raise RuntimeError("Newspaper media key is invalid")
         path = self.media_dir / f"{media_key}.png"
+        self._decoded_media.pop(media_key, None)
+        before = self._media_snapshot(media_key)
         payload = self._read_media(path)
         try:
             source = safe_open_image(payload, limits=MEDIA_IMAGE_LIMITS)
             _validate_dimensions(source.size)
-            return source.convert("RGB")
+            image = source.convert("RGB")
+            if before is not None:
+                self._decoded_media[media_key] = before
+            return image
         except ImageLimitError as exc:
             raise RuntimeError(
                 "Newspaper media dimensions or safety limits were exceeded"
@@ -708,7 +742,7 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         _validate_dimensions(image.size)
         normalized = image.convert("RGB")
         output = BytesIO()
-        normalized.save(output, "PNG", optimize=True)
+        normalized.save(output, "PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("Newspaper PNG exceeds its object budget")

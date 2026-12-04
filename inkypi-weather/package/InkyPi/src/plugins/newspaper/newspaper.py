@@ -24,6 +24,7 @@ from security.ssrf import get_ssrf_policy
 from utils.app_utils import get_font
 from utils.browser_renderer import get_browser_renderer
 from utils.image_utils import resize_image, text_width
+from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled, TaskContext
 from PIL import Image, ImageDraw, ImageFont
 from utils.fonts import load_font
@@ -556,6 +557,9 @@ class Newspaper(BasePlugin):
         )
 
         def check_deadline():
+            context = current_task_context()
+            if context is not None:
+                context.raise_if_cancelled()
             _remaining_timeout(deadline, self._monotonic, MAX_DATA_SECONDS)
 
         document, profile = bank.load_for_data()
@@ -658,6 +662,8 @@ class Newspaper(BasePlugin):
                             fresh_source_ids.add(source["id"])
                             captured_keys.add(record["record_key"])
                         provider_success = True
+                    except TaskCancelled:
+                        raise
                     except Exception as exc:
                         provider_had_error = True
                         if self._monotonic() >= deadline:
@@ -799,7 +805,7 @@ class Newspaper(BasePlugin):
             mode = resolved_theme_context.get("mode")
             if mode in {"day", "night"}:
                 image.info["inkypi_theme_mode"] = mode
-        record, _media = bank.selection_media(profile, selection)
+        record = bank.selection_record(profile, selection)
         image.info["inkypi_source_provenance"] = self._record_provenance(
             record,
             bank.local_timezone,
@@ -920,7 +926,7 @@ class Newspaper(BasePlugin):
             if record is None:
                 raise RuntimeError(f"Newspaper protected {selection_name} metadata is missing")
             try:
-                bank.load_media(record)
+                bank.check_media(record)
                 continue
             except RuntimeError:
                 pass
@@ -955,6 +961,8 @@ class Newspaper(BasePlugin):
                         deadline_check=deadline_check,
                     )
                     replacement_key = replacement["record_key"]
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 raise RuntimeError(f"Newspaper protected {selection_name} recovery failed") from exc
             selection["record_key"] = replacement_key
@@ -1309,6 +1317,9 @@ class Newspaper(BasePlugin):
             if best_score is None or score < best_score:
                 best_text = text
                 best_score = score
+                if score == 0:
+                    # Nothing can score lower, and a later tie would not replace this one.
+                    break
 
         if best_text is None:
             best_text = content.decode("utf-8", errors="replace")
@@ -1588,6 +1599,8 @@ class Newspaper(BasePlugin):
                     deadline=deadline,
                 )
                 image = self._decode_remote_image(payload, deadline=deadline)
+            except TaskCancelled:
+                raise
             except HttpStatusError as exc:
                 if exc.status in (403, 404):
                     self._remember_provider_failure(failure_key, exc.status)
