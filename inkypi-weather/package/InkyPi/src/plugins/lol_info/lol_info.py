@@ -11,6 +11,7 @@ import re
 import stat
 import time
 import urllib.parse
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,6 +62,8 @@ LOL_LOGO_FILE = "league-of-legends-logo.png"
 RIOT_LOGO_FILE = "riot-games-logo.png"
 RANK_EMBLEM_TIERS = {"iron", "bronze", "silver", "gold", "platinum", "emerald", "diamond", "master", "grandmaster", "challenger"}
 _ALLOW_PROVIDER_MEDIA = ContextVar("lol_info_allow_provider_media", default=True)
+# The cached images one page has loaded so far, while the page leaves their cleanup to its end.
+_PAGE_IMAGES = ContextVar("lol_info_page_images", default=None)
 # Files of the cache that hold what all players' data has in common, named by content.
 SHARED_FILE_NAME = re.compile(r"shared_[a-z_]+_[0-9a-f]{16}\.json")
 # A player's cached data, named by the key of the settings it was fetched with.
@@ -199,7 +202,8 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
                         "form": self._lol_form(pick["account"], data.get("matches"), refresh=live)}
             media_token = _ALLOW_PROVIDER_MEDIA.set(not theme_render_only)
             try:
-                image = self._render_lol_pro(data, dimensions, theme_context, pick or {}, board)
+                with self._one_image_cleanup():
+                    image = self._render_lol_pro(data, dimensions, theme_context, pick or {}, board)
             finally:
                 _ALLOW_PROVIDER_MEDIA.reset(media_token)
             if theme_render_only:
@@ -1578,10 +1582,30 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         image = cached_resource_image(path, fetch, ttl=30 * 24 * 3600,
                                       label="lol_images", read_only=not _ALLOW_PROVIDER_MEDIA.get())
         if _ALLOW_PROVIDER_MEDIA.get():
-            prune_resource_images(path.parent, prefixes=("image_",), max_files=256,
-                                  max_bytes=64 * 1024 * 1024, max_age=90 * 24 * 3600,
-                                  label="lol_images", protected=(path,))
+            page_images = _PAGE_IMAGES.get()
+            if page_images is None:
+                self._prune_images((path,))
+            else:
+                page_images.add(path)
         return image
+
+    def _prune_images(self, protected):
+        prune_resource_images(self._cache_dir(), prefixes=("image_",), max_files=256,
+                              max_bytes=64 * 1024 * 1024, max_age=90 * 24 * 3600,
+                              label="lol_images", protected=tuple(protected))
+
+    @contextmanager
+    def _one_image_cleanup(self):
+        """Draw one page with the image cache cleaned once at the end, keeping every image the
+        page loaded, instead of once per image loaded."""
+        page_images = set()
+        token = _PAGE_IMAGES.set(page_images)
+        try:
+            yield
+        finally:
+            _PAGE_IMAGES.reset(token)
+            if page_images:
+                self._prune_images(page_images)
 
     def _rank_text(self, ranked):
         if not ranked:
@@ -1707,7 +1731,8 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         media_token = _ALLOW_PROVIDER_MEDIA.set(not theme_render_only)
         try:
             data = self._cs2_data(pick, refresh=not theme_render_only)
-            image = self._render_cs2_pro(data, dimensions, theme_context, pick)
+            with self._one_image_cleanup():
+                image = self._render_cs2_pro(data, dimensions, theme_context, pick)
         except TaskCancelled:
             raise
         except Exception as exc:

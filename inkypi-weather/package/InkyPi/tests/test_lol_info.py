@@ -1314,3 +1314,25 @@ def test_no_shared_file_is_removed_when_a_players_data_cannot_be_read(tmp_path, 
     (tmp_path / ("c" * 24 + ".json")).unlink()
     plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
     assert not stale.exists()
+
+
+def test_a_page_cleans_the_image_cache_once_and_keeps_every_image_it_loaded(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    cleanups = []
+    monkeypatch.setattr(lol_info_module, "cached_resource_image",
+                        lambda path, fetch, **_kwargs: Image.new("RGB", (4, 4)))
+    monkeypatch.setattr(lol_info_module, "prune_resource_images",
+                        lambda directory, **kwargs: cleanups.append((directory, set(kwargs["protected"]))))
+    urls = ["https://example.test/a.png", "https://example.test/b.png", "https://example.test/a.png"]
+
+    with plugin._one_image_cleanup():
+        for url in urls:
+            assert plugin._image_from_url(url) is not None
+        assert cleanups == []
+    assert cleanups == [(tmp_path, {plugin._image_cache_path(url) for url in urls})]
+
+    # A page that loaded nothing cleans nothing; an image loaded outside a page is cleaned up after at once.
+    with plugin._one_image_cleanup():
+        pass
+    plugin._image_from_url(urls[1])
+    assert cleanups[1:] == [(tmp_path, {plugin._image_cache_path(urls[1])})]
