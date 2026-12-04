@@ -420,15 +420,16 @@ def _write_state(book, state, now):
         pass  # without the note a failing feed is only asked again sooner
 
 
-def _sources(book, now, state):
-    """Each feed's Source; the dated CBOE feeds get their kept reading and their missing days."""
+def _sources(read, now, state):
+    """Each feed's Source; the dated CBOE feeds get their kept reading and their missing days.
+    ``read`` gives a feed's kept file."""
     def source(name, fetch, validate):
         return Source(name, {"feed": name}, fetch, fresh_seconds=FRESH_SECONDS[name],
                       usable_seconds=USABLE_SECONDS[name], validate=validate, timeout_seconds=10)
 
     def dated(name, validate):
         spec = source(name, None, validate)
-        kept = book.read(spec)
+        kept = read(spec)
         known = kept.get("data") if isinstance(kept, dict) else None
         missed = state["missed"].setdefault(name, {})
         fetch = globals()[f"fetch_{name}"]
@@ -439,14 +440,14 @@ def _sources(book, now, state):
         "vix_curve": dated("vix_curve", valid_vix_curve),
         "cn_indices": source("cn_indices", lambda context: fetch_cn_indices(context), valid_cn_indices),
         "parity": source("parity", lambda context: fetch_parity(now, context), valid_parity),
-        "chatter": source("chatter", lambda context: fetch_chatter(context, _kept(book, source("chatter", None,
+        "chatter": source("chatter", lambda context: fetch_chatter(context, _kept(read, source("chatter", None,
                                                                                                valid_chatter))),
                           valid_chatter),
     }
 
 
-def _kept(book, spec):
-    kept = book.read(spec)
+def _kept(read, spec):
+    kept = read(spec)
     return kept.get("data") if isinstance(kept, dict) and isinstance(kept.get("data"), dict) else None
 
 
@@ -456,7 +457,7 @@ def shown_feeds(now):
         | set(ALWAYS_SHOWN)
 
 
-def _due(book, sources, state, now, force):
+def _due(read, sources, state, now, force):
     """The one feed this refresh may fetch: a stale one that is on show before any hidden one, the
     most overdue first; None when all are current or waiting after a failure."""
     shown = shown_feeds(now)
@@ -465,7 +466,7 @@ def _due(book, sources, state, now, force):
         failed = parse_time(state["failed"].get(name))
         if failed is not None and 0 <= (now - failed).total_seconds() < RETRY_SECONDS:
             continue
-        kept = book.read(source)
+        kept = read(source)
         fetched = parse_time(kept.get("fetched_at")) if isinstance(kept, dict) else None
         age = (now - fetched).total_seconds() if fetched is not None else None
         life = source.fresh_seconds if name in shown else max(source.fresh_seconds, HIDDEN_FRESH_SECONDS)
@@ -481,8 +482,16 @@ def load(book, now, *, allow_network, context, force=False):
     """Every feed's result ({data, state, error, fetched_at}) from its cache; with the network, at
     most one of them is fetched first."""
     state = _read_state(book)
-    sources = _sources(book, now, state)
-    due = _due(book, sources, state, now, force) if allow_network else None
+    kept = {}
+
+    def read(spec):
+        # A feed's kept file is read once for the choices made here, however many ask for it.
+        if spec.name not in kept:
+            kept[spec.name] = book.read(spec)
+        return kept[spec.name]
+
+    sources = _sources(read, now, state)
+    due = _due(read, sources, state, now, force) if allow_network else None
     missed_before = {name: dict(days) for name, days in state["missed"].items()}
     loaded = {name: book.load(source, now, allow_network=name == due, context=context, force=name == due)
               for name, source in sources.items()}

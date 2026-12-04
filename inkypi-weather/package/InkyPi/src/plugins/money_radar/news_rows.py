@@ -43,11 +43,6 @@ def text(canvas,xy,value,role='title',size=13,color='ink',align='left',width=Non
         x+=canvas.draw.textlength(part,font=f)
     return advance
 
-def brand_color(canvas,symbol):
-    if symbol=='VGIT':return render.VANGUARD_RED
-    fill,ink,outline=render.chip_style(canvas,symbol)
-    return outline or fill
-
 def luminance(rgb):
     channels=[channel/255 for channel in rgb]
     return sum((channel/12.92 if channel<=.04045 else ((channel+.055)/1.055)**2.4)*weight
