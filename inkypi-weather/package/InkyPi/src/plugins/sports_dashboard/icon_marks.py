@@ -85,32 +85,6 @@ class IconMarksMixin:
         font_size = max(7, int(size * (0.5 if len(text) <= 1 else 0.42 if len(text) == 2 else 0.34)))
         self._draw_centered_in_box(draw, disc, text, self._font(font_size, True), (8, 8, 8) if fill else COLORS["text"])
 
-    def _draw_session_glyph(self, draw, kind, x, y, colour):
-        """A race weekend session as a 10 px glyph in the page's line-icon style: a chequered flag
-        for the race, a lightning bolt for the sprint, two staggered grid boxes for qualifying and a
-        stopwatch for practice or the warm-up."""
-        x, y = int(x), int(y)
-        ink = COLORS["text"]
-        if kind == "RAC":
-            draw.line((x + 1, y, x + 1, y + 10), fill=ink, width=1)
-            for row in range(3):
-                for column in range(3):
-                    if (row + column) % 2 == 0:
-                        draw.rectangle((x + 2 + column * 3, y + row * 2, x + 4 + column * 3, y + 1 + row * 2), fill=ink)
-            draw.rectangle((x + 2, y, x + 10, y + 5), outline=ink, width=1)
-        elif kind == "SPR":
-            draw.polygon([(x + 6, y), (x + 1, y + 6), (x + 5, y + 6), (x + 3, y + 10), (x + 9, y + 4), (x + 5, y + 4)],
-                         fill=colour, outline=ink)
-        elif kind == "Q":
-            draw.rectangle((x, y + 1, x + 4, y + 5), outline=ink, width=1)
-            draw.rectangle((x + 5, y + 5, x + 9, y + 9), fill=colour, outline=ink, width=1)
-            draw.line((x + 2, y + 6, x + 2, y + 9), fill=ink, width=1)
-        else:
-            draw.ellipse((x, y + 1, x + 9, y + 10), outline=ink, width=1)
-            draw.rectangle((x + 4, y - 1, x + 5, y), fill=ink)
-            draw.line((x + 4, y + 5, x + 4, y + 2), fill=colour, width=1)
-            draw.line((x + 4, y + 5, x + 7, y + 5), fill=ink, width=1)
-
     def _draw_icon_text(self, draw, kind, box, text, font, colour, *, accent=None):
         """A line icon (the dashboard's CLOCK, VENUE, TV...) and its text in ``box``; returns the end x."""
         x1, y1, x2, y2 = [int(value) for value in box]

@@ -2181,23 +2181,6 @@ class WorldCupMixin:
         event[f"{prefix}_b"] = score_b
 
     @staticmethod
-    def _select_worldcup_events(events, now, visible_matches):
-        selected = SportsDashboard._select_worldcup_event_sections(events, now, visible_matches)
-        if not selected:
-            return []
-        main = selected.get("main")
-        rows = []
-        if main:
-            rows.append(main)
-        for event in selected.get("upcoming") or []:
-            if event is not main and event not in rows:
-                rows.append(event)
-        for event in selected.get("recent") or []:
-            if event is not main and event not in rows:
-                rows.append(event)
-        return rows[: selected.get("visible_matches", visible_matches)]
-
-    @staticmethod
     def _select_worldcup_event_sections(events, now, visible_matches):
         events = list(events or [])
         if not events:
@@ -2318,63 +2301,3 @@ class WorldCupMixin:
             now,
         )
         return image
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

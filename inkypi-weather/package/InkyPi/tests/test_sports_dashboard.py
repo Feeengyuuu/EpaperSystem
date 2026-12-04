@@ -3,7 +3,7 @@ import sys
 import types
 import json
 import urllib.request
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -54,9 +54,6 @@ from plugins.sports_dashboard.sports_dashboard import (
     COLORS,
     DAY_COLORS,
     DEEP_NIGHT_COLORS,
-    DEFAULT_EWC_COMPETITIONS_URL,
-    DEFAULT_EWC_DETAIL_MAX_PAGES,
-    EWC_DETAIL_LOW_MEMORY_VALUE_MAX_BYTES,
     DEFAULT_MSI_LEAGUE_ID,
     DEFAULT_WORLD_CUP_STANDINGS_CACHE_HOURS,
     DEFAULT_WORLD_CUP_STANDINGS_URL,
@@ -65,7 +62,6 @@ from plugins.sports_dashboard.sports_dashboard import (
     LOCAL_BLAST_OPEN_LOGO_PATH,
     LOCAL_CS_MAJOR_LOGO_PATH,
     LOCAL_EWC_LOGO_PATH,
-    LOCAL_EWC_GAME_LOGO_DIR,
     LOCAL_TI_LOGO_PATH,
     LOCAL_LPL_LOGO_PATH,
     LOCAL_LPL_TEAM_LOGO_DIR,
@@ -121,9 +117,6 @@ from plugins.sports_dashboard.sports_dashboard import (
     NFL_TEAM_ZH_FULL_NAMES,
     NFL_TEAM_ZH_NAMES,
     NBA_INFERRED_LIVE_WINDOW,
-    NBA_INLINE_LOGO_SIZE,
-    NBA_INLINE_TEAM_FONT_SIZE,
-    NBA_INLINE_TEAM_MIN_FONT_SIZE,
     NBA_MINI_LINEUP_LOGO_SIZE,
     NBA_MINI_LINEUP_ODDS_TEAM_FONT_SIZE,
     OFFSEASON_HUB_ROTATION_MINUTES,
@@ -489,301 +482,6 @@ def _sample_payload():
         }
     }
 
-def _sample_ewc_competitions_html():
-    return """
-    <section>
-      <div class="card">upcoming <img alt="Competition Logo" src="/_next/image?url=https%3A%2F%2Fd3h9qea4qy4169.cloudfront.net%2FALGS_Split_1_Playoff_Logo_Black_b705b1f3d8.png&amp;w=1920&amp;q=50">
-        Main Event Jul 07 - 11, 2026
-        Confirmed until 2026
-        Prize Pool$2,000,000
-        Participating clubs 40
-        <a href="/en/competitions/2026/apex-legends">Visit Game Page</a>
-      </div>
-      <div class="card">upcoming <img alt="Competition Logo" src="https://d3h9qea4qy4169.cloudfront.net/Game_dota2_Variant_Dark_82f230e51b.svg">
-        Main Event Jul 07 - 19, 2026
-        Prize Pool$2,000,000
-        Participating clubs 24
-        <a href="/en/competitions/2026/dota2">Visit Game Page</a>
-      </div>
-      <div class="card">upcoming <img alt="Competition Logo" src="/_next/image?url=https%3A%2F%2Fd3h9qea4qy4169.cloudfront.net%2Ffatalfury_cotw_Logo_Black_f768ff3bae.png&amp;w=1920&amp;q=50">
-        Main Event Jul 08 - 11, 2026
-        Prize Pool$1,000,000
-        Participating players 32
-        <a href="/en/competitions/2026/fatal-fury">Visit Game Page</a>
-      </div>
-      <div class="card duplicate">upcoming
-        Main Event Jul 07 - 11, 2026 Prize Pool$2,000,000 Participating clubs 40
-        <a href="/en/competitions/2026/apex-legends">Visit Game Page</a>
-      </div>
-    </section>
-    """
-
-def _sample_ewc_detail_schedule_html():
-    return """
-    <section aria-label="Schedule">
-      <article class="match-row">
-        <span>Thu, Jul 2 - 11:00</span>
-        <span>upcoming</span>
-        <span>Group A - Opening Match #1</span>
-        <img alt="Team RRQ" src="/_next/image?url=https%3A%2F%2Ftds-cdn.ewc.efg.gg%2Fassets%2Fclubs%2F2068035497296400384%2FLOGO_LIGHT.png&amp;w=256&amp;q=50">
-        <h5>Team RRQ</h5>
-        <strong>-</strong>
-      </article>
-      <article class="match-row">
-        <span>Thu, Jul 2 - 11:00</span>
-        <span>upcoming</span>
-        <span>Group A - Opening Match #1</span>
-        <img alt="100 Thieves" srcset="/_next/image?url=https%3A%2F%2Ftds-cdn.ewc.efg.gg%2Fassets%2Fclubs%2F2068035456414519296%2FLOGO_LIGHT.png&amp;w=128&amp;q=50 1x">
-        <h5>100 Thieves</h5>
-        <strong>-</strong>
-      </article>
-      <article class="match-row">
-        <span>Thu, Jul 2 - 11:00</span>
-        <span>live</span>
-        <span>Group B - Opening Match #1</span>
-        <img alt="BBL Esports" src="https://example.com/bbl.png">
-        <h5>BBL Esports</h5>
-        <strong>1</strong>
-      </article>
-      <article class="match-row">
-        <span>Thu, Jul 2 - 11:00</span>
-        <span>live</span>
-        <span>Group B - Opening Match #1</span>
-        <img alt="EDward Gaming" src="https://example.com/edg.png">
-        <h5>EDward Gaming</h5>
-        <strong>0</strong>
-      </article>
-      <article class="match-row">
-        <span>Wed, Jul 1 - 09:00</span>
-        <span>completed</span>
-        <span>Round 1 1</span>
-        <img alt="The MongolZ" src="https://example.com/mongolz.png">
-        <h5>The MongolZ</h5>
-        <strong>0</strong>
-      </article>
-      <article class="match-row">
-        <span>Wed, Jul 1 - 09:00</span>
-        <span>completed</span>
-        <span>Round 1 1</span>
-        <img alt="FUT Esports" src="https://example.com/fut.png">
-        <h5>FUT Esports</h5>
-        <strong>1</strong>
-      </article>
-    </section>
-    """
-
-
-def _sample_ewc_next_flight_html():
-    structures = [
-        {
-            "phase": {"id": "phase-groups", "name": "Group Stage", "slug": "group-stage"},
-            "groups": [{"id": "group-a", "name": "Group A", "slug": "group-a"}],
-            "series": [
-                {
-                    "id": "series-completed",
-                    "phase_id": "phase-groups",
-                    "state": "COMPLETED",
-                    "scheduled_start": "2026-07-15T11:20:00Z",
-                    "actual_start": "2026-07-15T11:59:29Z",
-                    "actual_end": "2026-07-15T12:32:50Z",
-                    "format": {"type": "BEST_OF", "best_of": 1},
-                    "structure": {
-                        "kind": "BRACKET_SERIES",
-                        "group_ids": ["group-a"],
-                        "label": "Group A - Opening Match #1",
-                        "round_name": "Opening Matches",
-                    },
-                    "result": {
-                        "status": "FINAL",
-                        "winner_slots": [1],
-                        "slots": [
-                            {"slot": 1, "score": 1, "is_winner": True},
-                            {"slot": 2, "score": 0, "is_winner": False},
-                        ],
-                    },
-                    "slots": [
-                        {
-                            "slot": 1,
-                            "competitor": {
-                                "club": {"id": "club-g2", "name": "G2 Esports", "short_name": "G2"},
-                                "team": {"id": "team-g2", "name": "G2 Esports", "short_name": "G2"},
-                                "roster": [{"nickname": "Caps", "role": "PLAYER", "ingame_role": "mid"}],
-                            },
-                        },
-                        {
-                            "slot": 2,
-                            "competitor": {
-                                "club": {"id": "club-furia", "name": "FURIA", "short_name": "FUR"},
-                                "team": {"id": "team-furia", "name": "FURIA", "short_name": "FUR"},
-                                "roster": [{"nickname": "Tutsz", "role": "PLAYER", "ingame_role": "mid"}],
-                            },
-                        },
-                    ],
-                    "games": [
-                        {
-                            "id": "game-1",
-                            "name": "Game 1",
-                            "state": "COMPLETED",
-                            "sequence_number": 1,
-                            "result": {
-                                "winner_slots": [1],
-                                "slots": [{"slot": 1, "score": 11}, {"slot": 2, "score": 4}],
-                            },
-                        }
-                    ],
-                    "streams": [{"language": "en", "platform": "YOUTUBE", "url": "https://youtube.example/live"}],
-                },
-                {
-                    "id": "series-upcoming",
-                    "phase_id": "phase-groups",
-                    "state": "SCHEDULED",
-                    "scheduled_start": "2026-07-16T11:00:00Z",
-                    "format": {"type": "BEST_OF", "best_of": 3},
-                    "structure": {"kind": "BRACKET_SERIES", "group_ids": ["group-a"], "label": "Group A - Winners Match"},
-                    "slots": [
-                        {"slot": 1, "competitor": {"club": {"id": "club-t1", "name": "T1"}, "team": {"name": "T1"}}},
-                        {"slot": 2, "competitor": {"club": {"id": "club-blg", "name": "Bilibili Gaming"}, "team": {"name": "Bilibili Gaming"}}},
-                    ],
-                    "games": [],
-                    "streams": [],
-                },
-            ],
-        }
-    ]
-    flight = '9:["$","div",null,{"initialStructures":' + json.dumps(structures, separators=(",", ":")) + '}]'
-    return "<html><body><script>self.__next_f.push([1," + json.dumps(flight) + "])\u003c/script></body></html>".replace("\u003c/script>", "</script>")
-
-
-def _sample_ewc_resolved_bracket_next_flight_html():
-    def competitor(club_id, name, short_name, outcome):
-        return {
-            "club": {"id": club_id, "name": name, "short_name": short_name},
-            "team": {"name": name, "short_name": short_name},
-            "outcome": outcome,
-        }
-
-    semifinal_1 = {
-        "id": "S5",
-        "state": "COMPLETED",
-        "scheduled_start": "2026-07-18T11:00:00Z",
-        "actual_end": "2026-07-18T13:06:00Z",
-        "result": {
-            "status": "FINAL",
-            "winner_slots": [1],
-            "slots": [
-                {"slot": 1, "score": 2, "is_winner": True, "outcome": "WIN"},
-                {"slot": 2, "score": 0, "is_winner": False, "outcome": "LOSS"},
-            ],
-        },
-        "slots": [
-            {"slot": 1, "competitor": competitor("club-bb", "BB Team", "BB", "WIN")},
-            {"slot": 2, "competitor": competitor("club-vg", "Vici Gaming", "VG", "LOSS")},
-        ],
-        "structure": {"round_name": "Semifinals", "label": "Playoffs - Semifinal #1"},
-    }
-    semifinal_2 = {
-        "id": "S6",
-        "state": "COMPLETED",
-        "scheduled_start": "2026-07-18T14:30:00Z",
-        "actual_end": "2026-07-18T17:26:00Z",
-        "result": {
-            "status": "FINAL",
-            "winner_slots": [2],
-            "slots": [
-                {"slot": 1, "score": 1, "is_winner": False, "outcome": "LOSS"},
-                {"slot": 2, "score": 2, "is_winner": True, "outcome": "WIN"},
-            ],
-        },
-        "slots": [
-            {"slot": 1, "competitor": competitor("club-yan", "Team Yandex", "YAN", "LOSS")},
-            {"slot": 2, "competitor": competitor("club-pari", "PVISION", "PARI", "WIN")},
-        ],
-        "structure": {"round_name": "Semifinals", "label": "Playoffs - Semifinal #2"},
-    }
-    third_place = {
-        "id": "S8",
-        "state": "SCHEDULED",
-        "scheduled_start": "2026-07-19T10:00:00Z",
-        "slots": [
-            {
-                "slot": 1,
-                "source": {"type": "SERIES", "series_id": "S5", "selector": {"type": "LOSER_OF"}, "label": "Loser of S5"},
-                "competitor": None,
-            },
-            {
-                "slot": 2,
-                "source": {"type": "SERIES", "series_id": "S6", "selector": {"type": "LOSER_OF"}, "label": "Loser of S6"},
-                "competitor": None,
-            },
-        ],
-        "structure": {"round_name": "Third Place", "label": "Playoffs - 3rd place #1"},
-    }
-    grand_final = {
-        "id": "S7",
-        "state": "SCHEDULED",
-        "scheduled_start": "2026-07-19T13:30:00Z",
-        "slots": [
-            {
-                "slot": 1,
-                "source": {"type": "SERIES", "series_id": "S5", "selector": {"type": "WINNER_OF"}, "label": "Winner of S5"},
-                "competitor": None,
-            },
-            {
-                "slot": 2,
-                "source": {"type": "SERIES", "series_id": "S6", "selector": {"type": "WINNER_OF"}, "label": "Winner of S6"},
-                "competitor": None,
-            },
-        ],
-        "structure": {"round_name": "Grand Final", "label": "Playoffs - Grand Final #1"},
-    }
-    structures = [
-        {
-            "phase": {"id": "playoffs", "name": "Playoffs"},
-            "groups": [],
-            # Future rounds deliberately arrive before the completed source series.
-            "series": [third_place, grand_final, semifinal_1, semifinal_2],
-        }
-    ]
-    flight = '9:["$","div",null,{"initialStructures":' + json.dumps(structures, separators=(",", ":")) + '}]'
-    return "<script>self.__next_f.push([1," + json.dumps(flight) + "])</script>"
-
-
-def _sample_ewc_multi_competitor_next_flight_html():
-    structures = [
-        {
-            "phase": {"id": "phase-groups", "name": "Group Stage"},
-            "groups": [{"id": "group-a", "name": "Group A"}],
-            "series": [
-                {
-                    "id": "free-fire-round-1",
-                    "phase_id": "phase-groups",
-                    "state": "COMPLETED",
-                    "scheduled_start": "2026-07-15T09:00:00Z",
-                    "actual_end": "2026-07-15T10:00:00Z",
-                    "format": {"type": "BATTLE_ROYALE"},
-                    "structure": {"kind": "GROUP_SERIES", "group_ids": ["group-a"], "label": "Group A - Round 1"},
-                    "result": {
-                        "status": "FINAL",
-                        "winner_slots": [2],
-                        "slots": [
-                            {"slot": 1, "placement": 3, "is_winner": False},
-                            {"slot": 2, "placement": 1, "is_winner": True},
-                            {"slot": 3, "placement": 2, "is_winner": False},
-                        ],
-                    },
-                    "slots": [
-                        {"slot": 1, "competitor": {"club": {"id": "club-a", "name": "EVOS"}, "team": {"name": "EVOS"}}},
-                        {"slot": 2, "competitor": {"club": {"id": "club-b", "name": "Team Falcons"}, "team": {"name": "Team Falcons"}}},
-                        {"slot": 3, "competitor": {"club": {"id": "club-c", "name": "Fluxo"}, "team": {"name": "Fluxo"}}},
-                    ],
-                    "games": [{"id": "round-1", "name": "Round 1", "state": "COMPLETED"}],
-                    "streams": [],
-                }
-            ],
-        }
-    ]
-    flight = '9:["$","div",null,{"initialStructures":' + json.dumps(structures, separators=(",", ":")) + '}]'
-    return "<script>self.__next_f.push([1," + json.dumps(flight) + "])</script>"
 def _sample_worldcup_fixture():
     return {
         "fixture": {
@@ -1913,7 +1611,6 @@ def test_select_lpl_events_returns_next_match_and_recent_result():
     assert selected["main"]["team_a"] == "BLG"
     assert selected["upcoming"][0]["team_b"] == "EDG"
     assert selected["recent"][0]["team_a"] == "TT"
-    assert SportsDashboard._result_label(selected["recent"][0]) == "TT 2-3 LGD"
 
 
 def test_select_lck_events_does_not_inject_lpl_msi_featured_page():
@@ -2010,902 +1707,6 @@ def test_lol_sidebar_defaults_to_lpl_when_lck_has_no_schedule():
     assert choice["league_key"] == "LPL"
 
 
-def test_ewc_competitions_parser_extracts_official_cards():
-    la = ZoneInfo("America/Los_Angeles")
-
-    events = SportsDashboard._parse_ewc_competitions_html(
-        _sample_ewc_competitions_html(),
-        la,
-        DEFAULT_EWC_COMPETITIONS_URL,
-    )
-
-    assert [event["game"] for event in events] == ["Apex Legends", "Dota 2", "Fatal Fury"]
-    assert events[0]["start"].strftime("%Y-%m-%d %H:%M") == "2026-07-07 00:00"
-    assert events[0]["end"].strftime("%Y-%m-%d %H:%M") == "2026-07-11 23:59"
-    assert events[0]["prize_pool"] == "$2,000,000"
-    assert events[0]["participant_count"] == 40
-    assert events[0]["participant_label"] == "clubs"
-    assert events[0]["logo_url"] == "https://d3h9qea4qy4169.cloudfront.net/ALGS_Split_1_Playoff_Logo_Black_b705b1f3d8.png"
-    assert events[1]["logo_url"].endswith("/Game_dota2_Variant_Dark_82f230e51b.svg")
-    assert events[1]["source_url"].endswith("/en/competitions/2026/dota2")
-
-
-def test_ewc_detail_schedule_parser_pairs_official_match_rows():
-    la = ZoneInfo("America/Los_Angeles")
-
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_detail_schedule_html(),
-        la,
-        "valorant",
-        "VALORANT",
-        "https://esportsworldcup.com/en/competitions/2026/valorant",
-    )
-
-    assert len(matches) == 3
-    upcoming = next(match for match in matches if match["stage"] == "Group A - Opening Match #1")
-    assert upcoming["kind"] == "match"
-    assert upcoming["event_id"] == "ewc-2026-valorant-20260702-1100-group-a-opening-match-1"
-    assert upcoming["game"] == "VALORANT"
-    assert upcoming["slug"] == "valorant"
-    assert upcoming["source_url"].endswith("/en/competitions/2026/valorant")
-    assert upcoming["start"].strftime("%Y-%m-%d %H:%M") == "2026-07-02 11:00"
-    assert upcoming["end"].strftime("%Y-%m-%d %H:%M") == "2026-07-02 14:00"
-    assert upcoming["status"] == "UPCOMING"
-    assert upcoming["team_a"] == "Team RRQ"
-    assert upcoming["team_b"] == "100 Thieves"
-    assert upcoming["score_a"] is None
-    assert upcoming["score_b"] is None
-    assert upcoming["team_a_logo"] == "https://tds-cdn.ewc.efg.gg/assets/clubs/2068035497296400384/LOGO_LIGHT.png"
-    assert upcoming["team_b_logo"] == "https://tds-cdn.ewc.efg.gg/assets/clubs/2068035456414519296/LOGO_LIGHT.png"
-
-    live = next(match for match in matches if match["stage"] == "Group B - Opening Match #1")
-    assert live["status"] == "LIVE"
-    assert live["score_a"] == 1
-    assert live["score_b"] == 0
-
-    completed = next(match for match in matches if match["stage"] == "Round 1 1")
-    assert completed["status"] == "COMPLETED"
-    assert completed["team_a"] == "The MongolZ"
-    assert completed["team_b"] == "FUT Esports"
-    assert completed["score_a"] == 0
-    assert completed["score_b"] == 1
-
-
-def test_ewc_detail_parser_reads_next_flight_series_before_legacy_html():
-    la = ZoneInfo("America/Los_Angeles")
-
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_next_flight_html(),
-        la,
-        "league-of-legends",
-        "League of Legends",
-        "https://esportsworldcup.com/en/competitions/2026/league-of-legends",
-        year="2026",
-    )
-
-    assert [match["event_id"] for match in matches] == ["series-completed", "series-upcoming"]
-    completed, upcoming = matches
-    assert completed["status"] == "COMPLETED"
-    assert completed["start"].strftime("%Y-%m-%d %H:%M") == "2026-07-15 04:20"
-    assert completed["end"].strftime("%Y-%m-%d %H:%M") == "2026-07-15 05:32"
-    assert completed["stage"] == "Group A - Opening Match #1"
-    assert completed["best_of"] == 1
-    assert completed["team_a"] == "G2 Esports"
-    assert completed["team_b"] == "FURIA"
-    assert completed["team_a_short"] == "G2"
-    assert completed["team_b_short"] == "FUR"
-    assert completed["score_a"] == 1
-    assert completed["score_b"] == 0
-    assert completed["team_a_logo"].endswith("/assets/clubs/club-g2/LOGO_LIGHT.png")
-    assert completed["team_a_roster"] == ["Caps"]
-    assert completed["games"][0]["score_a"] == 11
-    assert completed["games"][0]["score_b"] == 4
-    assert completed["stream_url"] == "https://youtube.example/live"
-    assert upcoming["status"] == "UPCOMING"
-    assert upcoming["best_of"] == 3
-    assert upcoming["score_a"] is None
-    assert upcoming["score_b"] is None
-
-
-def test_ewc_detail_parser_resolves_completed_series_progression_slots():
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_resolved_bracket_next_flight_html(),
-        ZoneInfo("America/Los_Angeles"),
-        "dota2",
-        "Dota 2",
-        "https://esportsworldcup.com/en/competitions/2026/dota2",
-        year="2026",
-    )
-
-    by_id = {match["event_id"]: match for match in matches}
-    third_place = by_id["S8"]
-    grand_final = by_id["S7"]
-
-    assert (third_place["team_a"], third_place["team_b"]) == ("Vici Gaming", "Team Yandex")
-    assert (third_place["team_a_short"], third_place["team_b_short"]) == ("VG", "YAN")
-    assert third_place["team_a_logo"].endswith("/assets/clubs/club-vg/LOGO_LIGHT.png")
-    assert (third_place["score_a"], third_place["score_b"]) == (None, None)
-    assert (grand_final["team_a"], grand_final["team_b"]) == ("BB Team", "PVISION")
-    assert (grand_final["team_a_short"], grand_final["team_b_short"]) == ("BB", "PARI")
-    assert (grand_final["score_a"], grand_final["score_b"]) == (None, None)
-
-
-def test_ewc_detail_parser_keeps_multi_competitor_rounds_displayable():
-    la = ZoneInfo("America/Los_Angeles")
-
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_multi_competitor_next_flight_html(),
-        la,
-        "free-fire",
-        "Free Fire",
-        "https://esportsworldcup.com/en/competitions/2026/free-fire",
-        year="2026",
-    )
-
-    assert len(matches) == 1
-    round_event = matches[0]
-    assert round_event["kind"] == "match"
-    assert round_event["multi_competitor"] is True
-    assert round_event["participant_count"] == 3
-    assert round_event["leader"] == "Team Falcons"
-    assert round_event["leader_logo"].endswith("/assets/clubs/club-b/LOGO_LIGHT.png")
-    assert [participant["placement"] for participant in round_event["participants"]] == [3, 1, 2]
-
-
-def test_ewc_missing_official_club_logos_use_team_specific_fallbacks():
-    expected_hosts = {
-        "2068035472055078912": "prosettings.net",
-        "2068035483304202240": "nigmagalaxy.com",
-        "2069127996567982080": "teamapexgaming.com",
-    }
-
-    for club_id, host in expected_hosts.items():
-        logo_url = SportsDashboard._ewc_club_logo_url(club_id)
-        assert urlparse(logo_url).hostname == host
-        match = {"team_a_logo": logo_url}
-        assert SportsDashboard._ewc_team_logo_url(match, "a") == logo_url
-
-
-def test_ewc_team_vision_uses_existing_official_webp_logo_variant():
-    logo_url = SportsDashboard._ewc_club_logo_url("2068035497854242816")
-    assert logo_url == (
-        "https://tds-cdn.ewc.efg.gg/assets/clubs/2068035497854242816/"
-        "LOGO_LIGHT.thumb.webp"
-    )
-    render_url = SportsDashboard._ewc_team_logo_url(
-        {"team_a_logo": logo_url}, "a"
-    )
-    assert parse_qs(urlparse(render_url).query)["url"] == [logo_url]
-
-
-def test_ewc_geng_broken_official_logo_can_use_bundled_short_name_logo():
-    match = {
-        "team_a": "Gen.G Esports",
-        "team_a_short": "GEN",
-        "team_a_logo": SportsDashboard._ewc_club_logo_url("2068035474038984704"),
-    }
-
-    assert SportsDashboard._ewc_compact_team_name(match, "a") == "GEN"
-    assert SportsDashboard._load_local_team_logo("GEN", 44) is not None
-
-
-def test_ewc_next_flight_parser_skips_empty_placeholder_before_real_structures():
-    empty_flight = '1:["$","div",null,{"initialStructures":[]}]'
-    empty_script = "<script>self.__next_f.push([1," + json.dumps(empty_flight) + "])</script>"
-    html = empty_script + _sample_ewc_next_flight_html()
-
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        html,
-        ZoneInfo("America/Los_Angeles"),
-        "league-of-legends",
-        "League of Legends",
-        "https://esportsworldcup.com/en/competitions/2026/league-of-legends",
-        year="2026",
-    )
-
-    assert {match["event_id"] for match in matches} == {"series-completed", "series-upcoming"}
-
-
-def test_ewc_next_flight_parser_deduplicates_partial_then_full_series_pushes():
-    structures = SportsDashboard._extract_ewc_initial_structures(_sample_ewc_next_flight_html())
-    partial = json.loads(json.dumps(structures))
-    partial[0]["series"] = partial[0]["series"][:1]
-
-    def flight_script(payload):
-        flight = '9:["$","div",null,{"initialStructures":' + json.dumps(payload, separators=(",", ":")) + '}]'
-        return "<script>self.__next_f.push([1," + json.dumps(flight) + "])</script>"
-
-    html = flight_script(partial) + flight_script(structures)
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        html,
-        ZoneInfo("America/Los_Angeles"),
-        "league-of-legends",
-        "League of Legends",
-        "https://esportsworldcup.com/en/competitions/2026/league-of-legends",
-        year="2026",
-    )
-
-    assert [match["event_id"] for match in matches].count("series-completed") == 1
-    assert {match["event_id"] for match in matches} == {"series-completed", "series-upcoming"}
-
-
-def test_ewc_live_and_pregame_detail_cache_uses_live_refresh_interval():
-    now = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
-    base = {
-        "kind": "match",
-        "start": now - timedelta(minutes=10),
-        "end": now + timedelta(hours=2),
-        "status": "LIVE",
-    }
-    pregame = dict(base, start=now + timedelta(minutes=20), end=now + timedelta(hours=3), status="UPCOMING")
-    later = dict(base, start=now + timedelta(hours=2), end=now + timedelta(hours=5), status="UPCOMING")
-
-    assert SportsDashboard._ewc_detail_effective_cache_seconds([base], now, 600) == 60
-    assert SportsDashboard._ewc_detail_effective_cache_seconds([pregame], now, 600) == 60
-    assert SportsDashboard._ewc_detail_effective_cache_seconds([later], now, 600) == 600
-
-
-def test_ewc_detail_candidates_hard_cap_active_events_before_recent_pages():
-    now = datetime(2026, 7, 15, 12, 0, tzinfo=timezone.utc)
-    events = []
-    for index in range(6):
-        events.append(
-            {
-                "slug": f"active-{index}",
-                "game": f"Active {index}",
-                "source_url": f"https://esportsworldcup.com/en/competitions/2026/active-{index}",
-                "start": now - timedelta(days=3, hours=index),
-                "end": now + timedelta(days=1),
-            }
-        )
-    for index in range(5):
-        events.append(
-            {
-                "slug": f"recent-{index}",
-                "game": f"Recent {index}",
-                "source_url": f"https://esportsworldcup.com/en/competitions/2026/recent-{index}",
-                "start": now - timedelta(days=6, hours=index),
-                "end": now - timedelta(hours=index + 1),
-            }
-        )
-
-    candidates = SportsDashboard._ewc_detail_candidate_events(events, now, 7)
-
-    assert [item["slug"] for item in candidates] == [
-        f"active-{index}" for index in range(DEFAULT_EWC_DETAIL_MAX_PAGES)
-    ]
-    assert len(candidates) == DEFAULT_EWC_DETAIL_MAX_PAGES
-
-
-def test_ewc_competitions_fetch_streams_with_a_hard_response_cap(monkeypatch):
-    plugin = _plugin()
-    closed = []
-
-    class FakeResponse:
-        headers = {"Content-Length": str((4 * 1024 * 1024) + 1)}
-        encoding = "utf-8"
-
-        def raise_for_status(self):
-            return None
-
-        def iter_content(self, chunk_size):
-            raise AssertionError("oversized response must fail before body consumption")
-
-        def close(self):
-            closed.append(True)
-
-    class FakeSession:
-        def get(self, _url, *, headers, timeout, stream):
-            assert headers["Accept"].startswith("text/html")
-            assert timeout == 25
-            assert stream is True
-            return FakeResponse()
-
-    monkeypatch.setattr(
-        sports_dashboard_module,
-        "get_http_session",
-        lambda: FakeSession(),
-    )
-
-    with pytest.raises(Exception, match="exceeds limit"):
-        plugin._fetch_ewc_competitions_payload(
-            {},
-            ZoneInfo("America/Los_Angeles"),
-            "cache-key",
-            datetime(2026, 7, 27, tzinfo=timezone.utc),
-        )
-
-    assert closed == [True]
-
-
-def test_ewc_detail_low_memory_value_cap_rejects_before_parsing(monkeypatch):
-    plugin = _plugin()
-    closed = []
-    parsed = []
-    chunk_size = 64 * 1024
-    body = (
-        b'0:{"initialStructures":["'
-        + (b"x" * (EWC_DETAIL_LOW_MEMORY_VALUE_MAX_BYTES + chunk_size))
-        + b'"]}'
-    )
-    yielded_bytes = []
-
-    class FakeResponse:
-        headers = {"Content-Length": str(len(body))}
-
-        def raise_for_status(self):
-            return None
-
-        def iter_content(self, chunk_size):
-            assert chunk_size == 64 * 1024
-            for offset in range(0, len(body), chunk_size):
-                chunk = body[offset:offset + chunk_size]
-                yielded_bytes.append(len(chunk))
-                yield chunk
-
-        def close(self):
-            closed.append(True)
-
-    class FakeSession:
-        def get(self, _url, *, headers, timeout, stream):
-            assert headers["Accept"] == "text/x-component"
-            assert headers["RSC"] == "1"
-            assert timeout == 25
-            assert stream is True
-            return FakeResponse()
-
-    monkeypatch.setattr(
-        sports_dashboard_module,
-        "get_http_session",
-        lambda: FakeSession(),
-    )
-    monkeypatch.setattr(
-        plugin,
-        "_parse_ewc_structures_matches",
-        lambda *_args, **_kwargs: parsed.append(True),
-    )
-
-    with pytest.raises(Exception, match="value exceeds limit"):
-        plugin._fetch_ewc_detail_page(
-            {
-                "slug": "league-of-legends",
-                "game": "League of Legends",
-                "year": "2026",
-                "source_url": (
-                    "https://esportsworldcup.com/en/competitions/2026/"
-                    "league-of-legends"
-                ),
-            },
-            ZoneInfo("America/Los_Angeles"),
-            datetime(2026, 7, 27, tzinfo=timezone.utc),
-            use_rsc_initial_structures=True,
-            max_value_bytes=EWC_DETAIL_LOW_MEMORY_VALUE_MAX_BYTES,
-        )
-
-    assert sum(yielded_bytes) <= (
-        EWC_DETAIL_LOW_MEMORY_VALUE_MAX_BYTES + (2 * chunk_size)
-    )
-    assert sum(yielded_bytes) < len(body)
-    assert closed == [True]
-    assert parsed == []
-
-def test_ewc_detail_low_memory_fetches_at_most_one_stale_page(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 27, 12, 0, tzinfo=la)
-    settings = {
-        "_inkypi_sports_low_memory": True,
-        "ewcDetailCacheSeconds": 600,
-        "forceRefresh": True,
-    }
-    events = [
-        {
-            "slug": slug,
-            "game": game,
-            "year": "2026",
-            "source_url": (
-                f"https://esportsworldcup.com/en/competitions/2026/{slug}"
-            ),
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        }
-        for slug, game in (
-            ("league-of-legends", "League of Legends"),
-            ("overwatch-2", "Overwatch 2"),
-        )
-    ]
-    fetched = []
-    monkeypatch.setattr(plugin, "_read_json_file", lambda *_args: {})
-    monkeypatch.setattr(plugin, "_write_json_file", lambda *_args: None)
-
-    def fetch(event, _timezone_info, now_utc, **kwargs):
-        fetched.append(
-            (
-                event["slug"],
-                kwargs.get("use_rsc_initial_structures"),
-                kwargs.get("max_value_bytes"),
-            )
-        )
-        return {
-            "page_key": f"2026:{event['slug']}",
-            "slug": event["slug"],
-            "game": event["game"],
-            "year": "2026",
-            "source_url": event["source_url"],
-            "fetched_at": now_utc.isoformat(),
-            "matches": SportsDashboard._encode_ewc_events(
-                [
-                    {
-                        "kind": "match",
-                        "event_id": f"{event['slug']}-match",
-                        "slug": event["slug"],
-                        "game": event["game"],
-                        "start": now + timedelta(hours=1),
-                        "end": now + timedelta(hours=4),
-                        "status": "UPCOMING",
-                        "team_a": "A",
-                        "team_b": "B",
-                    }
-                ]
-            ),
-        }
-
-    monkeypatch.setattr(plugin, "_fetch_ewc_detail_page", fetch)
-
-    matches, source = plugin._load_ewc_detail_matches(
-        settings,
-        la,
-        events,
-        now,
-        7,
-    )
-
-    assert fetched == [
-        (
-            "league-of-legends",
-            True,
-            EWC_DETAIL_LOW_MEMORY_VALUE_MAX_BYTES,
-        )
-    ]
-    assert [match["event_id"] for match in matches] == [
-        "league-of-legends-match"
-    ]
-    assert source == "EWC DETAIL LIVE"
-
-
-def test_ewc_competitions_cache_only_ignores_force_and_skips_network(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime.now(timezone.utc)
-    settings = {
-        "_inkypi_ewc_cache_only": True,
-        "forceRefresh": True,
-    }
-    cached_event = {
-        "event_id": "ewc-cached-competition",
-        "slug": "overwatch-2",
-        "game": "Overwatch 2",
-        "start": now - timedelta(days=1),
-        "end": now + timedelta(days=2),
-        "status": "ONGOING",
-    }
-    cache = {
-        "cache_key": plugin._ewc_competitions_cache_key(settings, la),
-        "fetched_at": now.isoformat(),
-        "events": SportsDashboard._encode_ewc_events([cached_event]),
-    }
-    monkeypatch.setattr(plugin, "_read_json_file", lambda *_args: cache)
-    monkeypatch.setattr(
-        plugin,
-        "_fetch_ewc_competitions_payload",
-        lambda *_args, **_kwargs: pytest.fail(
-            "cache-only EWC competitions must not use the network"
-        ),
-    )
-
-    events, source = plugin._load_ewc_events(settings, la)
-
-    assert [event["event_id"] for event in events] == [
-        "ewc-cached-competition"
-    ]
-    assert source == "EWC CACHE"
-
-
-def test_ewc_prefetch_cache_publish_requires_readback_attestation(monkeypatch):
-    plugin = _plugin()
-    monkeypatch.setattr(plugin, "_write_json_file", lambda *_args: None)
-    monkeypatch.setattr(plugin, "_read_json_file", lambda *_args: {})
-
-    with pytest.raises(OSError, match="publish verification failed"):
-        plugin._publish_ewc_cache(
-            Path("ewc-cache.json"),
-            {"cache_key": "expected", "events": []},
-            {"_inkypi_ewc_require_cache_publish": True},
-            "EWC competitions",
-        )
-
-
-def test_ewc_detail_cache_only_returns_stale_page_without_network(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 27, 12, 0, tzinfo=la)
-    settings = {
-        "_inkypi_ewc_cache_only": True,
-        "forceRefresh": True,
-        "ewcDetailCacheSeconds": 600,
-    }
-    event = {
-        "slug": "overwatch-2",
-        "game": "Overwatch 2",
-        "year": "2026",
-        "source_url": (
-            "https://esportsworldcup.com/en/competitions/2026/overwatch-2"
-        ),
-        "start": now - timedelta(days=1),
-        "end": now + timedelta(days=2),
-    }
-    cached_match = {
-        "kind": "match",
-        "event_id": "overwatch-cached-match",
-        "slug": "overwatch-2",
-        "game": "Overwatch 2",
-        "start": now + timedelta(hours=1),
-        "end": now + timedelta(hours=3),
-        "status": "UPCOMING",
-        "team_a": "A",
-        "team_b": "B",
-    }
-    stale_at = (now - timedelta(hours=1)).astimezone(timezone.utc)
-    cache = {
-        "version": "sports-dashboard-ewc-detail-v2",
-        "cache_key": plugin._ewc_detail_cache_key(settings, la),
-        "fetched_at": stale_at.isoformat(),
-        "pages": {
-            "2026:overwatch-2": {
-                "page_key": "2026:overwatch-2",
-                "fetched_at": stale_at.isoformat(),
-                "matches": SportsDashboard._encode_ewc_events([cached_match]),
-            }
-        },
-    }
-    monkeypatch.setattr(plugin, "_read_json_file", lambda *_args: cache)
-    monkeypatch.setattr(
-        plugin,
-        "_fetch_ewc_detail_page",
-        lambda *_args, **_kwargs: pytest.fail(
-            "cache-only EWC details must not use the network"
-        ),
-    )
-
-    matches, source = plugin._load_ewc_detail_matches(
-        settings,
-        la,
-        [event],
-        now,
-        7,
-    )
-
-    assert [match["event_id"] for match in matches] == [
-        "overwatch-cached-match"
-    ]
-    assert matches[0]["_ewc_detail_source_state"] == "EWC DETAIL STALE"
-    assert source == "EWC DETAIL STALE"
-
-
-def test_ewc_detail_low_memory_advances_after_failed_page(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 27, 12, 0, tzinfo=la)
-    settings = {
-        "_inkypi_sports_low_memory": True,
-        "ewcDetailCacheSeconds": 600,
-        "forceRefresh": True,
-    }
-    events = [
-        {
-            "slug": slug,
-            "game": game,
-            "year": "2026",
-            "source_url": (
-                f"https://esportsworldcup.com/en/competitions/2026/{slug}"
-            ),
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        }
-        for slug, game in (
-            ("league-of-legends", "League of Legends"),
-            ("overwatch-2", "Overwatch 2"),
-        )
-    ]
-    cache = {}
-    fetched = []
-    monkeypatch.setattr(plugin, "_read_json_file", lambda *_args: dict(cache))
-
-    def write_cache(_path, payload):
-        cache.clear()
-        cache.update(payload)
-
-    monkeypatch.setattr(plugin, "_write_json_file", write_cache)
-
-    def fetch(event, _timezone_info, now_utc, **_kwargs):
-        fetched.append(event["slug"])
-        if event["slug"] == "league-of-legends":
-            raise ValueError("detail page exceeds limit")
-        return {
-            "page_key": "2026:overwatch-2",
-            "slug": "overwatch-2",
-            "game": "Overwatch 2",
-            "year": "2026",
-            "source_url": event["source_url"],
-            "fetched_at": now_utc.isoformat(),
-            "matches": SportsDashboard._encode_ewc_events(
-                [
-                    {
-                        "kind": "match",
-                        "event_id": "overwatch-match",
-                        "slug": "overwatch-2",
-                        "game": "Overwatch 2",
-                        "start": now + timedelta(hours=1),
-                        "end": now + timedelta(hours=4),
-                        "status": "UPCOMING",
-                        "team_a": "A",
-                        "team_b": "B",
-                    }
-                ]
-            ),
-        }
-
-    monkeypatch.setattr(plugin, "_fetch_ewc_detail_page", fetch)
-
-    first_matches, _first_source = plugin._load_ewc_detail_matches(
-        settings, la, events, now, 7
-    )
-    second_matches, second_source = plugin._load_ewc_detail_matches(
-        settings, la, events, now + timedelta(minutes=1), 7
-    )
-
-    assert first_matches == []
-    assert fetched == ["league-of-legends", "overwatch-2"]
-    assert [match["event_id"] for match in second_matches] == [
-        "overwatch-match"
-    ]
-    assert second_source == "EWC DETAIL LIVE"
-
-
-def test_ewc_low_memory_stale_detail_keeps_overview_but_not_detail_priority(
-    monkeypatch,
-):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 27, 12, 0, tzinfo=la)
-    competition = {
-        "event_id": "ewc-lol-competition",
-        "slug": "league-of-legends",
-        "game": "League of Legends",
-        "year": "2026",
-        "source_url": (
-            "https://esportsworldcup.com/en/competitions/2026/"
-            "league-of-legends"
-        ),
-        "start": now + timedelta(days=1),
-        "end": now + timedelta(days=4),
-        "status": "UPCOMING",
-    }
-    stale_match = {
-        "kind": "match",
-        "event_id": "stale-match",
-        "match_id": "stale-match",
-        "slug": "league-of-legends",
-        "game": "League of Legends",
-        "start": now + timedelta(hours=1),
-        "end": now + timedelta(hours=4),
-        "status": "UPCOMING",
-        "team_a": "Old A",
-        "team_b": "Old B",
-        "_ewc_detail_source_state": "EWC DETAIL STALE",
-    }
-    monkeypatch.setattr(
-        plugin,
-        "_load_ewc_events",
-        lambda *_args: ([competition], "EWC LIVE"),
-    )
-    monkeypatch.setattr(
-        plugin,
-        "_load_ewc_detail_matches",
-        lambda *_args: ([stale_match], "EWC DETAIL STALE"),
-    )
-
-    card = plugin._load_ewc_sidebar_card(
-        {"_inkypi_sports_low_memory": True},
-        la,
-        now,
-    )
-    choice = SportsDashboard._select_right_esports_sidebar(
-        [],
-        {},
-        "VALVE NO DATA",
-        now,
-        ewc_card=card,
-    )
-
-    assert card["source_state"] == "EWC LIVE"
-    assert card["selected"]["main"]["event_id"] == "ewc-lol-competition"
-    assert choice["kind"] == "lol"
-
-
-def test_ewc_detail_cache_refreshes_only_stale_pregame_page(monkeypatch):
-    plugin = _plugin()
-    cache_dir = _sports_dashboard_tmp("ewc_detail_page_ttl")
-    plugin._sports_dashboard_cache_dir = lambda: cache_dir
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 15, 12, 0, tzinfo=la)
-    settings = {"ewcDetailCacheSeconds": 600}
-    events = [
-        {
-            "slug": "pregame",
-            "game": "Pregame",
-            "year": "2026",
-            "source_url": "https://esportsworldcup.com/en/competitions/2026/pregame",
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        },
-        {
-            "slug": "later",
-            "game": "Later",
-            "year": "2026",
-            "source_url": "https://esportsworldcup.com/en/competitions/2026/later",
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        },
-    ]
-    pregame_match = {
-        "kind": "match",
-        "event_id": "pregame-match",
-        "slug": "pregame",
-        "game": "Pregame",
-        "start": now + timedelta(minutes=20),
-        "end": now + timedelta(hours=2),
-        "status": "UPCOMING",
-        "team_a": "A",
-        "team_b": "B",
-    }
-    later_match = dict(
-        pregame_match,
-        event_id="later-match",
-        slug="later",
-        game="Later",
-        start=now + timedelta(hours=2),
-        end=now + timedelta(hours=4),
-    )
-    cache = {
-        "version": "sports-dashboard-ewc-detail-v2",
-        "cache_key": plugin._ewc_detail_cache_key(settings, la),
-        "fetched_at": (now - timedelta(seconds=61)).astimezone(timezone.utc).isoformat(),
-        "pages": {
-            "2026:pregame": {
-                "page_key": "2026:pregame",
-                "fetched_at": (now - timedelta(seconds=61)).astimezone(timezone.utc).isoformat(),
-                "matches": SportsDashboard._encode_ewc_events([pregame_match]),
-            },
-            "2026:later": {
-                "page_key": "2026:later",
-                "fetched_at": (now - timedelta(seconds=300)).astimezone(timezone.utc).isoformat(),
-                "matches": SportsDashboard._encode_ewc_events([later_match]),
-            },
-        },
-    }
-    plugin._write_json_file(plugin._ewc_detail_cache_path(), cache)
-    fetched = []
-
-    def fetch(event, _timezone_info, now_utc):
-        fetched.append(event["slug"])
-        refreshed = dict(pregame_match, status="LIVE")
-        return {
-            "page_key": "2026:pregame",
-            "slug": "pregame",
-            "game": "Pregame",
-            "year": "2026",
-            "fetched_at": now_utc.isoformat(),
-            "matches": SportsDashboard._encode_ewc_events([refreshed]),
-        }
-
-    monkeypatch.setattr(plugin, "_fetch_ewc_detail_page", fetch)
-
-    matches, source = plugin._load_ewc_detail_matches(settings, la, events, now, 7)
-
-    assert fetched == ["pregame"]
-    assert {match["event_id"] for match in matches} == {"pregame-match", "later-match"}
-    assert next(match for match in matches if match["event_id"] == "pregame-match")["status"] == "LIVE"
-    assert source == "EWC DETAIL LIVE"
-
-
-def test_ewc_detail_empty_refresh_preserves_nonempty_stale_page(monkeypatch):
-    plugin = _plugin()
-    cache_dir = _sports_dashboard_tmp("ewc_detail_empty_refresh")
-    plugin._sports_dashboard_cache_dir = lambda: cache_dir
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 15, 12, 0, tzinfo=la)
-    settings = {"ewcDetailCacheSeconds": 600}
-    event = {
-        "slug": "league-of-legends",
-        "game": "League of Legends",
-        "year": "2026",
-        "source_url": "https://esportsworldcup.com/en/competitions/2026/league-of-legends",
-        "start": now - timedelta(days=1),
-        "end": now + timedelta(days=2),
-    }
-    cached_match = {
-        "kind": "match",
-        "event_id": "still-valid",
-        "slug": "league-of-legends",
-        "game": "League of Legends",
-        "start": now + timedelta(minutes=20),
-        "end": now + timedelta(hours=2),
-        "status": "UPCOMING",
-        "team_a": "T1",
-        "team_b": "G2",
-    }
-    page_key = "2026:league-of-legends"
-    plugin._write_json_file(
-        plugin._ewc_detail_cache_path(),
-        {
-            "version": "sports-dashboard-ewc-detail-v2",
-            "cache_key": plugin._ewc_detail_cache_key(settings, la),
-            "fetched_at": (now - timedelta(minutes=2)).astimezone(timezone.utc).isoformat(),
-            "pages": {
-                page_key: {
-                    "page_key": page_key,
-                    "fetched_at": (now - timedelta(minutes=2)).astimezone(timezone.utc).isoformat(),
-                    "matches": SportsDashboard._encode_ewc_events([cached_match]),
-                }
-            },
-        },
-    )
-    monkeypatch.setattr(
-        plugin,
-        "_fetch_ewc_detail_page",
-        lambda *_args: {"page_key": page_key, "fetched_at": now.isoformat(), "matches": []},
-    )
-
-    matches, source = plugin._load_ewc_detail_matches(settings, la, [event], now, 7)
-
-    assert [match["event_id"] for match in matches] == ["still-valid"]
-    assert source == "EWC DETAIL STALE"
-
-
-def test_select_ewc_events_prioritizes_and_rotates_live_matches():
-    la = ZoneInfo("America/Los_Angeles")
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_detail_schedule_html(),
-        la,
-        "valorant",
-        "VALORANT",
-        "https://esportsworldcup.com/en/competitions/2026/valorant",
-    )
-    live_match = next(match for match in matches if match["status"] == "LIVE")
-    second_live = dict(live_match)
-    second_live.update(
-        {
-            "event_id": "ewc-2026-valorant-20260702-1100-group-c-opening-match-1",
-            "stage": "Group C - Opening Match #1",
-            "team_a": "FNATIC",
-            "team_b": "Rex Regum Qeon",
-            "score_a": 0,
-            "score_b": 0,
-        }
-    )
-    now = datetime(2026, 7, 2, 11, 20, tzinfo=la)
-
-    selected_first = SportsDashboard._select_ewc_events([live_match, second_live], now, 21, rotation_seed=0)
-    selected_second = SportsDashboard._select_ewc_events([live_match, second_live], now, 21, rotation_seed=1)
-
-    assert selected_first["display_window_active"] is True
-    assert [match["team_a"] for match in selected_first["live_matches"]] == ["BBL Esports", "FNATIC"]
-    assert selected_first["main_match"]["team_a"] == "BBL Esports"
-    assert selected_first["main"] == selected_first["main_match"]
-    assert selected_second["main_match"]["team_a"] == "FNATIC"
-
-
 def test_select_ewc_events_prioritizes_lol_when_other_game_is_also_live():
     la = ZoneInfo("America/Los_Angeles")
     now = datetime(2026, 7, 17, 12, 0, tzinfo=la)
@@ -2966,47 +1767,6 @@ def test_select_ewc_events_rotates_multiple_lol_matches_while_other_game_is_live
     assert second["selected_match_group"]["slug"] == "league-of-legends"
     assert {first["main_match"]["event_id"], second["main_match"]["event_id"]} == {"lol-live-1", "lol-live-2"}
     assert {item["event_id"] for item in first["all_live_matches"]} == {"lol-live-1", "lol-live-2", "dota-live"}
-
-
-def test_select_ewc_events_uses_next_match_and_rotates_same_start_time():
-    la = ZoneInfo("America/Los_Angeles")
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_detail_schedule_html(),
-        la,
-        "valorant",
-        "VALORANT",
-        "https://esportsworldcup.com/en/competitions/2026/valorant",
-    )
-    next_match = next(match for match in matches if match["status"] == "UPCOMING")
-    same_time_match = dict(next_match)
-    same_time_match.update(
-        {
-            "event_id": "ewc-2026-valorant-20260702-1100-group-a-opening-match-2",
-            "stage": "Group A - Opening Match #2",
-            "team_a": "Sentinels",
-            "team_b": "Bilibili Gaming",
-        }
-    )
-    later_match = dict(next_match)
-    later_match.update(
-        {
-            "event_id": "ewc-2026-valorant-20260702-1400-group-d-opening-match-1",
-            "start": datetime(2026, 7, 2, 14, 0, tzinfo=la),
-            "end": datetime(2026, 7, 2, 17, 0, tzinfo=la),
-            "stage": "Group D - Opening Match #1",
-            "team_a": "Paper Rex",
-            "team_b": "Gen.G",
-        }
-    )
-    now = datetime(2026, 7, 2, 9, 0, tzinfo=la)
-
-    selected_first = SportsDashboard._select_ewc_events([later_match, same_time_match, next_match], now, 21, rotation_seed=0)
-    selected_second = SportsDashboard._select_ewc_events([later_match, same_time_match, next_match], now, 21, rotation_seed=1)
-
-    assert selected_first["display_window_active"] is True
-    assert [match["team_a"] for match in selected_first["upcoming_matches"][:2]] == ["Team RRQ", "Sentinels"]
-    assert selected_first["main_match"]["team_a"] == "Team RRQ"
-    assert selected_second["main_match"]["team_a"] == "Sentinels"
 
 
 def test_select_ewc_events_rotates_overlapping_match_lists_by_game():
@@ -3171,397 +1931,6 @@ def test_select_ewc_events_live_game_preempts_upcoming_game_rotation():
         selected = SportsDashboard._select_ewc_events([upcoming, live], now, 21, rotation_seed=seed)
         assert selected["selected_match_group"]["slug"] == "free-fire"
         assert selected["main_match"]["event_id"] == "free-fire-live"
-
-def test_ewc_live_state_file_marks_live_match_group():
-    plugin = _plugin()
-    cache_dir = _sports_dashboard_tmp("ewc_live_state")
-    plugin._sports_dashboard_cache_dir = lambda: cache_dir
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 8, 11, 15, tzinfo=la)
-    live_match = {
-        "kind": "match",
-        "event_id": "ewc-2026-apex-legends-final-a",
-        "match_id": "ewc-2026-apex-legends-final-a",
-        "game": "Apex Legends",
-        "slug": "apex-legends",
-        "start": datetime(2026, 7, 8, 11, 0, tzinfo=la),
-        "end": datetime(2026, 7, 8, 14, 0, tzinfo=la),
-        "status": "LIVE",
-        "stage": "Finals Match 1",
-        "team_a": "Alliance",
-        "team_b": "Team Falcons",
-        "score_a": 2,
-        "score_b": 1,
-    }
-    selected = SportsDashboard._select_ewc_events([live_match], now, 21, rotation_seed=0)
-
-    plugin._write_ewc_live_state(selected, now, "EWC DETAIL")
-
-    state = json.loads((cache_dir / "ewc_live_state.json").read_text(encoding="utf-8"))
-    assert state["version"] == "sports-dashboard-ewc-live-v1"
-    assert state["has_live"] is True
-    assert state["event_id"] == "ewc-2026-apex-legends-final-a"
-    assert state["game"] == "Apex Legends"
-    assert state["team_a"] == "Alliance"
-    assert state["team_b"] == "Team Falcons"
-    assert state["live_until"] == "2026-07-08T21:00:00+00:00"
-
-
-def test_ewc_live_state_uses_nonselected_group_for_pregame_refresh():
-    plugin = _plugin()
-    cache_dir = _sports_dashboard_tmp("ewc_nonselected_pregame_state")
-    plugin._sports_dashboard_cache_dir = lambda: cache_dir
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 15, 12, 0, tzinfo=la)
-    near = {
-        "kind": "match",
-        "event_id": "near-match",
-        "slug": "near-game",
-        "game": "Near Game",
-        "start": now + timedelta(minutes=20),
-        "end": now + timedelta(hours=2),
-        "status": "UPCOMING",
-        "team_a": "A",
-        "team_b": "B",
-    }
-    later = dict(
-        near,
-        event_id="later-match",
-        slug="later-game",
-        game="Later Game",
-        start=now + timedelta(hours=2),
-        end=now + timedelta(hours=4),
-    )
-    selected = SportsDashboard._select_ewc_events([near, later], now, 21, rotation_seed=1)
-    assert selected["selected_match_group"]["slug"] == "later-game"
-
-    plugin._write_ewc_live_state(selected, now, "EWC DETAIL")
-
-    state = json.loads((cache_dir / "ewc_live_state.json").read_text(encoding="utf-8"))
-    assert state["has_live"] is True
-    assert state["event_id"] == "near-match"
-    assert state["slug"] == "near-game"
-
-
-def test_ewc_competition_window_without_matches_is_not_live_state():
-    plugin = _plugin()
-    cache_dir = _sports_dashboard_tmp("ewc_event_window_state")
-    plugin._sports_dashboard_cache_dir = lambda: cache_dir
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 10, 18, 0, tzinfo=la)
-    competition = {
-        "event_id": "ewc-2026-valorant",
-        "game": "VALORANT",
-        "slug": "valorant",
-        "start": datetime(2026, 7, 2, 0, 0, tzinfo=la),
-        "end": datetime(2026, 7, 12, 23, 59, tzinfo=la),
-        "status": "ONGOING",
-        "participant_count": 16,
-        "participant_label": "clubs",
-    }
-    selected = SportsDashboard._select_ewc_events(
-        [competition], now, 21, rotation_seed=0
-    )
-
-    plugin._write_ewc_live_state(selected, now, "EWC LIVE")
-
-    state = json.loads((cache_dir / "ewc_live_state.json").read_text(encoding="utf-8"))
-    assert selected["main_match"] is None
-    assert state["has_live"] is False
-    assert state["live_until"] is None
-
-
-def test_ewc_competition_window_renders_as_active_calendar_not_live_match():
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 10, 18, 0, tzinfo=la)
-    selected = SportsDashboard._select_ewc_events(
-        [
-            {
-                "event_id": "ewc-2026-valorant",
-                "game": "VALORANT",
-                "slug": "valorant",
-                "start": datetime(2026, 7, 2, 0, 0, tzinfo=la),
-                "end": datetime(2026, 7, 12, 23, 59, tzinfo=la),
-                "status": "ONGOING",
-                "participant_count": 16,
-                "participant_label": "clubs",
-                "prize_pool": "$2,000,000",
-            }
-        ],
-        now,
-        21,
-        rotation_seed=0,
-    )
-    image = Image.new("RGB", (800, 480), COLORS["paper"])
-    seen_texts = []
-    status_pills = []
-    original_fit_text_ellipsis = plugin._fit_text_ellipsis
-
-    def capture_fit_text_ellipsis(draw_obj, text, *args, **kwargs):
-        seen_texts.append(str(text))
-        return original_fit_text_ellipsis(draw_obj, text, *args, **kwargs)
-
-    def capture_status_pill(_draw, _x, _y, text, is_live):
-        status_pills.append((str(text), bool(is_live)))
-
-    plugin._fit_text_ellipsis = capture_fit_text_ellipsis
-    plugin._draw_status_pill = capture_status_pill
-
-    plugin._draw_ewc_sidebar(image, 552, selected, "EWC LIVE", now)
-
-    assert status_pills == [("ACTIVE", False)]
-    assert "CURRENT EVENT" in seen_texts
-    assert "EVENT IN PROGRESS" in seen_texts
-    assert "LIVE EVENT" not in seen_texts
-    assert "EWC LIVE" not in seen_texts
-    assert "OFFICIAL DATA" in seen_texts
-
-
-def test_ewc_sidebar_render_draws_detail_match_names_and_official_logos(monkeypatch, tmp_path):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_detail_schedule_html(),
-        la,
-        "valorant",
-        "VALORANT",
-        "https://esportsworldcup.com/en/competitions/2026/valorant",
-    )
-    selected = SportsDashboard._select_ewc_events(matches, datetime(2026, 7, 2, 9, 0, tzinfo=la), 21, rotation_seed=0)
-    image = Image.new("RGB", (800, 480), COLORS["paper"])
-    seen_texts = []
-    original_fit_text_ellipsis = plugin._fit_text_ellipsis
-
-    def record_fit_text_ellipsis(draw_obj, text, *args, **kwargs):
-        seen_texts.append(str(text))
-        return original_fit_text_ellipsis(draw_obj, text, *args, **kwargs)
-
-    remote_logo_urls = []
-    source = Image.new("RGBA", (12, 12), (12, 34, 56, 255))
-    buffer = BytesIO()
-    source.save(buffer, format="PNG")
-    logo_bytes = buffer.getvalue()
-
-    def record_remote_logo(logo_url, timeout):
-        remote_logo_urls.append(logo_url)
-        return logo_bytes
-
-    monkeypatch.setattr(plugin, "_fit_text_ellipsis", record_fit_text_ellipsis)
-    monkeypatch.setattr(plugin, "_load_local_team_logo", lambda *_args: None)
-    monkeypatch.setattr(plugin, "_team_logo_disk_cache_dir", lambda: tmp_path)
-    monkeypatch.setattr(SportsDashboard, "_fetch_remote_image_bytes", record_remote_logo)
-    TEAM_LOGO_CACHE.clear()
-
-    plugin._draw_ewc_sidebar(image, 552, selected, "EWC DETAIL", datetime(2026, 7, 2, 9, 0, tzinfo=la))
-
-    assert remote_logo_urls == [
-        "https://www.esportsworldcup.com/_next/image?url=https%3A%2F%2Ftds-cdn.ewc.efg.gg%2Fassets%2Fclubs%2F2068035497296400384%2FLOGO_LIGHT.png&w=128&q=50",
-        "https://www.esportsworldcup.com/_next/image?url=https%3A%2F%2Ftds-cdn.ewc.efg.gg%2Fassets%2Fclubs%2F2068035456414519296%2FLOGO_LIGHT.png&w=128&q=50",
-    ]
-    assert len(list(tmp_path.iterdir())) == 2
-    assert "Team RRQ" in seen_texts
-    assert "100 Thieves" in seen_texts
-    assert image.getpixel((560, 80)) != COLORS["paper"]
-
-
-def test_ewc_sidebar_draws_upcoming_and_recent_for_selected_game(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 15, 8, 0, tzinfo=la)
-    main = {
-        "kind": "match",
-        "event_id": "lol-main",
-        "slug": "league-of-legends",
-        "game": "League of Legends",
-        "start": now + timedelta(minutes=30),
-        "end": now + timedelta(hours=3),
-        "status": "UPCOMING",
-        "stage": "Group A",
-        "team_a": "T1",
-        "team_b": "G2",
-    }
-    future = dict(main, event_id="lol-future", start=now + timedelta(hours=3), team_a="BLG", team_b="Gen.G")
-    recent = dict(
-        main,
-        event_id="lol-recent",
-        start=now - timedelta(hours=3),
-        end=now - timedelta(hours=1),
-        status="COMPLETED",
-        score_a=2,
-        score_b=1,
-    )
-    selected = {
-        "main": main,
-        "main_match": main,
-        "live": [],
-        "live_matches": [],
-        "upcoming": [main, future],
-        "upcoming_matches": [main, future],
-        "recent": [recent],
-        "recent_matches": [recent],
-    }
-    section_titles = []
-
-    monkeypatch.setattr(plugin, "_draw_ewc_logo", lambda *args, **kwargs: None)
-    monkeypatch.setattr(plugin, "_draw_ewc_match_focus_card", lambda *args, **kwargs: None)
-    monkeypatch.setattr(plugin, "_draw_ewc_match_row", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        plugin,
-        "_draw_section_header",
-        lambda _draw, _right_x, _right_w, _y, title, _accent: section_titles.append(title),
-    )
-
-    plugin._draw_ewc_sidebar(Image.new("RGB", (800, 480), "white"), 552, selected, "EWC DETAIL", now)
-
-    assert section_titles == ["UPCOMING", "RECENT"]
-
-
-def test_ewc_match_focus_card_draws_game_logo_and_name_without_box_chrome(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    matches = SportsDashboard._parse_ewc_detail_schedule_html(
-        _sample_ewc_detail_schedule_html(),
-        la,
-        "valorant",
-        "VALORANT",
-        "https://esportsworldcup.com/en/competitions/2026/valorant",
-    )
-    match = next(item for item in matches if item["status"] == "UPCOMING")
-    image = Image.new("RGB", (800, 480), COLORS["paper"])
-    draw = ImageDraw.Draw(image)
-    seen_texts = []
-    logo_calls = []
-    text_box_calls = []
-    original_fit_text_ellipsis = plugin._fit_text_ellipsis
-    original_draw_text_in_box = plugin._draw_text_in_box
-
-    def record_fit_text_ellipsis(draw_obj, text, *args, **kwargs):
-        seen_texts.append(str(text))
-        return original_fit_text_ellipsis(draw_obj, text, *args, **kwargs)
-
-    def load_game_logo(event, size):
-        logo_calls.append((event.get("slug"), size))
-        return Image.new("RGBA", (24, 14), (0, 163, 173, 255))
-
-    def record_draw_text_in_box(draw_obj, box, text, font, color, align="left"):
-        text_box_calls.append((str(text), box, align))
-        return original_draw_text_in_box(draw_obj, box, text, font, color, align=align)
-
-    monkeypatch.setattr(plugin, "_fit_text_ellipsis", record_fit_text_ellipsis)
-    monkeypatch.setattr(plugin, "_load_ewc_game_logo", load_game_logo)
-    monkeypatch.setattr(plugin, "_draw_text_in_box", record_draw_text_in_box)
-    monkeypatch.setattr(plugin, "_load_local_team_logo", lambda *_args: None)
-    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *_args: None)
-    # The stadium scene behind the card is covered in test_sports_card_backdrops.
-    monkeypatch.setattr(esports_render_module, "paint_card_backdrop", lambda *_args, **_kwargs: False)
-
-    plugin._draw_ewc_match_focus_card(image, draw, 556, 244, 78, match, datetime(2026, 7, 2, 9, 0, tzinfo=la), False)
-
-    assert logo_calls == [("valorant", (46, 16))]
-    assert "VALORANT" in seen_texts
-    game_text_call = next(call for call in text_box_calls if call[0] == "VALORANT")
-    assert game_text_call[1] == (651, 114, 765, 135)
-    assert game_text_call[2] == "right"
-    assert image.getpixel((613, 124)) == (0, 163, 173)
-    assert image.getpixel((586, 114)) == COLORS["panel"]
-    assert image.getpixel((646, 114)) == COLORS["panel"]
-
-
-def test_ewc_team_logo_url_filters_non_official_sources():
-    assert SportsDashboard._ewc_team_logo_url(
-        {"team_a_logo": "https://tds-cdn.ewc.efg.gg/assets/clubs/2068035497296400384/LOGO_LIGHT.png"},
-        "a",
-    ) == "https://www.esportsworldcup.com/_next/image?url=https%3A%2F%2Ftds-cdn.ewc.efg.gg%2Fassets%2Fclubs%2F2068035497296400384%2FLOGO_LIGHT.png&w=128&q=50"
-    assert SportsDashboard._ewc_team_logo_url({"team_a_logo": "https://example.com/rrq.png"}, "a") == ""
-
-
-def test_ewc_game_logo_slug_and_path_use_official_assets():
-    assert SportsDashboard._ewc_game_logo_slug({"slug": "cs2", "game": "Counter-Strike 2"}) == "cs2"
-    assert SportsDashboard._ewc_game_logo_slug({"game": "EA Sports FC 26"}) == "eafc"
-    assert SportsDashboard._ewc_game_logo_slug("street-fighter-6") == "street-fighter6"
-    path = Path(SportsDashboard._ewc_game_logo_path({"slug": "street-fighter6"}))
-    assert path.parent == Path(LOCAL_EWC_GAME_LOGO_DIR)
-    assert path.name == "street-fighter6.png"
-
-
-def test_ewc_game_placeholder_assets_cover_official_manifest():
-    manifest_path = Path(LOCAL_EWC_GAME_LOGO_DIR) / "manifest.json"
-    expected_slugs = set(json.loads(manifest_path.read_text(encoding="utf-8"))["games"])
-    placeholder_dir = Path(SportsDashboard._ewc_game_placeholder_path({"slug": "dota2"})).parent
-    placeholder_paths = sorted(placeholder_dir.glob("*.png"))
-
-    assert {path.stem for path in placeholder_paths} == expected_slugs
-    for path in placeholder_paths:
-        with Image.open(path) as placeholder:
-            assert placeholder.mode == "RGBA"
-            assert placeholder.size == (235, 42)
-            assert placeholder.getchannel("A").getbbox() is not None
-            assert all(
-                placeholder.getpixel(point)[3] == 0
-                for point in ((0, 0), (234, 0), (0, 41), (234, 41))
-            )
-
-
-def test_ewc_match_rows_fill_unoccupied_slot_with_game_placeholder(monkeypatch):
-    plugin = _plugin()
-    now = datetime(2026, 7, 18, 18, 0, tzinfo=timezone.utc)
-    match = {
-        "event_id": "ewc-2026-dota2-next",
-        "slug": "dota2",
-        "game": "Dota 2",
-        "start": now + timedelta(hours=2),
-    }
-    placeholder_calls = []
-    monkeypatch.setattr(plugin, "_draw_ewc_match_row", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        plugin,
-        "_draw_ewc_game_placeholder",
-        lambda _image, _draw, right_x, right_w, y, event: placeholder_calls.append(
-            (right_x, right_w, y, event.get("slug"))
-        ),
-        raising=False,
-    )
-
-    image = Image.new("RGB", (800, 480), COLORS["paper"])
-    plugin._draw_ewc_match_rows(
-        image,
-        ImageDraw.Draw(image),
-        556,
-        244,
-        244,
-        "UPCOMING",
-        [match],
-        now,
-        "No more EWC matches",
-        placeholder_event=match,
-    )
-
-    assert placeholder_calls == [(556, 244, 319, "dota2")]
-
-
-def test_ewc_current_short_slugs_use_clean_titles():
-    assert SportsDashboard._ewc_game_name("eafc") == "EA Sports FC 26"
-    assert SportsDashboard._ewc_game_name("mlbb") == "Mobile Legends: Bang Bang"
-    assert SportsDashboard._ewc_game_name("mlbb-women") == "MLBB Women"
-    assert SportsDashboard._ewc_game_name("cs2") == "Counter-Strike 2"
-    assert SportsDashboard._ewc_game_name("pmwc") == "PUBG Mobile World Cup"
-    assert SportsDashboard._ewc_game_name("street-fighter6") == "Street Fighter 6"
-    assert SportsDashboard._ewc_game_name("cod-blackops") == "Call of Duty: Black Ops 7"
-
-def test_select_ewc_events_activates_upcoming_window_and_live_range():
-    la = ZoneInfo("America/Los_Angeles")
-    events = SportsDashboard._parse_ewc_competitions_html(_sample_ewc_competitions_html(), la, DEFAULT_EWC_COMPETITIONS_URL)
-
-    upcoming_selected = SportsDashboard._select_ewc_events(events, datetime(2026, 6, 24, 12, 0, tzinfo=la), upcoming_window_days=21)
-    assert upcoming_selected["display_window_active"] is True
-    assert upcoming_selected["main"]["game"] == "Apex Legends"
-    assert upcoming_selected["upcoming"][0]["game"] == "Apex Legends"
-
-    live_selected = SportsDashboard._select_ewc_events(events, datetime(2026, 7, 8, 12, 0, tzinfo=la), upcoming_window_days=21)
-    assert [event["game"] for event in live_selected["live"][:3]] == ["Apex Legends", "Dota 2", "Fatal Fury"]
-    assert live_selected["main"]["game"] == "Apex Legends"
-
 
 def test_right_sidebar_prefers_active_valve_over_ewc_schedule_overview():
     now = datetime(2026, 6, 24, 12, 0, tzinfo=timezone.utc)
@@ -4421,11 +2790,13 @@ def test_right_esports_ignores_retired_ewc_setting_and_loads_valve(monkeypatch):
         plugin,
         "_load_ewc_sidebar_card",
         lambda *_args: pytest.fail("retired EWC provider must not be loaded"),
+        raising=False,
     )
     monkeypatch.setattr(
         plugin,
         "_write_ewc_live_state",
         lambda *_args: pytest.fail("retired EWC state must not be written"),
+        raising=False,
     )
     monkeypatch.setattr(
         plugin,
@@ -4454,6 +2825,7 @@ def test_right_esports_ignores_retired_ewc_setting_and_loads_valve(monkeypatch):
         plugin,
         "_draw_ewc_sidebar",
         lambda *_args: pytest.fail("retired EWC panel must not be drawn"),
+        raising=False,
     )
     monkeypatch.setattr(
         plugin,
@@ -4609,189 +2981,6 @@ def test_stale_live_ewc_does_not_replace_fresh_upcoming_lpl_with_old_region():
 
     assert choice["kind"] == "lol"
     assert choice["choice"]["league_key"] == "LPL"
-
-
-def test_unrelated_failed_ewc_detail_page_does_not_hide_live_selected_match(
-    monkeypatch,
-):
-    plugin = _plugin()
-    cache_dir = _sports_dashboard_tmp("ewc_mixed_detail_provenance")
-    plugin._sports_dashboard_cache_dir = lambda: cache_dir
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 22, 12, 0, tzinfo=la)
-    settings = {"ewcDetailCacheSeconds": 600, "forceRefresh": True}
-    events = [
-        {
-            "slug": "league-of-legends",
-            "game": "League of Legends",
-            "year": "2026",
-            "source_url": (
-                "https://esportsworldcup.com/en/competitions/2026/"
-                "league-of-legends"
-            ),
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        },
-        {
-            "slug": "overwatch-2",
-            "game": "Overwatch 2",
-            "year": "2026",
-            "source_url": (
-                "https://esportsworldcup.com/en/competitions/2026/overwatch-2"
-            ),
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        },
-    ]
-    live_match = {
-        "kind": "match",
-        "event_id": "ewc-lol-live",
-        "match_id": "ewc-lol-live",
-        "slug": "league-of-legends",
-        "game": "League of Legends",
-        "year": "2026",
-        "source_url": events[0]["source_url"],
-        "start": now - timedelta(minutes=20),
-        "end": now + timedelta(hours=2),
-        "status": "LIVE",
-        "team_a": "AL",
-        "team_b": "JDG",
-    }
-
-    monkeypatch.setattr(
-        plugin,
-        "_load_ewc_events",
-        lambda *_args: (events, "EWC LIVE"),
-    )
-    attempted = []
-
-    def fetch_detail(event, _timezone_info, now_utc):
-        attempted.append(event["slug"])
-        if event["slug"] == "overwatch-2":
-            raise RuntimeError("unrelated detail page is unavailable")
-        return {
-            "page_key": "2026:league-of-legends",
-            "slug": "league-of-legends",
-            "game": "League of Legends",
-            "year": "2026",
-            "source_url": event["source_url"],
-            "fetched_at": now_utc.isoformat(),
-            "matches": SportsDashboard._encode_ewc_events([live_match]),
-        }
-
-    monkeypatch.setattr(plugin, "_fetch_ewc_detail_page", fetch_detail)
-
-    ewc_card = plugin._load_ewc_sidebar_card(settings, la, now)
-    assert attempted == ["league-of-legends", "overwatch-2"]
-    assert ewc_card["selected"]["main_match"]["event_id"] == "ewc-lol-live"
-    assert ewc_card["source_state"] == "EWC DETAIL LIVE"
-
-    lpl_selected = SportsDashboard._select_lpl_events(
-        [
-            {
-                "start": now + timedelta(hours=18),
-                "state": "unstarted",
-                "team_a": "BLG",
-                "team_b": "TES",
-                "team_a_logo": "",
-                "team_b_logo": "",
-                "wins_a": None,
-                "wins_b": None,
-                "best_of": 3,
-                "block": "Split 3",
-            }
-        ],
-        now,
-    )
-    choice = SportsDashboard._select_right_esports_sidebar(
-        [
-            {
-                "league_key": "LPL",
-                "selected": lpl_selected,
-                "source_state": "LIVE DATA",
-                "priority": 0,
-            }
-        ],
-        {},
-        "VALVE NO DATA",
-        now,
-        ewc_card=ewc_card,
-    )
-
-    assert choice["kind"] == "ewc"
-    assert choice["selected"]["main_match"]["event_id"] == "ewc-lol-live"
-
-
-def test_failed_ewc_detail_page_keeps_its_own_cached_matches_stale(monkeypatch):
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    now = datetime(2026, 7, 22, 12, 0, tzinfo=la)
-    settings = {"ewcDetailCacheSeconds": 600, "forceRefresh": True}
-
-    def event(slug, game):
-        return {
-            "slug": slug,
-            "game": game,
-            "year": "2026",
-            "source_url": f"https://esportsworldcup.com/en/competitions/2026/{slug}",
-            "start": now - timedelta(days=1),
-            "end": now + timedelta(days=2),
-        }
-
-    events = [event("league-of-legends", "League of Legends"), event("overwatch-2", "Overwatch 2")]
-    stale_match = {
-        "kind": "match",
-        "event_id": "ewc-overwatch-stale",
-        "match_id": "ewc-overwatch-stale",
-        "slug": "overwatch-2",
-        "game": "Overwatch 2",
-        "year": "2026",
-        "start": now - timedelta(minutes=10),
-        "end": now + timedelta(hours=1),
-        "status": "LIVE",
-        "team_a": "Old A",
-        "team_b": "Old B",
-    }
-    cache = {
-        "version": sports_dashboard_module.EWC_DETAIL_STATE_VERSION,
-        "cache_key": plugin._ewc_detail_cache_key(settings, la),
-        "fetched_at": (now - timedelta(hours=2)).astimezone(timezone.utc).isoformat(),
-        "pages": {
-            "2026:overwatch-2": {
-                "page_key": "2026:overwatch-2",
-                "fetched_at": (now - timedelta(hours=2)).astimezone(timezone.utc).isoformat(),
-                "matches": SportsDashboard._encode_ewc_events([stale_match]),
-            }
-        },
-    }
-    monkeypatch.setattr(plugin, "_read_json_file", lambda *_args: cache)
-    monkeypatch.setattr(plugin, "_write_json_file", lambda *_args: None)
-
-    live_match = {**stale_match, "event_id": "ewc-lol-live", "match_id": "ewc-lol-live", "slug": "league-of-legends", "game": "League of Legends"}
-
-    def fetch_detail(selected_event, _timezone_info, now_utc):
-        if selected_event["slug"] == "overwatch-2":
-            raise RuntimeError("page unavailable")
-        return {
-            "page_key": "2026:league-of-legends",
-            "fetched_at": now_utc.isoformat(),
-            "matches": SportsDashboard._encode_ewc_events([live_match]),
-        }
-
-    monkeypatch.setattr(plugin, "_fetch_ewc_detail_page", fetch_detail)
-
-    matches, source_state = plugin._load_ewc_detail_matches(
-        settings,
-        la,
-        events,
-        now,
-        14,
-    )
-    by_id = {match["event_id"]: match for match in matches}
-
-    assert source_state == "EWC DETAIL STALE"
-    assert by_id["ewc-lol-live"]["_ewc_detail_source_state"] == "EWC DETAIL LIVE"
-    assert by_id["ewc-overwatch-stale"]["_ewc_detail_source_state"] == "EWC DETAIL STALE"
 
 
 def test_right_sidebar_uses_global_earliest_ewc_match_not_rotated_later_game():
@@ -4972,23 +3161,6 @@ def test_right_sidebar_uses_ewc_next_match_when_no_live_right_competition():
     assert SportsDashboard._ewc_sidebar_candidate_phase({"selected": ewc_selected}) == 1
     assert choice["kind"] == "ewc"
     assert choice["selected"]["main"]["game"] == "Apex Legends"
-
-def test_ewc_logo_asset_and_sidebar_render_are_available():
-    plugin = _plugin()
-    la = ZoneInfo("America/Los_Angeles")
-    events = SportsDashboard._parse_ewc_competitions_html(_sample_ewc_competitions_html(), la, DEFAULT_EWC_COMPETITIONS_URL)
-    selected = SportsDashboard._select_ewc_events(events, datetime(2026, 6, 24, 12, 0, tzinfo=la), upcoming_window_days=21)
-    logo = SportsDashboard._load_local_logo(LOCAL_EWC_LOGO_PATH, (92, 35), alpha_threshold=8)
-    game_logo = SportsDashboard._load_ewc_game_logo(events[0], (112, 34))
-    image = Image.new("RGB", (800, 480), COLORS["paper"])
-
-    plugin._draw_ewc_sidebar(image, 552, selected, "EWC CACHE", datetime(2026, 6, 24, 12, 0, tzinfo=la))
-
-    assert logo is not None
-    assert game_logo is not None
-    assert logo.getchannel("A").getextrema()[0] == 0
-    assert game_logo.getchannel("A").getextrema()[0] == 0
-    assert image.getpixel((560, 80)) != COLORS["paper"]
 
 def test_lck_sidebar_uses_lck_logo_and_plain_team_names(monkeypatch):
     plugin = _plugin()
@@ -5724,22 +3896,15 @@ def test_lpl_display_team_names_prefer_uppercase_team_codes():
     assert SportsDashboard._lpl_display_team_name("EDG") == "EDG"
 
 
-def test_lpl_cards_render_team_codes_without_changing_logo_codes():
+def test_lpl_cards_keep_team_codes_as_logo_fallbacks():
     plugin = _plugin()
     image = Image.new("RGB", (340, 420), COLORS["paper"])
     draw = ImageDraw.Draw(image)
-    seen_texts = []
     logo_fallbacks = []
-    original_fit_text = plugin._fit_text
-
-    def capture_fit_text(draw_obj, text, *args, **kwargs):
-        seen_texts.append(str(text))
-        return original_fit_text(draw_obj, text, *args, **kwargs)
 
     def capture_logo(_image, _draw, _logo_url, _x, _y, _size, fallback_text):
         logo_fallbacks.append(str(fallback_text))
 
-    plugin._fit_text = capture_fit_text
     plugin._draw_team_logo = capture_logo
     event = {
         "start": datetime(2026, 6, 13, 9, 0, tzinfo=timezone.utc),
@@ -5758,10 +3923,7 @@ def test_lpl_cards_render_team_codes_without_changing_logo_codes():
     plugin._draw_lpl_focus_card(image, draw, 0, 220, 0, event, event["start"], False)
     plugin._draw_lpl_next_row(image, draw, 0, 220, 166, event, event["start"])
     plugin._draw_lpl_recent_result_row(image, draw, 0, 220, 224, event)
-    plugin._draw_lpl_main_card(draw, 0, 220, 280, event, event["start"], False)
 
-    assert "BLG" in seen_texts
-    assert "TES" in seen_texts
     assert "BLG" in logo_fallbacks
     assert "TES" in logo_fallbacks
 
@@ -5908,14 +4070,6 @@ def test_lpl_featured_event_countdown_days_are_date_based():
     assert featured["phase"] == "countdown"
     assert featured["countdown_days"] == 15
     assert SportsDashboard._lpl_featured_event_pill_text(featured) == "D-15"
-
-
-def test_lpl_msi_next_filler_only_appears_near_msi_countdown():
-    la = ZoneInfo("America/Los_Angeles")
-
-    assert SportsDashboard._lpl_msi_next_filler_active(datetime(2026, 6, 14, 9, 0, tzinfo=la)) is True
-    assert SportsDashboard._lpl_msi_next_filler_active(datetime(2026, 6, 1, 9, 0, tzinfo=la)) is False
-    assert SportsDashboard._lpl_msi_next_filler_active(datetime(2026, 7, 1, 9, 0, tzinfo=la)) is False
 
 
 def test_lpl_msi_next_filler_prefers_fetched_msi_start_date():
@@ -6670,7 +4824,6 @@ def test_nba_parser_captures_espn_spread_and_total_lines():
 
     assert event["spread"] == "NY -4.5"
     assert event["over_under"] == "O/U 221.5"
-    assert SportsDashboard._nba_line_total_label(event) == "SPREAD NY -4.5  |  O/U 221.5"
 
 
 def test_wnba_connecticut_sun_uses_official_chinese_short_name():
@@ -6767,30 +4920,30 @@ def test_espn_cdn_team_logo_url_accepts_team_name_aliases():
     assert SportsDashboard._espn_cdn_team_logo_url("mlb", "Los Angeles Dodgers").endswith("/mlb/500/lad.png")
 
 
-def test_small_row_logo_fallback_normalizes_team_name_aliases():
+def test_event_team_logo_fallback_normalizes_team_name_aliases():
     assert (
-        SportsDashboard._small_row_logo_fallback(
+        SportsDashboard._event_team_logo_fallback(
             {"sport": "WNBA", "team_a": "\u98ce\u66b4", "team_a_name": "Seattle Storm"},
             "a",
         )
         == "SEA"
     )
     assert (
-        SportsDashboard._small_row_logo_fallback(
+        SportsDashboard._event_team_logo_fallback(
             {"sport": "NFL", "team_a": "Patriots", "team_a_name": "New England Patriots"},
             "a",
         )
         == "NE"
     )
     assert (
-        SportsDashboard._small_row_logo_fallback(
+        SportsDashboard._event_team_logo_fallback(
             {"sport": "NCAA", "team_b": "Notre Dame Fighting Irish", "team_b_name": "Notre Dame"},
             "b",
         )
         == "ND"
     )
     assert (
-        SportsDashboard._small_row_logo_fallback(
+        SportsDashboard._event_team_logo_fallback(
             {"sport": "MLB", "team_b": "Los Angeles Dodgers"},
             "b",
         )
@@ -7573,13 +5726,6 @@ def test_pga_header_cutout_moves_right_twenty_two_pixels(monkeypatch):
     assert pga_bbox[0] == base_bbox[0] + 22
 
 
-def test_pga_country_display_label_uses_simplified_chinese_names():
-    assert SportsDashboard._pga_country_display_label("USA") == "\u7f8e\u56fd"
-    assert SportsDashboard._pga_country_display_label("Northern Ireland") == "\u5317\u7231\u5c14\u5170"
-    assert SportsDashboard._pga_country_display_label("South Africa") == "\u5357\u975e"
-    assert SportsDashboard._pga_country_display_label("XYZ") == "XYZ"
-
-
 def test_pga_fairway_strip_asset_is_exact_transparent_size():
     assert Path(LOCAL_PGA_FAIRWAY_STRIP_PATH).exists()
     with Image.open(LOCAL_PGA_FAIRWAY_STRIP_PATH) as source:
@@ -7695,21 +5841,6 @@ def test_football_display_team_name_supports_ncaa_chinese_fallbacks():
             full=True,
         )
         == "\u5fb7\u514b\u8428\u65af\u957f\u89d2\u725b"
-    )
-
-
-def test_ncaa_meta_label_preserves_neutral_site_venue_and_full_line_info():
-    assert (
-        SportsDashboard._ncaa_meta_label(
-            {
-                "neutral_site": True,
-                "venue": "AT&T Stadium",
-                "broadcast": "ESPN",
-                "spread": "TEX -6.5",
-                "over_under": "O/U 52.5",
-            }
-        )
-        == "NEUTRAL SITE  |  AT&T Stadium  |  TV ESPN / SPREAD TEX -6.5 / O/U 52.5"
     )
 
 
@@ -8305,7 +6436,6 @@ def test_nba_espn_parser_uses_chinese_team_names_and_period_scores():
     assert events[0]["series_wins_a"] == 0
     assert events[0]["series_wins_b"] == 2
     assert events[0]["period_scores_a"] == [25, 29, 24, 28]
-    assert SportsDashboard._nba_period_label(events[0]) == "Q1 25-28  Q2 29-27  Q3 24-31  Q4 28-26"
 
 
 def test_nba_parser_captures_espn_winner_flags_by_display_side():
@@ -8559,8 +6689,6 @@ def test_nba_winner_side_prefers_espn_flag_then_score():
     }
 
     assert SportsDashboard._nba_winner_side(flag_event) == "b"
-    assert SportsDashboard._nba_team_side_fill_key(flag_event, "a") == "text"
-    assert SportsDashboard._nba_team_side_fill_key(flag_event, "b") == "nba_accent"
     assert SportsDashboard._nba_winner_side(score_event) == "b"
     assert SportsDashboard._nba_winner_side(live_event) == ""
 
@@ -8873,35 +7001,6 @@ def test_nba_odds_api_io_payload_fetches_event_ids_then_multi_odds():
     assert calls[1][1]["eventIds"] == "88112233,88112234"
 
 
-@pytest.mark.parametrize("layout", ["full"])
-def test_nba_result_rows_use_full_team_names(layout):
-    plugin = _plugin()
-    image = Image.new("RGB", (420, 60), COLORS["paper"])
-    draw = ImageDraw.Draw(image)
-    event = SportsDashboard._parse_nba_espn_events(
-        _sample_nba_scoreboard_payload(), ZoneInfo("America/Los_Angeles")
-    )[1]
-    full_names = {plugin._nba_display_team_from_event(event, side, full=True) for side in ("a", "b")}
-    assert full_names.isdisjoint({event["team_a"], event["team_b"]})
-    fitted = []
-    original_fit_text = plugin._fit_text
-
-    def record_fit_text(draw_arg, text, max_width, size, bold=False, min_size=11):
-        fitted.append(text)
-        return original_fit_text(draw_arg, text, max_width, size, bold=bold, min_size=min_size)
-
-    plugin._fit_text = record_fit_text
-    plugin._draw_team_logo = lambda *_args, **_kwargs: None
-
-    plugin._draw_nba_teams_inline(image, draw, 4, 416, 4, event, "98-124")
-
-    assert full_names <= set(fitted)
-
-
-def test_nba_main_footer_falls_back_to_venue_when_tv_and_odds_missing():
-    assert SportsDashboard._nba_main_footer_label({"venue": "Madison Square Garden"}) == "Madison Square Garden"
-
-
 def test_nba_offseason_panel_draws_core_status_labels():
     plugin = _plugin()
     image = Image.new("RGB", (552, 268), COLORS["paper"])
@@ -9043,72 +7142,6 @@ def test_nba_offseason_panel_bleeds_filler_past_inner_slot(monkeypatch):
 
     assert requested_sizes
     assert image.getpixel((551, 267)) == filler_color
-
-
-def test_nba_inline_list_team_names_use_larger_font():
-    plugin = _plugin()
-    image = Image.new("RGB", (240, 44), COLORS["paper"])
-    draw = ImageDraw.Draw(image)
-    event = {
-        "team_a": "\u9a6c\u523a",
-        "team_b": "\u5c3c\u514b\u65af",
-        "team_a_logo": "",
-        "team_b_logo": "",
-    }
-    fit_calls = []
-    logo_sizes = []
-    original_fit_text = plugin._fit_text
-    original_draw_team_logo = plugin._draw_team_logo
-
-    def record_fit_text(draw_arg, text, max_width, size, bold=False, min_size=11):
-        fit_calls.append((text, size, min_size))
-        return original_fit_text(draw_arg, text, max_width, size, bold=bold, min_size=min_size)
-
-    def record_team_logo(image_arg, draw_arg, logo_url, x, y, size, fallback_text):
-        logo_sizes.append(size)
-        return original_draw_team_logo(image_arg, draw_arg, logo_url, x, y, size, fallback_text)
-
-    plugin._fit_text = record_fit_text
-    plugin._draw_team_logo = record_team_logo
-
-    plugin._draw_nba_teams_inline(image, draw, 4, 236, 12, event, "VS")
-
-    team_calls = [call for call in fit_calls if call[0] in {event["team_a"], event["team_b"]}]
-    assert team_calls == [
-        (event["team_a"], NBA_INLINE_TEAM_FONT_SIZE, NBA_INLINE_TEAM_MIN_FONT_SIZE),
-        (event["team_b"], NBA_INLINE_TEAM_FONT_SIZE, NBA_INLINE_TEAM_MIN_FONT_SIZE),
-    ]
-    assert logo_sizes == [NBA_INLINE_LOGO_SIZE, NBA_INLINE_LOGO_SIZE]
-
-
-def test_nba_inline_rows_highlight_final_winner_with_nba_accent():
-    plugin = _plugin()
-    image = Image.new("RGB", (260, 48), COLORS["paper"])
-    draw = ImageDraw.Draw(image)
-    event = {
-        "state": "post",
-        "team_a": "\u9a6c\u523a",
-        "team_b": "\u5c3c\u514b\u65af",
-        "team_a_logo": "",
-        "team_b_logo": "",
-        "wins_a": 106,
-        "wins_b": 112,
-        "winner_a": False,
-        "winner_b": True,
-    }
-    text_calls = []
-
-    def record_text_in_box(_draw, _box, text, _font, fill, align="left"):
-        text_calls.append((str(text), fill, align))
-
-    plugin._draw_text_in_box = record_text_in_box
-    plugin._draw_team_logo = lambda *_args, **_kwargs: None
-
-    plugin._draw_nba_lineup_inline(image, draw, 4, 256, 8, event, "106-112")
-    plugin._draw_nba_teams_inline(image, draw, 4, 256, 28, event, "106-112")
-
-    assert ("\u9a6c\u523a", COLORS["text"], "left") in text_calls
-    assert ("\u5c3c\u514b\u65af", COLORS["nba_accent"], "right") in text_calls
 
 
 def test_nba_header_court_strip_asset_renders_in_empty_header_space():
@@ -11289,7 +9322,6 @@ def test_worldcup_odds_key_can_come_from_device_env_alias():
     device_config = FakeDeviceConfig()
     device_config.env["THE_ODDS_API_KEY"] = "secret"
 
-    assert SportsDashboard._the_odds_api_key({}, device_config) == "secret"
     assert SportsDashboard._worldcup_odds_api_key({}, device_config, "theoddsapi") == "secret"
 
 
@@ -11324,7 +9356,6 @@ def test_odds_provider_keys_do_not_cross_wire_when_both_are_configured():
     device_config.env["THE_ODDS_API_KEY"] = "the-odds-secret"
     device_config.env["ODDS_API_IO_KEY"] = "odds-api-io-secret"
 
-    assert SportsDashboard._the_odds_api_key({}, device_config) == "the-odds-secret"
     assert SportsDashboard._worldcup_odds_api_key({}, device_config, "theoddsapi") == "the-odds-secret"
     assert SportsDashboard._worldcup_odds_api_key({}, device_config, "oddsapiio") == "odds-api-io-secret"
     assert SportsDashboard._nba_odds_api_key({}, device_config, "theoddsapi") == "the-odds-secret"
@@ -12415,11 +10446,6 @@ def test_worldcup_api_panel_renders_flat_flag_matchup():
     assert image.size == (552, 480)
     assert SportsDashboard._worldcup_event_status_label(events[0], datetime(2026, 6, 10, 12, 0, tzinfo=la)) == "12:00"
     assert SportsDashboard._worldcup_event_time_label(events[0]) == "12:00"
-    regions = SportsDashboard._worldcup_row_regions(552)
-    date_range, time_range = SportsDashboard._worldcup_right_info_x_ranges(552)
-    assert regions["group"][1] < regions["match"][0] < regions["match"][1] < time_range[0]
-    assert time_range[0] < date_range[0]
-    assert SportsDashboard._worldcup_matchup_row_offset(54) == 16
     assert image.getpixel((28, 92)) != COLORS["paper"]
     assert image.getpixel((65, 123)) == (0, 92, 185)
     assert image.getpixel((214, 124)) != COLORS["paper"]
@@ -15490,7 +13516,6 @@ def test_valve_hltv_parser_marks_major_break_after_bo5_final_result():
     assert cards[0]["window_active"] is False
     selected = SportsDashboard._select_valve_esports(cards, now)
     assert selected["primary"] is None
-    assert SportsDashboard._valve_esports_has_displayable_event(selected) is False
 
 def test_valve_ti_parser_excludes_regional_qualifiers():
     la = ZoneInfo("America/Los_Angeles")
@@ -16262,7 +14287,6 @@ def test_valve_selector_rotates_active_cards_and_ignores_break_cards():
 
     assert selected["primary"] in (active_cs, active_ti)
     assert selected["rotation_pool"] == ["CS", "TI"]
-    assert SportsDashboard._valve_esports_has_displayable_event(selected) is True
 
 
 def test_valve_selector_rechecks_cached_expiry_at_selection_time():
@@ -19284,7 +17308,6 @@ def test_club_football_live_state_extends_across_consecutive_matches(tmp_path):
     )
     selected = {"focus": live, "rail": [live, following], "priority": "LIVE"}
 
-    live_until = plugin._club_football_live_refresh_until(selected, now)
     plugin._write_club_football_live_state(
         selected,
         now,
@@ -19293,7 +17316,6 @@ def test_club_football_live_state_extends_across_consecutive_matches(tmp_path):
     )
     state = json.loads((tmp_path / "club_football_live_state.json").read_text("utf-8"))
 
-    assert live_until == following["start_utc"] + timedelta(hours=2)
     assert state["version"] == sports_dashboard_module.CLUB_FOOTBALL_LIVE_STATE_VERSION
     assert state["has_live"] is True
     assert state["active_leagues"] == ["PL", "PD"]

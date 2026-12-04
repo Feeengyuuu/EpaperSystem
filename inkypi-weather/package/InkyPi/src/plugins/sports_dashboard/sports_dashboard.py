@@ -548,37 +548,6 @@ class SportsDashboard(
         return parsed.astimezone(timezone.utc)
 
 
-    @staticmethod
-    def _the_odds_api_key(settings, device_config=None):
-        for key_name in ("theOddsApiKey", "oddsApiKey", "worldCupOddsApiKey"):
-            value = str(settings.get(key_name) or "").strip()
-            if value:
-                return value
-        if device_config and hasattr(device_config, "get_config"):
-            for key_name in ("theOddsApiKey", "oddsApiKey", "worldCupOddsApiKey"):
-                value = str(device_config.get_config(key_name, "") or "").strip()
-                if value:
-                    return value
-        env_names = (
-            "THE_ODDS_API_KEY",
-            "ODDS_API_KEY",
-            "WORLD_CUP_ODDS_API_KEY",
-            "theOddsApiKey",
-            "oddsApiKey",
-            "worldCupOddsApiKey",
-        )
-        if device_config and hasattr(device_config, "load_env_key"):
-            for env_name in env_names:
-                value = str(device_config.load_env_key(env_name) or "").strip()
-                if value:
-                    return value
-        for env_name in env_names:
-            value = str(os.environ.get(env_name) or "").strip()
-            if value:
-                return value
-        return ""
-
-
     def _fetch_the_odds_api_payload(self, settings, api_key, cache_key, now_utc):
         sport_key = self._worldcup_odds_sport_key(settings)
         session = get_http_session()
@@ -1002,11 +971,6 @@ class SportsDashboard(
                 if code and code != "TBD":
                     return code
         return raw_code or raw_team or raw_name or "TBD"
-
-    @staticmethod
-    def _small_row_logo_fallback(event, side):
-        return SportsDashboard._event_team_logo_fallback(event, side)
-
 
     @staticmethod
     def _score_label(event):

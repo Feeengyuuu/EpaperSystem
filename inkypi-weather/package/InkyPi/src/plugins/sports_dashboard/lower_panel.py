@@ -34,7 +34,6 @@ SportsDashboard = None
 
 _NBA_ONLY_MODES = {"off", "false", "disabled", "disable", "none", "nba"}
 _HUB_ALWAYS_MODES = {"always", "on", "true", "hub", "live-hub", "offseason"}
-_HUB_TEAM_SPORTS = ("MLB", "WNBA", "NHL", "NFL", "NCAA")
 # An F1 weekend whose session times are unknown still sits within hours of running.
 _F1_WEEKEND_FALLBACK_POINTS = 50.0
 _EXTRA_OFF_MODES = {"off", "false", "disabled", "disable", "none"}

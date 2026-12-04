@@ -114,15 +114,6 @@ VALVE_ESPORTS_LIVE_STATE_VERSION = "sports-dashboard-valve-esports-live-v4"
 VALVE_TI_OFFICIAL_CACHE_VERSION = "sports-dashboard-valve-ti-official-v1"
 PANDASCORE_CS2_CACHE_VERSION = "sports-dashboard-pandascore-cs2-v1"
 PANDASCORE_CS2_STATE_VERSION = "sports-dashboard-pandascore-cs2-calls-v1"
-EWC_STATE_VERSION = "sports-dashboard-ewc-v1"
-EWC_DETAIL_STATE_VERSION = "sports-dashboard-ewc-detail-v2"
-EWC_LIVE_STATE_VERSION = "sports-dashboard-ewc-live-v1"
-EWC_CLUB_LOGO_FALLBACKS = {
-    "2068035472055078912": "https://prosettings.net/wp-content/uploads/full-sense.png",
-    "2068035483304202240": "https://nigmagalaxy.com/wp-content/uploads/2025/03/Logo_mark.png",
-    "2068035497854242816": "https://tds-cdn.ewc.efg.gg/assets/clubs/2068035497854242816/LOGO_LIGHT.thumb.webp",
-    "2069127996567982080": "https://teamapexgaming.com/assets/tag-logo.webp",
-}
 NBA_SCOREBOARD_STATE_VERSION = "sports-dashboard-nba-scoreboard-v2"
 NBA_LIVE_STATE_VERSION = "sports-dashboard-nba-live-v1"
 NBA_ODDS_STATE_VERSION = "sports-dashboard-nba-odds-v1"
@@ -245,11 +236,7 @@ DEFAULT_WORLD_CUP_SCOREBOARD_LOOKBACK_DAYS = 30
 DEFAULT_WORLD_CUP_SCOREBOARD_LOOKAHEAD_DAYS = 5
 WORLD_CUP_SCOREBOARD_EVENT_LIMIT = 200
 NBA_MINI_LINEUP_LOGO_SIZE = 15
-NBA_MINI_LINEUP_TEAM_FONT_SIZE = 12
 NBA_MINI_LINEUP_ODDS_TEAM_FONT_SIZE = 11
-NBA_INLINE_LOGO_SIZE = 23
-NBA_INLINE_TEAM_FONT_SIZE = 19
-NBA_INLINE_TEAM_MIN_FONT_SIZE = 12
 NBA_LIVE_STATES = {"inprogress", "in_progress", "in-progress", "live", "in"}
 NBA_FINISHED_STATES = {"completed", "post", "final", "finished"}
 NBA_INFERRED_LIVE_WINDOW = timedelta(hours=4)
@@ -257,7 +244,6 @@ NBA_LIVE_PREGAME_WINDOW = timedelta(minutes=30)
 MSI_2026_START = (2026, 6, 28)
 MSI_2026_END = (2026, 7, 12)
 LPL_MSI_NEXT_WINDOW_DAYS = 21
-DEFAULT_NBA_ODDS_PROVIDER = "theoddsapi"
 DEFAULT_NBA_ODDS_SPORT_KEY = "basketball_nba"
 DEFAULT_NBA_ODDS_REGIONS = "us"
 DEFAULT_NBA_ODDS_MARKETS = "h2h"
@@ -294,7 +280,6 @@ DEFAULT_LPL_ODDS_API_IO_LIMIT = 5
 DEFAULT_LPL_ODDS_CACHE_HOURS = 12
 DEFAULT_LPL_ODDS_DAILY_LIMIT = 8
 DEFAULT_LPL_ODDS_BOOKMAKERS = "Bet365"
-DEFAULT_LPL_LIVE_REFRESH_SECONDS = 180
 HLTV_BASE_URL = "https://www.hltv.org"
 HLTV_MAJOR_EVENTS_URL = f"{HLTV_BASE_URL}/events"
 HLTV_MAJOR_ARCHIVE_URL = f"{HLTV_BASE_URL}/events/archive"
@@ -335,21 +320,9 @@ PANDASCORE_BLAST_OPEN_PORTO_FETCH_UNTIL_UTC = datetime(
     9,
     tzinfo=timezone.utc,
 )
-DEFAULT_EWC_COMPETITIONS_URL = "https://esportsworldcup.com/en/competitions/2026"
-DEFAULT_EWC_CACHE_HOURS = 12
-DEFAULT_EWC_DETAIL_CACHE_SECONDS = 600
-DEFAULT_EWC_DETAIL_LOOKAHEAD_DAYS = 7
-DEFAULT_EWC_DETAIL_MAX_PAGES = 5
-EWC_HTML_RESPONSE_MAX_BYTES = 4 * 1024 * 1024
-EWC_DETAIL_LOW_MEMORY_SCAN_MAX_BYTES = 2 * 1024 * 1024
-EWC_DETAIL_LOW_MEMORY_VALUE_MAX_BYTES = 1280 * 1024
-EWC_DETAIL_LOW_MEMORY_MAX_FETCHES = 1
 DEFAULT_EWC_UPCOMING_WINDOW_DAYS = 21
 DEFAULT_EWC_EVENT_ACTIVE_AFTER_DAYS = 1
-DEFAULT_EWC_LIVE_REFRESH_SECONDS = 60
-EWC_LIVE_PREGAME_WINDOW = timedelta(minutes=30)
 EWC_MATCH_DEFAULT_DURATION = timedelta(hours=3)
-LOL_ESPORTS_ROTATION_MINUTES = 30
 LPL_LIVE_STATES = {"inprogress", "in_progress", "in-progress", "live"}
 LPL_INFERRED_LIVE_WINDOW = timedelta(hours=6)
 LPL_LIVE_PREGAME_WINDOW = timedelta(minutes=30)
@@ -397,11 +370,6 @@ LOCAL_DECOR_DIR = resolve_path(os.path.join("plugins", "sports_dashboard", "asse
 LOCAL_LPL_LOGO_PATH = os.path.join(LOCAL_TEAM_LOGO_DIR, "lpl.png")
 LOCAL_LCK_LOGO_PATH = os.path.join(LOCAL_TEAM_LOGO_DIR, "lck.png")
 LOCAL_EWC_LOGO_PATH = os.path.join(LOCAL_TEAM_LOGO_DIR, "ewc.png")
-LOCAL_EWC_GAME_LOGO_DIR = os.path.join(LOCAL_TEAM_LOGO_DIR, "ewc_games")
-LOCAL_EWC_GAME_PLACEHOLDER_DIR = os.path.join(
-    LOCAL_DECOR_DIR,
-    "ewc_game_placeholders",
-)
 LOCAL_MSI_LOGO_PATH = os.path.join(LOCAL_TEAM_LOGO_DIR, "msi.png")
 LOCAL_WORLDS_LOGO_PATH = os.path.join(LOCAL_TEAM_LOGO_DIR, "worlds.png")
 # Each VCT league's own mark (Riot's league images), named by the league's slug.
@@ -758,7 +726,6 @@ SPORT_HEADER_CUTOUT_TITLE_GAP = 104
 SPORT_STAGE_MARK_W = 96
 PGA_HEADER_CUTOUT_X_OFFSET = 22
 LOCAL_NBA_EMPTY_SLOT_FILLER_PATH = os.path.join(LOCAL_DECOR_DIR, "nba_empty_slot_filler.png")
-LOCAL_NBA_CARD_PLACEHOLDER_PATH = os.path.join(LOCAL_DECOR_DIR, "nba_card_placeholder.png")
 LOCAL_NBA_OFFSEASON_FILLER_PATH = os.path.join(LOCAL_DECOR_DIR, "nba_offseason_filler.png")
 LOCAL_NBA_OFFSEASON_ACCENT_PATH = os.path.join(LOCAL_DECOR_DIR, "nba_offseason_accent.png")
 LOCAL_PGA_FAIRWAY_STRIP_PATH = os.path.join(LOCAL_DECOR_DIR, "pga_fairway_strip.png")
@@ -805,103 +772,6 @@ TEAM_LOGO_CACHE = ImageLRUCache(max_entries=128, max_bytes=20 * 1024 * 1024)
 FLAG_IMAGE_CACHE = ImageLRUCache(max_entries=128, max_bytes=20 * 1024 * 1024)
 WIKIMEDIA_AGENT = "InkyPi/1.0 (https://github.com/Feeengyuuu/EpaperSystem)"
 
-EWC_MONTHS = {
-    "JAN": 1,
-    "FEB": 2,
-    "MAR": 3,
-    "APR": 4,
-    "MAY": 5,
-    "JUN": 6,
-    "JUL": 7,
-    "AUG": 8,
-    "SEP": 9,
-    "OCT": 10,
-    "NOV": 11,
-    "DEC": 12,
-}
-EWC_GAME_NAME_OVERRIDES = {
-    "apex-legends": "Apex Legends",
-    "call-of-duty-black-ops-7": "Call of Duty: Black Ops 7",
-    "call-of-duty-warzone": "Call of Duty: Warzone",
-    "chess": "Chess",
-    "cod-blackops": "Call of Duty: Black Ops 7",
-    "cod-warzone": "Call of Duty: Warzone",
-    "counter-strike-2": "Counter-Strike 2",
-    "crossfire": "Crossfire",
-    "cs2": "Counter-Strike 2",
-    "dota2": "Dota 2",
-    "ea-sports-fc-26": "EA Sports FC 26",
-    "eafc": "EA Sports FC 26",
-    "fatal-fury": "Fatal Fury",
-    "fortnite": "Fortnite",
-    "free-fire": "Free Fire",
-    "honor-of-kings": "Honor of Kings",
-    "league-of-legends": "League of Legends",
-    "mlbb": "Mobile Legends: Bang Bang",
-    "mlbb-women": "MLBB Women",
-    "mobile-legends-bang-bang": "Mobile Legends: Bang Bang",
-    "mobile-legends-bang-bang-women": "MLBB Women",
-    "overwatch": "Overwatch 2",
-    "overwatch-2": "Overwatch 2",
-    "pmwc": "PUBG Mobile World Cup",
-    "pubg-battlegrounds": "PUBG",
-    "pubg-mobile": "PUBG Mobile",
-    "rainbow-six-siege": "Rainbow Six Siege",
-    "rainbow-six-siege-x": "Rainbow Six Siege X",
-    "rocket-league": "Rocket League",
-    "street-fighter-6": "Street Fighter 6",
-    "street-fighter6": "Street Fighter 6",
-    "teamfight-tactics": "Teamfight Tactics",
-    "tekken-8": "TEKKEN 8",
-    "tekken8": "TEKKEN 8",
-    "trackmania": "Trackmania",
-    "valorant": "VALORANT",
-}
-
-EWC_OFFICIAL_GAME_LOGO_SLUGS = (
-    "apex-legends",
-    "dota2",
-    "fatal-fury",
-    "valorant",
-    "mlbb-women",
-    "league-of-legends",
-    "free-fire",
-    "teamfight-tactics",
-    "pubg-battlegrounds",
-    "eafc",
-    "mlbb",
-    "overwatch",
-    "street-fighter6",
-    "honor-of-kings",
-    "cod-warzone",
-    "rainbow-six-siege",
-    "tekken8",
-    "cod-blackops",
-    "pmwc",
-    "chess",
-    "rocket-league",
-    "crossfire",
-    "cs2",
-    "fortnite",
-    "trackmania",
-)
-EWC_GAME_LOGO_FILES = {slug: f"{slug}.png" for slug in EWC_OFFICIAL_GAME_LOGO_SLUGS}
-EWC_GAME_LOGO_ALIASES = {
-    "call-of-duty-black-ops-7": "cod-blackops",
-    "call-of-duty-warzone": "cod-warzone",
-    "counter-strike-2": "cs2",
-    "dota-2": "dota2",
-    "ea-sports-fc-26": "eafc",
-    "mobile-legends-bang-bang": "mlbb",
-    "mobile-legends-bang-bang-women": "mlbb-women",
-    "overwatch-2": "overwatch",
-    "pubg-mobile": "pmwc",
-    "pubg-mobile-world-cup": "pmwc",
-    "rainbow-six-siege-x": "rainbow-six-siege",
-    "street-fighter-6": "street-fighter6",
-    "tekken-8": "tekken8",
-}
-
 LPL_ODDS_TEAM_ALIASES = {
     "AL": ("Anyones Legend", "Anyone's Legend", "Anyone Legend", "AL"),
     "BLG": ("Bilibili Gaming", "Bilibili", "BLG"),
@@ -922,25 +792,6 @@ LPL_ODDS_TEAM_ALIASES = {
     "WE": ("Team WE", "WE"),
 }
 
-LPL_TEAM_ZH_NAMES = {
-    "AL": "AL",
-    "BLG": "\u54d4\u54e9\u54d4\u54e9",
-    "EDG": "EDG",
-    "FPX": "FPX",
-    "IG": "iG",
-    "JDG": "\u4eac\u4e1c",
-    "LGD": "LGD",
-    "LNG": "\u674e\u5b81",
-    "NIP": "NIP",
-    "OMG": "OMG",
-    "RA": "RA",
-    "RNG": "RNG",
-    "TES": "\u6ed4\u640f",
-    "TT": "TT",
-    "UP": "UP",
-    "WBG": "\u5fae\u535a",
-    "WE": "\u897f\u5b89WE",
-}
 
 BO3_LPL_TEAM_SLUGS = {
     "AL": "anyones-legend-lol",
@@ -1226,9 +1077,6 @@ PGA_EVENT_ZH_NAMES = {
     "3mopen": "3M\u516c\u5f00\u8d5b",
 }
 
-PGA_COUNTRY_ZH_NAME_OVERRIDES = {
-    "NIR": "\u5317\u7231\u5c14\u5170",
-}
 
 MLB_TEAM_ZH_NAMES = {
     "ARI": "\u54cd\u5c3e\u86c7",
@@ -4157,57 +4005,6 @@ class SportsDashboardCommonMixin:
             draw.rectangle((x, y + 1, x + 8, y + 8), outline=border, width=1)
             draw.rectangle((x + 3, y + 4, x + 5, y + 6), fill=accent)
 
-    def _draw_compact_match_core(self, image, draw, x1, x2, y, event, center_text, logo_size=24, team_size=13):
-        center_x = (x1 + x2) / 2
-        left_area = (x1, center_x - 40)
-        right_area = (center_x + 40, x2)
-        left_logo_x = int((left_area[0] + left_area[1] - logo_size) / 2)
-        right_logo_x = int((right_area[0] + right_area[1] - logo_size) / 2)
-        self._draw_team_logo(image, draw, event.get("team_a_logo"), left_logo_x, y, logo_size, event["team_a"])
-        self._draw_team_logo(image, draw, event.get("team_b_logo"), right_logo_x, y, logo_size, event["team_b"])
-        center_text, center_font = self._fit_text(draw, center_text, 72, 19 if center_text != "VS" else 16, bold=True, min_size=11)
-        self._draw_centered(draw, (center_x, y + logo_size / 2 + 1), center_text, center_font, COLORS["text"])
-        team_y = y + logo_size + 14
-        team_a_label = self._nba_display_team_from_event(event, "a", full=True)
-        team_b_label = self._nba_display_team_from_event(event, "b", full=True)
-        team_a, font_a = self._fit_text(draw, team_a_label, left_area[1] - left_area[0], team_size, bold=True, min_size=9)
-        team_b, font_b = self._fit_text(draw, team_b_label, right_area[1] - right_area[0], team_size, bold=True, min_size=9)
-        team_a_fill = COLORS[SportsDashboard._nba_team_side_fill_key(event, "a")]
-        team_b_fill = COLORS[SportsDashboard._nba_team_side_fill_key(event, "b")]
-        self._draw_centered(draw, ((left_area[0] + left_area[1]) / 2, team_y), team_a, font_a, team_a_fill)
-        self._draw_centered(draw, ((right_area[0] + right_area[1]) / 2, team_y), team_b, font_b, team_b_fill)
-
-    def _draw_compact_match_row(self, image, draw, x1, x2, y, event, center_text, show_time=False, show_date=False):
-        row_h = 31
-        draw.rounded_rectangle((x1, y, x2, y + row_h), radius=5, fill=COLORS["panel"], outline=COLORS["border"], width=1)
-        draw.rectangle((x1 + 1, y + 1, x1 + 5, y + row_h - 1), fill=COLORS["nba_accent"])
-        left_label = event["start"].strftime("%m/%d") if (show_date or show_time) else ""
-        if left_label:
-            left_label, label_font = self._fit_text(draw, left_label, 38, 10, bold=True, min_size=7)
-            draw.text((x1 + 11, y + 2), left_label, font=label_font, fill=COLORS["muted"])
-        top_label = self._format_time(event["start"]) if show_time else ""
-        if top_label:
-            top_label, top_font = self._fit_text(draw, top_label, 62, 10, bold=True, min_size=7)
-            self._draw_centered(draw, ((x1 + x2) / 2, y + 7), top_label, top_font, COLORS["text"])
-        row_y = y + 13 if show_time else y + 7
-        self._draw_compact_row_teams(image, draw, x1 + 8, x2 - 8, row_y, event, center_text)
-
-    def _draw_compact_row_teams(self, image, draw, x1, x2, y, event, center_text):
-        center_x = (x1 + x2) / 2
-        logo_size = 14
-        left_logo_x = x1 + 2
-        right_logo_x = x2 - logo_size - 2
-        self._draw_team_logo(image, draw, event.get("team_a_logo"), left_logo_x, y, logo_size, event["team_a"])
-        team_a, font_a = self._fit_text(draw, event["team_a"], max(24, center_x - left_logo_x - logo_size - 22), 11, bold=True, min_size=7)
-        team_a_fill = COLORS[SportsDashboard._nba_team_side_fill_key(event, "a")]
-        team_b_fill = COLORS[SportsDashboard._nba_team_side_fill_key(event, "b")]
-        self._draw_text_in_box(draw, (left_logo_x + logo_size + 4, y - 1, center_x - 28, y + 16), team_a, font_a, team_a_fill)
-        center_text, center_font = self._fit_text(draw, center_text, 54, 11, bold=True, min_size=8)
-        self._draw_centered_in_box(draw, (center_x - 27, y - 1, center_x + 27, y + 16), center_text, center_font, COLORS["text"])
-        self._draw_team_logo(image, draw, event.get("team_b_logo"), right_logo_x, y, logo_size, event["team_b"])
-        team_b, font_b = self._fit_text(draw, event["team_b"], max(24, right_logo_x - center_x - 31), 11, bold=True, min_size=7)
-        self._draw_text_in_box(draw, (center_x + 28, y - 1, right_logo_x - 4, y + 16), team_b, font_b, team_b_fill, align="right")
-
     def _draw_status_pill(self, draw, x, y, text, is_live):
         color = COLORS["red"] if is_live else COLORS["green"]
         draw.rounded_rectangle((x, y, x + 74, y + 24), radius=5, outline=COLORS["border"], fill=COLORS["panel"], width=2)
@@ -4223,14 +4020,6 @@ class SportsDashboardCommonMixin:
         draw.rectangle((right_x + 14, y + 3, right_x + 22, y + 21), fill=accent, outline=COLORS["border"], width=1)
         draw.text((right_x + 29, y), title, font=self._font(17, True), fill=COLORS["text"])
         draw.line((right_x + 14, y + 26, right_x + right_w - 14, y + 26), fill=COLORS["border"], width=1)
-
-    def _draw_schedule_row(self, draw, right_x, right_w, y, event):
-        draw.line((right_x + 14, y - 7, right_x + right_w - 14, y - 7), fill=COLORS["line"], width=1)
-        draw.text((right_x + 16, y), event["start"].strftime("%m/%d"), font=self._font(14), fill=COLORS["muted"])
-        time_text = self._format_time(event["start"]).replace(":00", "")
-        self._draw_right_aligned(draw, (right_x + 110, y), time_text, self._font(14), COLORS["amber"])
-        label, label_font = self._fit_text(draw, self._match_label(event), right_w - 142, 17, bold=True, min_size=12)
-        draw.text((right_x + 128, y - 2), label, font=label_font, fill=COLORS["text"])
 
     def _draw_team_logo(self, image, draw, logo_url, x, y, size, fallback_text):
         draw_size = self._team_logo_draw_size(fallback_text, size)
@@ -4707,29 +4496,6 @@ class SportsDashboardCommonMixin:
                 ):
                     pixels[x, y] = (red, green, blue, 0)
         return logo
-
-    @staticmethod
-    def _match_label(event):
-        team_a = SportsDashboard._lpl_display_team_from_event(event, "a")
-        team_b = SportsDashboard._lpl_display_team_from_event(event, "b")
-        return f"{team_a} vs {team_b}"
-
-    @staticmethod
-    def _result_label(event):
-        if event.get("wins_a") is None or event.get("wins_b") is None:
-            return SportsDashboard._match_label(event)
-        team_a = SportsDashboard._lpl_display_team_from_event(event, "a")
-        team_b = SportsDashboard._lpl_display_team_from_event(event, "b")
-        return f"{team_a} {event['wins_a']}-{event['wins_b']} {team_b}"
-
-    @staticmethod
-    def _day_text(match_time, now):
-        day_delta = (match_time.date() - now.date()).days
-        if day_delta == 0:
-            return "TODAY"
-        if day_delta == 1:
-            return "TOMORROW"
-        return f"{WEEKDAYS[match_time.weekday()]} {match_time.strftime('%m/%d')}"
 
     def _draw_source_credit(self, image, draw, box, label, color=None, *, size=9, min_size=7, align="left"):
         return draw_source_credit(

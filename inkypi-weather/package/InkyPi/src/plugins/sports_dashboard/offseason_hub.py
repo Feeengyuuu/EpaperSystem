@@ -1285,17 +1285,6 @@ class OffseasonHubMixin:
         return ""
 
     @staticmethod
-    def _pga_country_display_label(value):
-        code = SportsDashboard._pga_country_code(value) or str(value or "").strip().upper()
-        if not code:
-            return ""
-        mapped = PGA_COUNTRY_ZH_NAME_OVERRIDES.get(code)
-        if mapped:
-            return mapped
-        mapped = FIFA_TLA_TO_ZH_NAME.get(SportsDashboard._canonical_country_tla(code))
-        return mapped or code
-
-    @staticmethod
     def _pga_display_event_name(name):
         text = str(name or "").strip()
         key = _normalize_country_alias(text)

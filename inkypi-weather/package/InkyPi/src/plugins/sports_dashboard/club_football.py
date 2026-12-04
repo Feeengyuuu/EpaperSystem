@@ -3029,10 +3029,6 @@ class ClubFootballMixin:
                         active_leagues.append(item["league_code"])
         return refresh_until, active_leagues
 
-    @staticmethod
-    def _club_football_live_refresh_until(selected, now):
-        return ClubFootballMixin._club_football_live_activity(selected, now)[0]
-
     def _club_football_live_state_path(self):
         return self._sports_dashboard_cache_dir() / "club_football_live_state.json"
 
