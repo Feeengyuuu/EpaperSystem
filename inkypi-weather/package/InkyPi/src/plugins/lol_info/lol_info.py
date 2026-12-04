@@ -1530,8 +1530,13 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
                 (item for item in pool if str(item.get("id")) == last_id),
                 pool[0],
             )
-        previous_pool_ids = state.get("pool_ids")
-        pool_changed = isinstance(previous_pool_ids, list) and previous_pool_ids != pool_ids
+        # The state names the pool it was rotating through by a digest of its ids in order; a
+        # state that lists the ids themselves is compared id by id.
+        pool_key = hashlib.sha256(json.dumps(pool_ids, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+        if isinstance(state.get("pool_ids"), list):
+            pool_changed = state["pool_ids"] != pool_ids
+        else:
+            pool_changed = isinstance(state.get("pool_key"), str) and state["pool_key"] != pool_key
         try:
             last_index = -1 if pool_changed else pool_ids.index(last_id)
         except ValueError:
@@ -1540,14 +1545,10 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         next_index = (last_index + 1) % len(pool)
         selected = pool[next_index]
         selected_id = str(selected.get("id"))
-        recent = [item_id for item_id in (state.get("recent") or []) if item_id in pool_ids]
-        recent.append(selected_id)
-        keep = max(1, len(pool_ids) - 1)
         self._write_json(state_path, {
             "last": selected_id,
             "index": next_index,
-            "recent": recent[-keep:],
-            "pool_ids": pool_ids,
+            "pool_key": pool_key,
             "pool_size": len(pool_ids),
             "updated_ts": time.time(),
         })

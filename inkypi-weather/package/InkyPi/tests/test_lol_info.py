@@ -1218,3 +1218,45 @@ def test_a_pool_the_index_cannot_describe_gets_no_index(tmp_path):
     assert [path.name for path in tmp_path.glob("shared_*.json")] == [name]
     data = {"account": {"puuid": "odd"}, "skin_art_pool": [], "skin_art_shared": name}
     assert [plugin._choose_skin_art(data)["id"] for _ in range(3)] == ["Ahri:1", "odd", "Ahri:1"]
+
+
+def _rotation_pool(*ids):
+    return [{"id": item_id, "splash_url": f"https://example.test/{item_id}.jpg"} for item_id in ids]
+
+
+def test_rotation_state_names_its_pool_by_a_digest_instead_of_listing_the_ids(tmp_path):
+    plugin = make_plugin(tmp_path)
+    data = {"account": {"puuid": "digest"}, "skin_art_pool": _rotation_pool(*[f"Champ{n}:1" for n in range(400)])}
+    state_path = plugin._skin_art_rotation_path(data)
+
+    assert [plugin._choose_skin_art(data)["id"] for _ in range(3)] == ["Champ0:1", "Champ1:1", "Champ2:1"]
+
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state_path.stat().st_size < 300
+    assert (state["last"], state["index"], state["pool_size"]) == ("Champ2:1", 2, 400)
+    # The same ids in another order, or one more id, are another pool: the rotation starts over.
+    data["skin_art_pool"] = _rotation_pool("Champ1:1", "Champ0:1", *[f"Champ{n}:1" for n in range(2, 400)])
+    assert plugin._choose_skin_art(data)["id"] == "Champ1:1"
+    assert plugin._choose_skin_art(data)["id"] == "Champ0:1"
+    data["skin_art_pool"] = data["skin_art_pool"] + _rotation_pool("New:1")
+    assert plugin._choose_skin_art(data)["id"] == "Champ1:1"
+
+
+def test_rotation_state_that_lists_the_pool_ids_is_continued_and_rewritten(tmp_path):
+    plugin = make_plugin(tmp_path)
+    data = {"account": {"puuid": "listed"}, "skin_art_pool": _rotation_pool("Ahri:1", "Riven:2", "Yasuo:3")}
+    state_path = plugin._skin_art_rotation_path(data)
+    listed = {"last": "Riven:2", "index": 1, "recent": ["Ahri:1", "Riven:2"],
+              "pool_ids": ["Ahri:1", "Riven:2", "Yasuo:3"], "pool_size": 3, "updated_ts": 1.0}
+    state_path.write_text(json.dumps(listed), encoding="utf-8")
+
+    assert plugin._choose_skin_art(data)["id"] == "Yasuo:3"
+    assert "pool_ids" not in json.loads(state_path.read_text(encoding="utf-8"))
+    assert plugin._choose_skin_art(data)["id"] == "Ahri:1"
+
+    # A listed pool that differs from the present one starts over, as a digest that differs does.
+    state_path.write_text(json.dumps({**listed, "pool_ids": ["Riven:2", "Ahri:1", "Yasuo:3"]}), encoding="utf-8")
+    assert plugin._choose_skin_art(data)["id"] == "Ahri:1"
+    # A state with neither goes on from the skin it showed last.
+    state_path.write_text(json.dumps({"last": "Riven:2"}), encoding="utf-8")
+    assert plugin._choose_skin_art(data)["id"] == "Yasuo:3"
