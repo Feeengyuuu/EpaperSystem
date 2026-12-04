@@ -316,3 +316,58 @@ def test_offseason_empty_days_do_not_spend_hourly_request_budget(tmp_path):
     result = load(now + timedelta(hours=2))
     assert result["source_state"] == "ESPN CACHE"
     assert len(session.calls) == 2
+
+
+def test_cached_scoreboard_is_parsed_once_per_refresh_and_only_for_the_same_payload(monkeypatch, tmp_path):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    plugin._sports_dashboard_cache_dir = lambda: tmp_path
+    settings = {"nbaLookbackDays": 0, "nbaLookaheadDays": 1}
+    now = datetime.now(timezone.utc)
+    start = (now + timedelta(hours=12)).isoformat()
+    parse = SportsDashboard._parse_nba_espn_events
+    parses = []
+
+    def counted(payload, timezone_info):
+        parses.append(len(payload.get("events") or []))
+        return parse(payload, timezone_info)
+
+    monkeypatch.setattr(SportsDashboard, "_parse_nba_espn_events", staticmethod(counted))
+
+    def store(age_seconds, state="pre"):
+        plugin._write_json_file(plugin._nba_scoreboard_cache_path(), {
+            "cache_key": plugin._nba_scoreboard_cache_key(settings, timezone.utc, now),
+            "scoreboard": {"events": [match(start=start, state=state)]},
+            "fetched_at": (now - timedelta(seconds=age_seconds)).isoformat(),
+        })
+
+    expected = parse({"events": [match(start=start, state="pre")]}, timezone.utc)
+    # Younger than the live interval: fresh without asking whether a game is on.
+    store(10)
+    assert plugin._load_nba_events(settings, timezone.utc) == (expected, "ESPN CACHE")
+    assert parses == [1]
+    # Older: the parse that answers the live question is the one the page uses.
+    parses.clear()
+    store(1800)
+    assert plugin._load_nba_events(settings, timezone.utc) == (expected, "ESPN CACHE")
+    assert parses == [1]
+    assert plugin._nba_parsed_events is None
+
+    # A game under way makes the cache stale: its events are dropped before the fetch and the
+    # new scoreboard is parsed on its own.
+    store(1800, state="in")
+    fresh = {"events": [match(start=start, state="in", score="77")]}
+    held = []
+
+    def fetch(_settings, _timezone_info, cache_key, now_utc):
+        held.append(plugin._nba_parsed_events)
+        return {"cache_key": cache_key, "fetched_at": now_utc.isoformat(), "scoreboard": fresh}
+
+    plugin._fetch_nba_scoreboard_payload = fetch
+    events, state = plugin._load_nba_events(settings, timezone.utc)
+    assert held == [None] and state == "ESPN LIVE"
+    assert events == parse(fresh, timezone.utc) and events[0]["wins_a"] != expected[0]["wins_a"]
+
+    # Events left for another scoreboard object are never handed out.
+    plugin._nba_keep_parsed_events({"events": []}, timezone.utc, ["other"])
+    assert plugin._nba_take_parsed_events(fresh, timezone.utc) is None
+    assert plugin._nba_parsed_events is None

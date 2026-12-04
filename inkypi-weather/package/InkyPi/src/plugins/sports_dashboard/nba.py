@@ -12,7 +12,9 @@ class NBAMixin:
     def _load_nba_events(self, settings, timezone_info):
         try:
             payload, source_state, _fetched_at = self._load_nba_scoreboard(settings, timezone_info)
-            events = self._parse_nba_espn_events(payload, timezone_info)
+            events = self._nba_take_parsed_events(payload, timezone_info)
+            if events is None:
+                events = self._parse_nba_espn_events(payload, timezone_info)
             return events, source_state
         except Exception as exc:
             logger.warning("NBA scoreboard fetch failed: %s", exc)
@@ -160,7 +162,9 @@ class NBAMixin:
         # The merged scoreboard duplicates the calendar's object graph. Keep
         # the durable fallback on disk while loading/updating that calendar.
         # In a small worker, holding both can trip the system resource guard.
+        # The events parsed from that scoreboard for the freshness check go with it.
         cache = None
+        self._nba_parsed_events = None
 
         def fallback_cache():
             old = self._read_json_file(cache_path)
@@ -849,17 +853,37 @@ class NBAMixin:
         cache_hours = self._int_setting(settings, "nbaCacheHours", DEFAULT_NBA_CACHE_HOURS, 1, 12)
         if not self._worldcup_cache_is_fresh(cache, cache_hours, now_utc):
             return False
-        if self._nba_scoreboard_cache_has_live_poll_candidate(cache, timezone_info, now_utc):
-            return self._cache_is_fresh_seconds(cache, self._nba_live_refresh_seconds(settings), now_utc)
-        return True
+        # A cache younger than the live interval is fresh whether or not a game is on, so the
+        # scoreboard is parsed for that question only once the cache is older.
+        if self._cache_is_fresh_seconds(cache, self._nba_live_refresh_seconds(settings), now_utc):
+            return True
+        return not self._nba_scoreboard_cache_has_live_poll_candidate(cache, timezone_info, now_utc)
 
     def _nba_scoreboard_cache_has_live_poll_candidate(self, cache, timezone_info, now_utc):
+        scoreboard = cache.get("scoreboard") or {}
         try:
-            events = self._parse_nba_espn_events(cache.get("scoreboard") or {}, timezone_info)
+            events = self._parse_nba_espn_events(scoreboard, timezone_info)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.debug("NBA live cache candidate parse failed: %s", exc)
             return False
+        self._nba_keep_parsed_events(scoreboard, timezone_info, events)
         return self._should_poll_nba_live_scoreboard(events, now_utc.astimezone(timezone_info))
+
+    def _nba_keep_parsed_events(self, scoreboard, timezone_info, events):
+        """Leave the events parsed from a cached scoreboard for _load_nba_events, so a season of
+        games is parsed once per refresh when that same scoreboard is the one returned."""
+        self._nba_parsed_events = (scoreboard, timezone_info, events)
+
+    def _nba_take_parsed_events(self, scoreboard, timezone_info):
+        """The events left for this exact scoreboard object and time zone, else None. Whatever
+        was left is dropped either way."""
+        kept = getattr(self, "_nba_parsed_events", None)
+        self._nba_parsed_events = None
+        if kept is not None and kept[0] is scoreboard and kept[1] is timezone_info:
+            return kept[2]
+        return None
 
     @staticmethod
     def _should_poll_nba_live_scoreboard(events, now):
