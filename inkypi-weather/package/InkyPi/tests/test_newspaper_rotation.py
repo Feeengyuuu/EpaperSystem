@@ -2652,6 +2652,8 @@ def _six_source_bank(monkeypatch, name):
     state = newspaper_bank.read_state(plugin._presentation_state_path())
     profile = state["profiles"][state["instance_profiles"]["newspaper-instance"]]
     assert len(profile["records"]) == 6 and profile["refill_in_progress"] is False
+    # As after a restart: nothing decoded in this process yet.
+    newspaper_bank._DECODED_MEDIA.clear()
     decoded = []
     real_open = newspaper_bank.safe_open_image
 
@@ -2686,6 +2688,32 @@ def test_newspaper_prepare_decodes_the_selection_once_to_show_it(monkeypatch):
     assert prepared.changed is True and prepared.image.size == (800, 480)
     assert prepared.image.info["inkypi_source_provenance"] == "fresh_cache"
     assert len(decoded) == 7
+
+
+def test_newspaper_later_displays_decode_only_the_page_they_show(monkeypatch):
+    plugin, settings, decoded = _six_source_bank(monkeypatch, "decode-once-process")
+    plugin.prepare_presentation(settings, DeviceConfig(), request=request(), resolved_theme_context=None)
+    del decoded[:]
+
+    # Each display builds a new bank; the unchanged pages are only looked at on disk.
+    plugin.prepare_presentation(settings, DeviceConfig(), request=request(), resolved_theme_context=None)
+    assert len(decoded) == 1
+    plugin.generate_image(settings, DeviceConfig())
+    assert len(decoded) == 2
+
+    # A page whose file changed is decoded again by whichever bank meets it next, and a page
+    # that does not decode is not remembered.
+    sources = plugin._sources_for_settings(settings)
+    _document, profile = plugin._presentation_bank(settings, sources, (800, 480)).load_warm()
+    record = profile["records"][0]
+    path = plugin._presentation_media_dir() / f"{record['media_key']}.png"
+    assert newspaper_bank._DECODED_MEDIA.get(path) is not None
+    path.write_bytes(b"not a png")
+    for _ in range(2):
+        with pytest.raises(RuntimeError):
+            plugin._presentation_bank(settings, sources, (800, 480)).check_media(record)
+    assert decoded[2:] == [len(b"not a png")] * 2
+    assert newspaper_bank._DECODED_MEDIA.get(path) is None
 
 
 def test_newspaper_bank_checks_a_page_again_after_its_file_changes(monkeypatch):

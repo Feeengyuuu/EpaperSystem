@@ -3508,6 +3508,8 @@ def test_full_bank_refresh_checks_each_stored_picture_once(tmp_path, monkeypatch
     settings = bound_settings()
     monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
     monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc))
+    import plugins.pixiv_r18_ranking.presentation_bank as bank_mod
+
     _bank, _document, _profile, current = warm_bank(tmp_path)
     monkeypatch.setattr(
         plugin,
@@ -3515,6 +3517,8 @@ def test_full_bank_refresh_checks_each_stored_picture_once(tmp_path, monkeypatch
         lambda *_args, **_kwargs: pytest.fail("full same-day bank refetched ranking"),
     )
     decoded = _count_bank_decodes(monkeypatch)
+    # As after a restart: nothing decoded in this process yet.
+    bank_mod._DECODED_MEDIA.clear()
 
     image = plugin.generate_image(settings, DummyDeviceConfig())
 
@@ -3523,8 +3527,41 @@ def test_full_bank_refresh_checks_each_stored_picture_once(tmp_path, monkeypatch
     assert len(decoded) == 24 + len(current["record_keys"])
 
 
+def test_decoded_pictures_are_remembered_per_media_folder(tmp_path, monkeypatch):
+    import plugins.pixiv_r18_ranking.presentation_bank as bank_mod
+
+    warm_bank(tmp_path / "one", count=4)
+    decoded = _count_bank_decodes(monkeypatch)
+
+    # A new bank on the same folder finds the pictures the last one decoded.
+    bank = make_presentation_bank(tmp_path / "one")
+    _document, profile = bank.load_warm()
+    assert len(bank.ready_records(profile, prune=False)) == 4
+    assert decoded == []
+
+    # The same pictures in another folder are other files: they are decoded there.
+    warm_bank(tmp_path / "two", count=4)
+    assert len(decoded) == 4
+    victim = profile["records"][0]
+    other = make_presentation_bank(tmp_path / "two")
+    other.media.path(victim["media_key"], suffix=".png").unlink()
+    with pytest.raises(RuntimeError):
+        other.check_media(victim, allow_stale=True)
+    bank.check_media(victim, allow_stale=True)
+    assert len(decoded) == 4
+
+    # Only so many files are remembered, the longest unused dropped first.
+    memo = bank_mod.kit.DecodedMediaMemo(2)
+    for name in ("a", "b", "c"):
+        memo.put(tmp_path / name, (1, 2))
+    assert len(memo) == 2 and memo.get(tmp_path / "a") is None and memo.get(tmp_path / "c") == (1, 2)
+
+
 def test_bank_checks_a_picture_again_after_its_file_changes(tmp_path, monkeypatch):
+    import plugins.pixiv_r18_ranking.presentation_bank as bank_mod
+
     warm_bank(tmp_path, count=4)
+    bank_mod._DECODED_MEDIA.clear()
     bank = make_presentation_bank(tmp_path)
     _document, profile = bank.load_warm()
     decoded = _count_bank_decodes(monkeypatch)

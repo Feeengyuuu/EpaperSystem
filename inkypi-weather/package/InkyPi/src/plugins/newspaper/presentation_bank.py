@@ -50,6 +50,9 @@ MEDIA_IMAGE_LIMITS = ImageLimits(
     max_pixels=MEDIA_MAX_PIXELS,
     allowed_formats=frozenset({"PNG"}),
 )
+# Stored files this process has decoded, shared by every bank built here; room for the files of
+# several media folders.
+_DECODED_MEDIA = kit.DecodedMediaMemo(4 * MEDIA_MAX_FILES)
 
 
 def settings_key(settings, sources):
@@ -193,8 +196,6 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         self.now = now
         self.local_timezone = local_timezone
         self._loaded_document = None
-        # media key -> the file's size and write time when this bank last decoded it.
-        self._decoded_media = {}
 
     def load_for_data(self):
         document = self._document()
@@ -545,10 +546,10 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
 
     def check_media(self, record):
         """Raise RuntimeError unless the record's media is unexpired and decodes. A file this
-        bank already decoded is decoded again only when its size or write time has changed."""
+        process already decoded is decoded again only when its size or write time has changed."""
         self._require_unexpired(record)
         media_key = record.get("media_key")
-        decoded = self._decoded_media.get(media_key) if _valid_hash(media_key) else None
+        decoded = _DECODED_MEDIA.get(self._media_path(media_key)) if _valid_hash(media_key) else None
         if decoded is not None and decoded == self._media_snapshot(media_key):
             return
         self.load_media(record)
@@ -558,10 +559,13 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         if downloaded is None or (self.now() - downloaded).total_seconds() > MEDIA_MAX_AGE_SECONDS:
             raise RuntimeError("Newspaper media is expired")
 
+    def _media_path(self, media_key):
+        return self.media_dir / f"{media_key}.png"
+
     def _media_snapshot(self, media_key):
         """The size and write time of the media file, or None when it is not a regular file."""
         try:
-            info = os.lstat(self.media_dir / f"{media_key}.png")
+            info = os.lstat(self._media_path(media_key))
         except OSError:
             return None
         if _is_link_like(info) or not stat.S_ISREG(info.st_mode):
@@ -573,8 +577,8 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
         media_key = record.get("media_key")
         if not _valid_hash(media_key):
             raise RuntimeError("Newspaper media key is invalid")
-        path = self.media_dir / f"{media_key}.png"
-        self._decoded_media.pop(media_key, None)
+        path = self._media_path(media_key)
+        _DECODED_MEDIA.drop(path)
         before = self._media_snapshot(media_key)
         payload = self._read_media(path)
         try:
@@ -582,7 +586,7 @@ class NewspaperPresentationBank(kit.SelectionBookkeeping):
             _validate_dimensions(source.size)
             image = source.convert("RGB")
             if before is not None:
-                self._decoded_media[media_key] = before
+                _DECODED_MEDIA.put(path, before)
             return image
         except ImageLimitError as exc:
             raise RuntimeError(

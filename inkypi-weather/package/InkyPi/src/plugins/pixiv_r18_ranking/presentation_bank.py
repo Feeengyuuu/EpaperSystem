@@ -60,6 +60,9 @@ MEDIA_IMAGE_LIMITS = ImageLimits(
     max_pixels=MEDIA_MAX_PIXELS,
     allowed_formats=frozenset({"PNG"}),
 )
+# Stored files this process has decoded, shared by every bank built here; room for the files of
+# several media folders.
+_DECODED_MEDIA = kit.DecodedMediaMemo(4 * MEDIA_MAX_FILES)
 _PROFILE_KEYS = {
     "profile_fingerprint",
     "settings_fingerprint",
@@ -262,8 +265,6 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
         self.date_key = str(date_key)
         self.media = _PixivMediaStore(self.media_dir)
         self._loaded_document = None
-        # media key -> the file's size and write time when this bank last decoded it.
-        self._decoded_media = {}
 
     @classmethod
     def require_shared_refill_admission(cls, state_path, media_dir):
@@ -682,10 +683,11 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
 
     def check_media(self, record, *, allow_stale=False):
         """Raise RuntimeError unless the record's media is unexpired and decodes. A file this
-        bank already decoded is decoded again only when its size or write time has changed."""
+        process already decoded is decoded again only when its size or write time has changed."""
         self._require_unexpired(record, allow_stale)
         media_key = record.get("media_key")
-        decoded = self._decoded_media.get(media_key) if _valid_hash(media_key) else None
+        decoded = (_DECODED_MEDIA.get(self.media.path(media_key, suffix=".png"))
+                   if _valid_hash(media_key) else None)
         if decoded is not None and decoded == self._media_snapshot(media_key):
             return
         self.load_media(record, allow_stale=allow_stale)
@@ -713,7 +715,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
         if not _valid_hash(media_key):
             raise RuntimeError("Pixiv media key is invalid")
         target = self.media.path(media_key, suffix=".png")
-        self._decoded_media.pop(media_key, None)
+        _DECODED_MEDIA.drop(target)
         before = self._media_snapshot(media_key)
         payload = self._read_media_payload(target)
         try:
@@ -721,7 +723,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
             self._validate_media_dimensions(source.size)
             image = self._normalize_media_image(source)
             if before is not None:
-                self._decoded_media[media_key] = before
+                _DECODED_MEDIA.put(target, before)
         except ImageLimitError as exc:
             raise RuntimeError(
                 "Pixiv media dimensions or safety limits were exceeded"

@@ -9,11 +9,14 @@ with the plugin's own name passed in for the error messages.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import threading
 
 from PIL import Image, ImageOps
 
@@ -122,6 +125,50 @@ def normalize_media_image(image, *, validate_dimensions, label):
     image = ImageOps.exif_transpose(image)
     validate_dimensions(image.size)
     return image.convert("RGB")
+
+
+class DecodedMediaMemo:
+    """Media file path -> the size and write time the file had when it last decoded, for the
+    ``limit`` most recently used paths. A bank module keeps one for the whole process, so a bank
+    built for the next display finds what the last one decoded; keyed by the file's full path,
+    banks with different media folders never share an entry."""
+
+    def __init__(self, limit):
+        self._limit = int(limit)
+        self._entries = OrderedDict()
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(path):
+        return os.path.abspath(path)
+
+    def get(self, path):
+        key = self._key(path)
+        with self._lock:
+            snapshot = self._entries.get(key)
+            if snapshot is not None:
+                self._entries.move_to_end(key)
+            return snapshot
+
+    def put(self, path, snapshot):
+        key = self._key(path)
+        with self._lock:
+            self._entries[key] = snapshot
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._limit:
+                self._entries.popitem(last=False)
+
+    def drop(self, path):
+        with self._lock:
+            self._entries.pop(self._key(path), None)
+
+    def clear(self):
+        with self._lock:
+            self._entries.clear()
+
+    def __len__(self):
+        with self._lock:
+            return len(self._entries)
 
 
 class SelectionBookkeeping:
