@@ -107,16 +107,24 @@ def _read_retry(path):
         return 0.0
 
 
-def _cached_image(path, label):
+def _cached_stat(path, label):
     try:
-        stat = path.stat()
-        image = safe_open_image(path, limits=_LIMITS)
-        return image, stat
+        return path.stat()
     except FileNotFoundError:
-        return None, None
+        return None
     except (OSError, ValueError):
         record_resource_event(label, invalid_entries=1)
-        return None, None
+        return None
+
+
+def _cached_image(path, label):
+    try:
+        return safe_open_image(path, limits=_LIMITS)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        record_resource_event(label, invalid_entries=1)
+        return None
 
 
 def _touch_access(path, stat, now):
@@ -128,14 +136,15 @@ def _touch_access(path, stat, now):
         pass
 
 
-def _stale_image(cached, stat, now, max_stale, label):
-    if cached is not None and max(0, now - stat.st_mtime) <= max_stale:
+def _stale_image(path, stat, now, max_stale, label):
+    # The old file is decoded only here, once it is known to be wanted and young enough.
+    if stat is None or max(0, now - stat.st_mtime) > max_stale:
+        return None
+    cached = _cached_image(path, label)
+    if cached is not None:
         record_resource_event(label, stale_hits=1)
         cached.info["resource_cache_state"] = "stale"
-        return cached
-    if cached is not None:
-        cached.close()
-    return None
+    return cached
 
 
 def _negative_seconds(error, default, missing):
@@ -176,19 +185,23 @@ long by default; a caller whose address is filled in later sets it short.
 """
     path = _safe_path(path)
     now = time.time()
-    cached, stat = _cached_image(path, label)
-    if cached is not None and (read_only or max(0, now - stat.st_mtime) < ttl):
-        if not read_only:
-            _touch_access(path, stat, now)
-        record_resource_event(label, disk_hits=1)
-        return cached
+    stat = _cached_stat(path, label)
+    # An expired file is not decoded before the fetch: a successful fetch replaces it unread.
+    if stat is not None and (read_only or max(0, now - stat.st_mtime) < ttl):
+        cached = _cached_image(path, label)
+        if cached is not None:
+            if not read_only:
+                _touch_access(path, stat, now)
+            record_resource_event(label, disk_hits=1)
+            return cached
+        stat = None
     if read_only:
         record_resource_event(label, readonly_misses=1)
         return None
     retry_path = path.with_suffix(".retry.json")
     if _read_retry(retry_path) > now:
         record_resource_event(label, negative_hits=1)
-        return _stale_image(cached, stat, now, max_stale, label)
+        return _stale_image(path, stat, now, max_stale, label)
     try:
         image = fetch()
         if image is None:
@@ -202,8 +215,6 @@ long by default; a caller whose address is filled in later sets it short.
             image.close()
             image = normalized
     except TaskCancelled:
-        if cached is not None:
-            cached.close()
         raise
     except Exception as error:
         record_resource_event(label, download_failures=1)
@@ -214,9 +225,7 @@ long by default; a caller whose address is filled in later sets it short.
             }).encode("ascii"))
         except (OSError, ValueError):
             pass
-        return _stale_image(cached, stat, now, max_stale, label)
-    if cached is not None:
-        cached.close()
+        return _stale_image(path, stat, now, max_stale, label)
     download_bytes = image.info.get("resource_downloaded_bytes")
     record_resource_event(label, downloads=1, **(
         {"downloaded_bytes": int(download_bytes)} if download_bytes is not None

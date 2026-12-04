@@ -319,3 +319,36 @@ def test_live_cleanup_protects_current_room_urls(tmp_path):
     plugin._maintain_resource_images([{"cover": url}])
     assert current.exists()
     assert len(list(tmp_path.glob("cover_*.png"))) <= 96
+
+
+def test_an_expired_image_is_not_decoded_when_the_fetch_replaces_it(tmp_path, monkeypatch):
+    path = seed(tmp_path / "image.png")
+    monkeypatch.setattr(cache.time, "time", lambda: 1000)
+    decoded = []
+    opener = cache.safe_open_image
+    monkeypatch.setattr(cache, "safe_open_image",
+                        lambda *args, **kwargs: decoded.append(1) or opener(*args, **kwargs))
+    image = cache.cached_resource_image(path, lambda: picture("blue"), ttl=1, label="test")
+    assert decoded == []
+    assert image.getpixel((0, 0))[:3] == (0, 0, 255)
+    image.close()
+
+
+def test_an_expired_image_is_decoded_once_when_the_fetch_fails(tmp_path, monkeypatch):
+    path = seed(tmp_path / "image.png")
+    monkeypatch.setattr(cache.time, "time", lambda: 1000)
+    decoded = []
+    opener = cache.safe_open_image
+    monkeypatch.setattr(cache, "safe_open_image",
+                        lambda *args, **kwargs: decoded.append(1) or opener(*args, **kwargs))
+
+    def fail():
+        raise OSError("offline")
+
+    stale = cache.cached_resource_image(path, fail, ttl=1, label="test")
+    assert decoded == [1]
+    assert stale.info["resource_cache_state"] == "stale"
+    stale.close()
+    # Too old to show: the file is left unread.
+    assert cache.cached_resource_image(path, fail, ttl=1, label="test", max_stale=10) is None
+    assert decoded == [1]
