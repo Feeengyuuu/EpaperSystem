@@ -2,6 +2,7 @@ import hashlib
 import inspect
 import json
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
@@ -29,6 +30,7 @@ from plugins.base_plugin.render_provenance import (  # noqa: E402
     read_source_provenance,
 )
 import plugins.orbital_signal.launch_photo as launch_photo_module  # noqa: E402
+from runtime.refresh_contracts import TaskCancelled  # noqa: E402
 from plugins.orbital_signal.orbital_signal import (  # noqa: E402
     ART_FADE,
     ART_H,
@@ -119,11 +121,21 @@ class MemoryPhotoNamespace:
     def __init__(self):
         self.values = {}
         self.get_calls = []
+        self.path_calls = []
         self.put_calls = []
+        self.files = tempfile.TemporaryDirectory()
 
     def get_bytes(self, key, *, suffix=""):
         self.get_calls.append((key, suffix))
         return self.values.get((key, suffix))
+
+    def get_path(self, key, *, suffix=""):
+        self.path_calls.append((key, suffix))
+        if (key, suffix) not in self.values:
+            return None
+        path = Path(self.files.name) / f"{key}{suffix}"
+        path.write_bytes(self.values[(key, suffix)])
+        return path
 
     def put_bytes(self, key, data, *, suffix=""):
         self.put_calls.append((key, suffix))
@@ -492,7 +504,8 @@ def test_launch_photo_cache_hit_never_creates_an_http_session():
 
     assert cached is not None
     assert cached.cache_key == key
-    assert cached.image.mode == "RGB"
+    # A photo already in the cache is found by its file, without reading or decoding it.
+    assert cached.image is None and namespace.get_calls == []
     assert cached.credit == "Skyroot"
     assert namespace.put_calls == []
 
@@ -543,6 +556,95 @@ def test_launch_photo_rejects_oversized_primary_then_caches_thumbnail(monkeypatc
     assert oversized.closed is True
     assert thumbnail.closed is True
     assert namespace.put_calls == [(acquired.cache_key, ".png")]
+
+
+def _rocket_scene(size):
+    """A sky with a tall rocket near the right edge and a dark block at the top left."""
+    scale = size[0] / 360
+    source = Image.new("RGB", size, (176, 205, 225))
+    draw = ImageDraw.Draw(source)
+    for box, fill in (((302, 18, 324, 229), (242, 242, 235)), ((307, 18, 319, 229), (35, 38, 44)),
+                      ((15, 15, 55, 45), (20, 20, 20))):
+        draw.rectangle(tuple(round(value * scale) for value in box), fill=fill)
+    return source
+
+
+def test_a_downloaded_launch_photo_is_stored_small_and_draws_the_same_crop(monkeypatch):
+    launch = {"image_url": "https://images.example/launch.png"}
+    source = _rocket_scene((2160, 1440))
+    payload = BytesIO()
+    source.save(payload, format="PNG")
+    namespace = MemoryPhotoNamespace()
+    monkeypatch.setattr(launch_photo_module, "get_ssrf_policy", lambda: PermissivePhotoPolicy())
+
+    acquired = load_or_acquire_photo(
+        launch, namespace, allow_network=True,
+        session=StreamingPhotoSession([StreamingPhotoResponse(launch["image_url"], payload.getvalue())]))
+
+    stored = launch_photo_module.load_cached_photo(namespace, acquired.cache_key)
+    # The whole picture at its own proportions, just covering twice the box it is drawn in.
+    assert stored.size == acquired.image.size == (678, 452)
+    box = (146, 226)
+    small, full = (launch_photo_module.rocket_preserving_crop(image, box) for image in (stored, source))
+    assert small.size == full.size == box
+    difference = ImageChops.difference(small, full).convert("L")
+    # The same part of the picture: only single pixels along edges resample a little differently.
+    assert sum(difference.histogram()[64:]) < box[0] * box[1] * 0.01
+
+    # A photo no larger than that is stored as it came.
+    assert launch_photo_module._shrunk_to_cover(stored, launch_photo_module.STORED_PHOTO_COVER) is stored
+
+
+def test_a_cancelled_refresh_is_not_taken_for_a_failed_photo_or_source(tmp_path, monkeypatch):
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(launch_photo_module, "_download_candidate", cancelled)
+    with pytest.raises(TaskCancelled):
+        load_or_acquire_photo({"image_url": "https://images.example/launch.jpg"}, MemoryPhotoNamespace(),
+                              allow_network=True, session=object())
+
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    plugin._cache_dir = lambda create=True: tmp_path / "cache"
+    monkeypatch.setattr(launch_photo_module, "load_or_acquire_photo", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin._hydrate_primary_launch_photo({"id": "launch"})
+    with pytest.raises(TaskCancelled):
+        plugin._resolve_source("launches", NOW, force=True, fetcher=cancelled, fixture=[], ttl_minutes=60)
+    assert not (tmp_path / "cache" / "launches.json").exists()
+
+
+def test_a_cached_market_mark_is_found_without_reading_it():
+    namespace = MemoryPhotoNamespace()
+    url = "https://example.test/mark.png"
+    key = photo_cache_key(url)
+    namespace.values[(key, ".png")] = _png_bytes()
+
+    assert launch_photo_module.cache_mark(url, namespace, allow_network=False) == key
+    assert namespace.path_calls == [(key, ".png")] and namespace.get_calls == []
+    assert launch_photo_module.cache_mark("https://example.test/other.png", namespace, allow_network=False) == ""
+
+
+def test_a_team_mark_is_decoded_once_for_its_column(tmp_path, monkeypatch):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    plugin._cache_dir = lambda create=True: tmp_path / "cache"
+    loads = []
+    mark = Image.new("RGBA", (60, 60), (200, 30, 60, 255))
+
+    def load(_namespace, key):
+        loads.append(key)
+        return mark
+
+    monkeypatch.setattr(launch_photo_module, "load_cached_mark", load)
+    # Outside a column every call reads the cache.
+    plugin._market_mark("home", 20)
+    plugin._market_mark("home", 30)
+    assert loads == ["home", "home"]
+    del loads[:]
+    plugin._column_marks = {}
+    assert plugin._market_mark("home", 20).size == (20, 20)
+    assert plugin._market_mark("home", 30).size == (30, 30)
+    assert loads == ["home"] and mark.size == (60, 60)
 
 
 def test_rocket_preserving_crop_is_exact_and_selects_tall_subject():
@@ -1932,6 +2034,26 @@ def test_a_leader_portrait_comes_from_a_persons_wikipedia_page_only(tmp_path, mo
     # Answers, misses included, are remembered.
     assert plugin._leader_portrait_url("Harry Kane") == "https://upload.wikimedia.org/kane.jpg"
     assert plugin._leader_portrait_url("Nobody Here") == "" and calls == []
+
+
+def test_a_refused_portrait_lookup_is_asked_again(tmp_path, monkeypatch):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    monkeypatch.setattr(plugin, "_cache_dir", lambda create=True: tmp_path)
+    statuses = [429, 503, 200]
+    body = {"type": "standard", "description": "English footballer (born 1993)",
+            "thumbnail": {"source": "https://upload.wikimedia.org/kane.jpg"}}
+
+    class Session:
+        def get(self, url, headers=None, timeout=None):
+            return SimpleNamespace(status_code=statuses.pop(0), json=lambda: body)
+
+    monkeypatch.setattr("plugins.orbital_signal.orbital_signal.get_http_session", lambda: Session())
+
+    # A rate limit or a server error is not an answer: nothing is remembered.
+    assert plugin._leader_portrait_url("Harry Kane") == ""
+    assert plugin._leader_portrait_url("Harry Kane") == ""
+    assert plugin._leader_portrait_url("Harry Kane") == "https://upload.wikimedia.org/kane.jpg"
+    assert statuses == []
 
 
 def test_the_heat_dial_fills_to_the_probability_in_its_heat_colour():

@@ -535,6 +535,10 @@ class OrbitalSignal(BasePlugin):
             response = get_http_session().get(WIKI_SUMMARY_URL.format(title=quote(name.replace(" ", "_"), safe="")),
                                               headers={"User-Agent": WIKI_USER_AGENT, "Accept": "application/json"},
                                               timeout=(4, 12))
+            if response.status_code not in (200, 404):
+                # A rate limit or a server error says nothing about the page: ask again next time.
+                logger.warning("Orbital Signal portrait lookup returned HTTP %s", response.status_code)
+                return ""
             summary = response.json() if response.status_code == 200 else {}
             if (summary.get("type") == "standard" and PERSON_HINT.search(str(summary.get("description") or ""))):
                 url = str((summary.get("thumbnail") or {}).get("source") or "")
@@ -548,9 +552,22 @@ class OrbitalSignal(BasePlugin):
                                 if now - float((value or {}).get("ts") or 0) < PORTRAIT_DAYS * 86400})
         return url
 
+    # The marks decoded for the market column being drawn, by cache key (a team's mark is drawn
+    # two or three times in one column); None while no column is being drawn.
+    _column_marks = None
+
+    def _decoded_mark(self, key):
+        """A cached mark as RGBA or None, decoded once for the column being drawn."""
+        memo = self._column_marks
+        if memo is None:
+            return launch_photo.load_cached_mark(self._mark_namespace(), key)
+        if key not in memo:
+            memo[key] = launch_photo.load_cached_mark(self._mark_namespace(), key)
+        return memo[key]
+
     def _market_mark(self, key, size, *, rounded=False):
         """A cached mark contained in ``size`` px (event art cover-cropped to a rounded square)."""
-        mark = launch_photo.load_cached_mark(self._mark_namespace(), key) if key else None
+        mark = self._decoded_mark(key) if key else None
         if mark is None:
             return None
         if not rounded:
@@ -581,7 +598,10 @@ class OrbitalSignal(BasePlugin):
                     "photo_source": cached.source,
                 }
             )
-            cached.image.close()
+            if cached.image is not None:
+                cached.image.close()
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning(
                 "Orbital Signal primary launch photo unavailable: %s",
@@ -696,6 +716,8 @@ class OrbitalSignal(BasePlugin):
                 },
             )
             return live_items, "live", ""
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("Orbital Signal %s source unavailable: %s", name, type(exc).__name__)
             if cache_valid:
@@ -1766,7 +1788,11 @@ class OrbitalSignal(BasePlugin):
         for index, market in enumerate(columns):
             col_left = left + 12 + index * column_w
             art_span = (round(left + 1 + index * art_w) + (1 if index else 0), round(left + 1 + (index + 1) * art_w))
-            self._draw_market_column(draw, market, col_left, column_w, top, palette, family, image, art_span)
+            self._column_marks = {}
+            try:
+                self._draw_market_column(draw, market, col_left, column_w, top, palette, family, image, art_span)
+            finally:
+                self._column_marks = None
         # A hairline between neighbours, in the pixel the two pictures leave between them.
         for index in range(1, len(columns)):
             x = round(left + 1 + index * art_w)

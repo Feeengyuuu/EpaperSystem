@@ -27,6 +27,9 @@ PHOTO_HEADERS = {
 }
 # A market mark is kept no larger than this (its longer side, px).
 MARK_SIDE = 128
+# A launch photo is kept just large enough to cover this box, twice the one the page draws it in:
+# the whole picture at its own proportions, so the page's crop has every candidate to choose from.
+STORED_PHOTO_COVER = (292, 452)
 PHOTO_LIMITS = ImageLimits(
     max_bytes=8 * 1024 * 1024,
     max_width=8192,
@@ -45,7 +48,8 @@ class PhotoCandidate:
 
 @dataclass(frozen=True)
 class CachedLaunchPhoto:
-    image: Image.Image
+    # The decoded photo after a download; None for one found in the cache.
+    image: Image.Image | None
     cache_key: str
     credit: str
     license: str
@@ -80,12 +84,15 @@ def photo_cache_key(url):
 def _cached_photo(namespace, candidate):
     key = photo_cache_key(candidate.url)
     try:
-        payload = namespace.get_bytes(key, suffix=PHOTO_SUFFIX)
-        if not payload:
+        path = namespace.get_path(key, suffix=PHOTO_SUFFIX)
+        if path is None:
             return None
-        decoded = safe_open_image(payload, limits=PHOTO_LIMITS).convert("RGB")
+        # The header alone tells an image from a damaged file; the page decodes it when it draws.
+        with Image.open(path) as stored:
+            if min(stored.size) <= 0:
+                return None
         return CachedLaunchPhoto(
-            decoded,
+            None,
             key,
             candidate.credit,
             candidate.license,
@@ -124,7 +131,7 @@ def cache_mark(url, namespace, *, allow_network, session=None, side=MARK_SIDE):
     if not url:
         return ""
     key = photo_cache_key(url if side == MARK_SIDE else f"{url}#{side}")
-    if namespace.get_bytes(key, suffix=PHOTO_SUFFIX):
+    if namespace.get_path(key, suffix=PHOTO_SUFFIX) is not None:
         record_resource_event("market_marks", disk_hits=1)
         return key
     if not allow_network:
@@ -199,6 +206,18 @@ def _encode_png(image):
     output = BytesIO()
     image.save(output, format="PNG", optimize=True)
     return output.getvalue()
+
+
+def _shrunk_to_cover(image, size):
+    """``image`` at its own proportions, scaled down until it just covers ``size``; an image that
+    is already that small is returned as it is."""
+    scale = max(size[0] / image.width, size[1] / image.height)
+    if scale >= 1:
+        return image
+    return image.resize(
+        (max(size[0], math.ceil(image.width * scale)), max(size[1], math.ceil(image.height * scale))),
+        Image.Resampling.LANCZOS,
+    )
 
 
 def _crop_score(image, center_distance):
@@ -286,7 +305,7 @@ def load_or_acquire_photo(launch, namespace, *, allow_network, session=None):
     active_session = session or get_http_session()
     for candidate in candidates:
         try:
-            image = _download_candidate(candidate, active_session)
+            image = _shrunk_to_cover(_download_candidate(candidate, active_session), STORED_PHOTO_COVER)
             record_resource_event("launch_photos", downloads=1, **(
                 {"downloaded_bytes": image.info["resource_downloaded_bytes"]}
                 if "resource_downloaded_bytes" in image.info else {"unmeasured_downloads": 1}))
@@ -299,6 +318,8 @@ def load_or_acquire_photo(launch, namespace, *, allow_network, session=None):
                 candidate.license,
                 candidate.source,
             )
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning(
                 "Orbital Signal launch photo candidate rejected (%s, %s)",
