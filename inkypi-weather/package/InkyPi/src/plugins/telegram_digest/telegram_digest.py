@@ -29,6 +29,7 @@ from utils.content_fonts import content_font
 from utils.http_client import get_http_session, provider_io_lease
 from utils.page_canvas import NO_LINE_START, re_tokens
 from utils.safe_image import ImageLimits, safe_open_image
+from utils.cache_manager import touch_in_use
 
 logger = logging.getLogger(__name__)
 
@@ -744,6 +745,7 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
                     except Exception as exc:  # noqa: BLE001 - the chat keeps its kind's icon.
                         logger.warning("Telegram Digest could not cache the picture of chat %s: %s", chat_id,
                                        str(exc) or type(exc).__name__)
+                touch_in_use(target)
                 paths[chat_id] = str(target) if target.is_file() else ""
             item["chat_avatar"] = paths[chat_id]
 

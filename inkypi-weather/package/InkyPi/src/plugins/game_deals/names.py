@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -9,6 +11,9 @@ from pathlib import Path
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.atomic_file import atomic_write_json
 from utils.plugin_cache import parse_datetime
+from utils.cache_manager import touch_in_use
+
+logger = logging.getLogger(__name__)
 
 
 # Keyless batch lookup: one request names every offer on the page.
@@ -50,6 +55,7 @@ class ChineseNameCache:
         try:
             if self.path.is_symlink() or self.path.stat().st_size > MAX_CACHE_BYTES:
                 return {}
+            touch_in_use(self.path)
             envelope = json.loads(self.path.read_text(encoding="utf-8"))
             names = envelope.get("names") if isinstance(envelope, dict) and envelope.get("schema") == SCHEMA_VERSION else None
             if not isinstance(names, dict):
@@ -93,7 +99,8 @@ class ChineseNameCache:
                 fresh = self._lookup(due, context)
             except (TaskCancelled, TaskDeadlineExceeded):
                 raise
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 - the offers keep their English names.
+                logger.warning("Game Deals Chinese-name lookup failed: %s", type(exc).__name__)
                 fresh = {}
             if fresh:
                 cache.update({app_id: {"name": name, "checked_at": now.isoformat()} for app_id, name in fresh.items()})

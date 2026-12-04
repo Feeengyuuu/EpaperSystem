@@ -326,7 +326,8 @@ def sky_pixels(km):
 def cut_goes(image):
     """The crop round home of the sector image at GOES_SIZE, and home's position in it."""
     left, top = GOES_HOME[0] - GOES_SPAN[0] // 2, GOES_HOME[1] - GOES_SPAN[1] // 2
-    crop = image.convert("RGB").crop((left, top, left + GOES_SPAN[0], top + GOES_SPAN[1]))
+    # Cut before converting: the sector image is 2400 px square, the crop a fraction of it.
+    crop = image.crop((left, top, left + GOES_SPAN[0], top + GOES_SPAN[1])).convert("RGB")
     home = sky_position(*HOME)
     return crop.resize(GOES_SIZE, Image.Resampling.LANCZOS), (round(home[0]), round(home[1]))
 

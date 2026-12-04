@@ -814,6 +814,29 @@ def cache_namespace_for_directory(
     return auxiliary._root_namespace(budget)
 
 
+IN_USE_TOUCH_SECONDS = 24 * 60 * 60
+
+
+def touch_in_use(*paths, interval_seconds: float = IN_USE_TOUCH_SECONDS) -> None:
+    """Count files a plugin reads straight from disk as just used.
+
+    The cache makes room by removing its least recently used files, going by each file's time on
+    disk, and the device's card is mounted noatime: a file written once and read at every
+    refresh looks unused and is the first to go. Giving it the present time keeps its place.
+    A file touched within ``interval_seconds`` is left alone, so a read costs no write to the
+    card more than once a day. Missing files, links and failures are passed over."""
+
+    now = time.time()
+    for path in paths:
+        try:
+            target = Path(path)
+            info = target.stat(follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and now - max(info.st_atime, info.st_mtime) >= interval_seconds:
+                os.utime(target, (now, now))
+        except (OSError, TypeError, ValueError):
+            continue
+
+
 @dataclass
 class _ImageEntry:
     value: Any

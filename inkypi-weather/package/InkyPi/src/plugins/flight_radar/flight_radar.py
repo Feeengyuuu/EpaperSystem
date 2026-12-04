@@ -942,6 +942,11 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
                 cache["routes"][callsign] = route_info
                 self._apply_route_info(plane, route_info)
 
+            # Routes past their life are never read again: without this the file kept every
+            # callsign that ever flew by.
+            cache["routes"] = {callsign: info for callsign, info in cache["routes"].items()
+                               if isinstance(info, dict)
+                               and now_ts - float(info.get("fetched_at") or 0) < max(cache_seconds, 1)}
             self._write_json(cache_file, cache)
 
     def _fetch_route_source(self, source, missing, timeout):

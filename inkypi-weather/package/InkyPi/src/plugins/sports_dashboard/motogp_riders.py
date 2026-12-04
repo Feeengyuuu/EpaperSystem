@@ -21,6 +21,7 @@ from PIL import Image
 from runtime.refresh_contracts import TaskCancelled
 
 from . import extra_feeds
+from utils.cache_manager import touch_in_use
 
 logger = logging.getLogger(__name__)
 API = "https://api.motogp.pulselive.com/motogp/v1/riders/{uuid}"
@@ -137,6 +138,9 @@ def rider_profiles(plugin, settings, rows, now):
             at = datetime.fromisoformat(entry["at"])
         except (KeyError, TypeError, ValueError):
             return False
+        # A kept face whose file the cache has since removed is looked up again.
+        if entry.get("photo") and not (folder / PHOTO_DIR / str(entry["photo"])).is_file():
+            return False
         return now - at <= (FOUND_TTL if entry.get("photo") else MISSED_TTL)
 
     uuids = list(dict.fromkeys(str(row.get("uuid") or "") for row in rows if _UUID.fullmatch(str(row.get("uuid") or ""))))
@@ -171,6 +175,8 @@ def rider_profiles(plugin, settings, rows, now):
         entry = kept.get(uuid)
         if isinstance(entry, dict):
             photo = folder / PHOTO_DIR / str(entry.get("photo") or "") if entry.get("photo") else None
+            if photo is not None:
+                touch_in_use(photo)
             profiles[uuid] = {**{key: entry.get(key, "") for key in ("name", "surname", "team", "color")},
                               "photo": str(photo) if photo is not None and photo.is_file() else ""}
     return profiles

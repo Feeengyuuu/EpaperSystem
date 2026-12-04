@@ -231,7 +231,7 @@ TEAM_LOGO_DISK_CACHE_BUDGET = CacheBudget(
 # How long a host's 404 for a logo, headshot or flag is believed before it is asked again. The
 # note is a file beside the disk cache: every region is drawn by a fresh worker process, which
 # starts without the in-memory notes of the last one.
-TEAM_LOGO_MISSING_SECONDS = 24 * 60 * 60
+TEAM_LOGO_MISSING_SECONDS = 3 * 24 * 60 * 60
 TEAM_LOGO_MISSING_STATUSES = frozenset({404, 410})
 DEFAULT_WORLD_CUP_SCOREBOARD_URL = f"{ESPN_SITE_API_BASE_URL}/sports/soccer/fifa.world/scoreboard"
 # Authoritative ESPN group table (key-free): cumulative PTS/W-D-L for all 12 groups,
@@ -353,6 +353,12 @@ LOL_ESPORTS_ROTATION_MINUTES = 30
 LPL_LIVE_STATES = {"inprogress", "in_progress", "in-progress", "live"}
 LPL_INFERRED_LIVE_WINDOW = timedelta(hours=6)
 LPL_LIVE_PREGAME_WINDOW = timedelta(minutes=30)
+# How long a league's schedule answer is kept: while a match is near, otherwise, and when the provider fails.
+LOL_SCHEDULE_NEAR_BEFORE = timedelta(hours=3)
+LOL_SCHEDULE_NEAR_AFTER = timedelta(hours=6)
+LOL_SCHEDULE_NEAR_SECONDS = 180
+LOL_SCHEDULE_IDLE_SECONDS = 30 * 60
+LOL_SCHEDULE_KEPT_SECONDS = 24 * 60 * 60
 LPL_LIVE_STATS_MAX_FRAME_AGE = timedelta(minutes=10)
 FLAG_IMAGE_URL_TEMPLATE = "https://flagcdn.com/w80/{country_code_lower}.png"
 DEFAULT_LPL_LEAGUE_ID = "98767991314006698"
@@ -4576,7 +4582,7 @@ class SportsDashboardCommonMixin:
 
     @staticmethod
     def _team_logo_known_missing(path):
-        """True while the host's 404 for the file cached at ``path`` is less than a day old."""
+        """True while the host's 404 for the file cached at ``path`` is less than three days old."""
         if path is None:
             return False
         try:

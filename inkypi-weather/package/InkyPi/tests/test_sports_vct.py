@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from PIL import Image
+import pytest
 
 import plugins.sports_dashboard.sports_dashboard as sports_dashboard_module
 from plugins.sports_dashboard import esports_render, event_ranking
@@ -267,3 +268,29 @@ def test_the_empty_upcoming_line_names_the_league_by_its_logo_and_fits_the_sideb
     line(plugin._lol_sidebar_config("LPL"), right=150)
     assert drawn == ["No more LPL schedule"] and not pasted
     assert all(width >= esports_render.EMPTY_LINE_LOGO_MIN_ROOM for width, _height in loaded)
+
+
+def test_a_league_schedule_is_kept_between_renders_and_serves_when_the_provider_fails(monkeypatch):
+    plugin = _plugin()
+    calls = []
+    failing = []
+
+    class FakeSession:
+        def get(self, url, headers=None, timeout=None):
+            calls.append(url)
+            if failing:
+                raise ConnectionError("down")
+            return _FakeResponse(_schedule())
+
+    monkeypatch.setattr(sports_dashboard_module, "get_http_session", lambda: FakeSession())
+    now = datetime.now(timezone.utc)
+
+    first = plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now)
+    assert plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(seconds=60)) == first
+    assert len(calls) == 1
+    # Past its life it is asked for again; a provider that fails leaves the kept answer in use.
+    failing.append(True)
+    assert plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(hours=2)) == first
+    assert len(calls) == 2
+    with pytest.raises(ConnectionError):
+        plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(days=2))

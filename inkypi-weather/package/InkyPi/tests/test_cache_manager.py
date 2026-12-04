@@ -643,3 +643,22 @@ def test_disk_namespace_stays_bounded_after_one_thousand_keys(tmp_path):
     status = namespace.status()
     assert status.files == 256
     assert status.bytes == 256
+
+
+def test_a_file_read_straight_from_disk_is_counted_as_used_once_a_day(tmp_path):
+    import os
+    import time
+
+    from utils.cache_manager import touch_in_use
+
+    old, recent = tmp_path / "old.png", tmp_path / "recent.png"
+    for path in (old, recent):
+        path.write_bytes(b"x")
+    week_ago, hour_ago = time.time() - 7 * 86400, time.time() - 3600
+    os.utime(old, (week_ago, week_ago))
+    os.utime(recent, (hour_ago, hour_ago))
+
+    touch_in_use(old, recent, tmp_path / "missing.png", None)
+
+    assert time.time() - old.stat().st_mtime < 60
+    assert abs(recent.stat().st_mtime - hour_ago) < 2

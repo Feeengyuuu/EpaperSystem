@@ -5060,20 +5060,61 @@ class EsportsMixin:
         return self._fetch_lol_esports_events(settings, timezone_info, None, league_ids, "VCT",
                                               schedule_url=VALORANT_ESPORTS_SCHEDULE_URL, poll_live=False)
 
+    def _lol_schedule_dir(self):
+        return self._sports_dashboard_cache_dir()
+
+    def _lol_schedule_payload(self, url, timezone_info, now):
+        """A league's schedule as the provider answers it, kept between renders.
+
+        Every region of the page is drawn by its own worker and each asked for the same four
+        schedules again. An answer is kept three minutes while one of its matches is near (from
+        three hours before its start to six hours after, or marked live) and half an hour
+        otherwise; when the provider fails, the kept answer serves for up to a day."""
+        path = self._lol_schedule_dir() / f"lol_schedule_{hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]}.json"
+        cache = self._read_json_file(path)
+        cache = cache if isinstance(cache, dict) and cache.get("url") == url else {}
+        payload = cache.get("payload") if isinstance(cache.get("payload"), dict) else None
+        fetched_at = self._parse_cached_utc(cache.get("fetched_at"))
+        now_utc = now.astimezone(timezone.utc)
+        age = (now_utc - fetched_at).total_seconds() if payload is not None and fetched_at is not None else None
+        if age is not None and age >= 0:
+            try:
+                events = self._parse_lpl_events(payload, timezone_info)
+            except Exception:  # noqa: BLE001 - an answer that no longer parses is asked for again.
+                events = None
+            if events is not None:
+                near = self._should_poll_lpl_live_endpoint(events, now) or any(
+                    isinstance(event.get("start"), datetime)
+                    and event["start"] - LOL_SCHEDULE_NEAR_BEFORE <= now <= event["start"] + LOL_SCHEDULE_NEAR_AFTER
+                    for event in events)
+                if age <= (LOL_SCHEDULE_NEAR_SECONDS if near else LOL_SCHEDULE_IDLE_SECONDS):
+                    return payload
+        try:
+            response = get_http_session().get(
+                url, headers={"x-api-key": LOLESPORTS_API_KEY, "Accept": "application/json"}, timeout=25)
+            response.raise_for_status()
+            fresh = response.json()
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            if age is not None and 0 <= age <= LOL_SCHEDULE_KEPT_SECONDS:
+                logger.warning("LoL Esports schedule unavailable, drawing the kept one: %s", type(exc).__name__)
+                return payload
+            raise
+        if isinstance(fresh, dict):
+            try:
+                self._write_json_file(path, {"url": url, "fetched_at": now_utc.isoformat(), "payload": fresh})
+            except (OSError, TypeError, ValueError) as exc:
+                logger.warning("Failed to keep a LoL Esports schedule: %s", exc)
+        return fresh
+
     def _fetch_lol_esports_events(self, settings, timezone_info, league_setting_key, default_league_id, league_key,
                                   force_live_endpoint=False, now=None, schedule_url=LOLESPORTS_SCHEDULE_URL,
                                   poll_live=True):
         league_id = str((settings.get(league_setting_key) if league_setting_key else None) or default_league_id).strip()
         url = schedule_url.format(league_id=league_id)
-        session = get_http_session()
-        response = session.get(
-            url,
-            headers={"x-api-key": LOLESPORTS_API_KEY, "Accept": "application/json"},
-            timeout=25,
-        )
-        response.raise_for_status()
-        events = self._parse_lpl_events(response.json(), timezone_info)
         now = now if isinstance(now, datetime) else datetime.now(timezone_info)
+        events = self._parse_lpl_events(self._lol_schedule_payload(url, timezone_info, now), timezone_info)
         live_endpoint_key = {
             "LPL": "lplLiveEndpointEnabled",
             "LCK": "lckLiveEndpointEnabled",

@@ -51,7 +51,7 @@ from utils.app_utils import (
     get_available_font_names,
     get_base_ui_font,
 )
-from utils.cache_manager import CacheBudget
+from utils.cache_manager import CacheBudget, touch_in_use
 from utils.safe_image import ImageLimits, safe_open_image
 from utils.image_utils import text_width
 from utils.theme_utils import normalize_palette_colors
@@ -2678,6 +2678,7 @@ LIMIT 8
     def _open_cached_photo(path):
         try:
             if path.is_file():
+                touch_in_use(path)
                 return safe_open_image(path, limits=PHOTO_IMAGE_LIMITS).convert("RGB")
         except Exception as exc:
             logger.debug("Could not use cached SpeciesRadar photo %s: %s", path, exc)

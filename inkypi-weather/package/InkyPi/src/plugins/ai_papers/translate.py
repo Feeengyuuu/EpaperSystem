@@ -12,6 +12,7 @@ import logging
 import os
 import tempfile
 from pathlib import Path
+from utils.cache_manager import touch_in_use
 
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ class Translations:
     def __init__(self, path):
         self.path = Path(path)
         try:
+            touch_in_use(self.path)
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}

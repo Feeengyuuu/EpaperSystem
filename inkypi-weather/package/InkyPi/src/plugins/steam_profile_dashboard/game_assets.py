@@ -22,6 +22,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineEx
 from utils.atomic_file import atomic_write_image, atomic_write_json
 from utils.http_client import HttpClient, HttpStatusError, create_single_attempt_http_client
 from utils.safe_image import ImageLimits, safe_open_image
+from utils.cache_manager import touch_in_use
 
 
 APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
@@ -311,6 +312,7 @@ class SteamGameAssets:
         if old_url:
             try:
                 source = safe_open_image(path, limits=ASSET_LIMITS).convert("RGBA")
+                touch_in_use(path)
                 self.diagnostics["disk_hits"] += 1
                 self.sources[f"{appid}:{kind}"] = {"source": "disk", "url": old_url}
             except (OSError, ValueError):

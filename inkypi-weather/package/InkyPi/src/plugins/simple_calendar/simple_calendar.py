@@ -1326,12 +1326,18 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
         current_month, next_month = self._current_and_next_month(selected_date)
         month_results = []
+        # Both months read the same feeds: each is downloaded once for the pair.
+        self._calendar_source_downloads = {}
         for month_date in (selected_date, next_month):
-            events, failures = self._fetch_calendar_sources(
-                sources,
-                month_date,
-                tz,
-            )
+            try:
+                events, failures = self._fetch_calendar_sources(
+                    sources,
+                    month_date,
+                    tz,
+                )
+            finally:
+                if month_date is next_month:
+                    self._calendar_source_downloads = None
             if failures:
                 cached, _cached_provenance = self._read_event_snapshot_with_provenance(
                     sources,
@@ -2123,6 +2129,15 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             return Path(path_text).read_bytes()
         if url.startswith("\\\\") or (not parsed.scheme and Path(url).is_absolute()):
             return Path(url).read_bytes()
+        downloads = getattr(self, "_calendar_source_downloads", None)
+        if downloads is not None and url in downloads:
+            return downloads[url]
+        content = self._download_calendar_source(url)
+        if downloads is not None:
+            downloads[url] = content
+        return content
+
+    def _download_calendar_source(self, url):
         session = get_http_session()
         current_url = self._validated_remote_calendar_url(url, redirect=False)
         for redirect_count in range(CALENDAR_SOURCE_MAX_REDIRECTS + 1):

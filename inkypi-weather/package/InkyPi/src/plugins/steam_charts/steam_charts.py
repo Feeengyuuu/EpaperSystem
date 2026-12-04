@@ -35,6 +35,7 @@ import re
 import subprocess
 import threading
 import time
+from utils.cache_manager import touch_in_use
 
 logger = logging.getLogger(__name__)
 
@@ -1470,7 +1471,10 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         path = self.cache_dir(leaf="media") / f"studio_{clan}.png"
         entry = state["logos"].get(clan) or {}
         life = STUDIO_LOGO_TTL if entry.get("url") else STUDIO_EMPTY_TTL
-        if entry and time.time() - float(entry.get("at") or 0) < life or budget <= 0:
+        # A kept logo whose file the cache has since removed is fetched again, not waited a month for.
+        current = bool(entry) and time.time() - float(entry.get("at") or 0) < life and (
+            not entry.get("url") or path.is_file())
+        if current or budget <= 0:
             return (self._png_data_uri(path) if (entry.get("url") or not entry) and path.is_file() else ""), budget
         try:
             page = get_http_client().request_bytes(
@@ -1495,6 +1499,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
     @staticmethod
     def _png_data_uri(path):
         try:
+            touch_in_use(path)
             return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
         except OSError:
             return ""

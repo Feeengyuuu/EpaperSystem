@@ -61,6 +61,7 @@ DEFAULT_MAX_PAGE = 141
 MAX_PAGE_CACHE_TTL = timedelta(days=7)
 POSTER_PATH_RE = re.compile(r"^/posters/(?!posters(?:$|\?))[-a-z0-9]+/?$", re.I)
 THEME_PATH_RE = re.compile(r"^/themes/[-a-z0-9]+/?$", re.I)
+ARTIST_PATH_RE = re.compile(r"^/artists/[-a-z0-9]+/?$", re.I)
 # "-detail" files are partial crops shown beside the full poster scan.
 DETAIL_CROP_RE = re.compile(r"-detail\.(?:jpg|jpeg|png)$", re.I)
 REQUEST_HEADERS = {
@@ -704,6 +705,8 @@ class BacktotheDate(BasePlugin):
             valid_path = POSTER_IMAGE_PATH_RE.fullmatch(parsed.path) is not None
         elif kind == "page":
             valid_path = POSTER_PATH_RE.match(parsed.path) is not None
+        elif kind == "artist":
+            valid_path = ARTIST_PATH_RE.match(parsed.path) is not None
         else:
             raise ValueError(f"Unknown BacktotheDate provider URL kind: {kind}")
         if not valid_path:
@@ -971,7 +974,8 @@ class BacktotheDate(BasePlugin):
         designers = meta.get("designers") or []
         if designers and designers[0].get("url"):
             try:
-                url = self._canonical_provider_url(designers[0]["url"], kind="page")
+                # A designer's page is /artists/<name>: the poster-page rule refused every one.
+                url = self._canonical_provider_url(designers[0]["url"], kind="artist")
                 years, born = poster_meta.designer_facts(self._fetch_text(url))
                 meta.update({key: value for key, value in (("designer_years", years), ("designer_born", born)) if value})
             except TaskCancelled:

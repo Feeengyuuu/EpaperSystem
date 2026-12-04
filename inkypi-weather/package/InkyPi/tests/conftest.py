@@ -214,3 +214,13 @@ def tmp_path(request, tmp_path_factory):
 
 def pytest_sessionfinish(session):
     sweep_stale(session.config.stash.get(_KNOWN_ROOTS, (TEST_TMP_ROOT,)))
+
+
+@pytest.fixture(autouse=True)
+def _lol_schedules_kept_per_test(tmp_path_factory, monkeypatch):
+    """The Sports Dashboard keeps each league's schedule answer between renders. Kept beside the
+    code, one test's answer would be the next test's schedule."""
+    from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+
+    folder = tmp_path_factory.mktemp("lol-schedules")
+    monkeypatch.setattr(SportsDashboard, "_lol_schedule_dir", lambda self: folder)
