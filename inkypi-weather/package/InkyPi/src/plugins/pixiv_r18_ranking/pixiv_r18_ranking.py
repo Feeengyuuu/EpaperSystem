@@ -41,6 +41,8 @@ from plugins.pixiv_r18_ranking.presentation_bank import (
     settings_key,
     validate_pixiv_media_target,
 )
+from runtime.long_task_executor import current_task_context
+from runtime.refresh_contracts import TaskCancelled
 from security.ssrf import get_ssrf_policy
 from utils.app_utils import get_base_ui_font
 from utils.safe_image import ImageLimits, safe_open_image
@@ -311,6 +313,8 @@ class PixivR18Ranking(BasePlugin):
                 # Two or three portraits side by side.
                 return self._compose_strip(images, dimensions, settings)
             return self._fit_image(images[0], dimensions, settings, group[0])
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.exception("Pixiv R-18 ranking plugin failed: %s", exc)
             return self._fallback_image(dimensions, "Pixiv R-18", "Ranking unavailable")
@@ -359,6 +363,8 @@ class PixivR18Ranking(BasePlugin):
                     cookie,
                     deadline=acquisition_deadline,
                 )
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 raise RuntimeError("Pixiv ranking source is unavailable") from exc
             provenance = _resolution_provenance(resolution)
@@ -400,6 +406,8 @@ class PixivR18Ranking(BasePlugin):
                         cookie,
                         deadline=acquisition_deadline,
                     )
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     provider_error = exc
                     provider_status = "error"
@@ -470,7 +478,7 @@ class PixivR18Ranking(BasePlugin):
         if current is None:
             current = bank.ensure_current(document, profile, ready, self._fit_mode(settings))
         else:
-            bank.selection_records(profile, current, load_media=True)
+            bank.checked_selection_records(profile, current)
         image = self._render_bank_selection(bank, profile, current, dimensions, settings)
         if requested_r18 and str(provenance.get("content_rating") or "").lower() != "r18":
             source_provenance = SourceProvenance.LOCAL_FALLBACK
@@ -495,7 +503,7 @@ class PixivR18Ranking(BasePlugin):
         protected_changed = False
         for record in bank.protected_records(profile):
             try:
-                bank.load_media(record, allow_stale=True)
+                bank.check_media(record, allow_stale=True)
             except RuntimeError as media_error:
                 try:
                     self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
@@ -519,6 +527,8 @@ class PixivR18Ranking(BasePlugin):
                     )
                     protected_changed = True
                 except PixivPresentationBankCapacityDeferred:
+                    raise
+                except TaskCancelled:
                     raise
                 except Exception as recovery_error:
                     raise RuntimeError("Pixiv protected media recovery failed") from recovery_error
@@ -596,6 +606,8 @@ class PixivR18Ranking(BasePlugin):
                     )
                 except PixivPresentationBankCapacityDeferred:
                     raise
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.warning("Pixiv bank candidate failed for %s: %s", item["illust_id"], exc)
                     continue
@@ -614,6 +626,8 @@ class PixivR18Ranking(BasePlugin):
                     page,
                     deadline=deadline,
                 )
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("Pixiv ranking refill page %s failed: %s", page, exc)
                 break
@@ -949,6 +963,8 @@ class PixivR18Ranking(BasePlugin):
                     if image_path:
                         item["image_path"] = str(image_path)
                         usable.append(item)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     errors.append(f"{illust_id}: {exc}")
                     logger.warning("Could not cache Pixiv ranking item %s: %s", illust_id, exc)
@@ -958,6 +974,8 @@ class PixivR18Ranking(BasePlugin):
             page += 1
             try:
                 page_items = self._fetch_ranking_page(mode, eff_cookie, page)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 errors.append(f"page {page} ({mode}): {exc}")
                 logger.warning("Pixiv ranking page %s fetch failed: %s", page, exc)
@@ -1014,6 +1032,8 @@ class PixivR18Ranking(BasePlugin):
                             deadline=deadline,
                         ),
                     }
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "Pixiv R-18 ranking '%s' fetch failed (cookie expired or invalid?); "
@@ -1258,8 +1278,6 @@ class PixivR18Ranking(BasePlugin):
         try:
             with temp_file:
                 temp_file.write(payload)
-                temp_file.flush()
-                os.fsync(temp_file.fileno())
             self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
             os.chmod(tmp_path, 0o600)
             self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
@@ -1335,6 +1353,9 @@ class PixivR18Ranking(BasePlugin):
         )
 
     def _remaining_data_timeout(self, deadline, configured):
+        context = current_task_context()
+        if context is not None:
+            context.raise_if_cancelled()
         return _remaining_timeout(deadline, self._monotonic, configured)
 
     def _monotonic(self):

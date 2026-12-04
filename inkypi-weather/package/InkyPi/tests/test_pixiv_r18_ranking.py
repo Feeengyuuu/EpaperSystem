@@ -3487,3 +3487,134 @@ def test_state_actual_replace_crossing_deadline_restores_old_bytes_and_document(
 
 def test_live_data_budget_allows_pi_media_download_after_ranking_fetch():
     assert pixiv_mod.MAX_DATA_SECONDS == 90
+
+
+def _count_bank_decodes(monkeypatch):
+    import plugins.pixiv_r18_ranking.presentation_bank as bank_mod
+
+    decoded = []
+    real_open = bank_mod.safe_open_image
+
+    def counting_open(payload, **kwargs):
+        decoded.append(len(payload))
+        return real_open(payload, **kwargs)
+
+    monkeypatch.setattr(bank_mod, "safe_open_image", counting_open)
+    return decoded
+
+
+def test_full_bank_refresh_checks_each_stored_picture_once(tmp_path, monkeypatch):
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    settings = bound_settings()
+    monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
+    monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc))
+    _bank, _document, _profile, current = warm_bank(tmp_path)
+    monkeypatch.setattr(
+        plugin,
+        "_resolve_ranking_with_provenance",
+        lambda *_args, **_kwargs: pytest.fail("full same-day bank refetched ranking"),
+    )
+    decoded = _count_bank_decodes(monkeypatch)
+
+    image = plugin.generate_image(settings, DummyDeviceConfig())
+
+    assert image.size == (800, 480)
+    # Every stored picture is decoded once to check it; the shown ones once more to draw them.
+    assert len(decoded) == 24 + len(current["record_keys"])
+
+
+def test_bank_checks_a_picture_again_after_its_file_changes(tmp_path, monkeypatch):
+    warm_bank(tmp_path, count=4)
+    bank = make_presentation_bank(tmp_path)
+    _document, profile = bank.load_warm()
+    decoded = _count_bank_decodes(monkeypatch)
+
+    assert len(bank.ready_records(profile, prune=False)) == 4
+    assert len(bank.ready_records(profile, prune=False)) == 4
+    assert len(bank.checked_selection_records(profile, profile["current_selection"])) >= 1
+    assert len(decoded) == 4
+
+    # A file that changed is read again, and one that no longer decodes drops out.
+    protected = {key for key in profile["current_selection"]["record_keys"]}
+    victim = next(record for record in profile["records"] if record["record_key"] not in protected)
+    bank.media.path(victim["media_key"], suffix=".png").write_bytes(b"not a png")
+
+    ready = bank.ready_records(profile, prune=False)
+    assert victim["record_key"] not in {record["record_key"] for record in ready} and len(ready) == 3
+    with pytest.raises(RuntimeError):
+        bank.check_media(victim, allow_stale=True)
+
+    # Loading a picture to draw it always decodes it.
+    before = len(decoded)
+    bank.selection_records(profile, profile["current_selection"], load_media=True)
+    assert len(decoded) == before + len(profile["current_selection"]["record_keys"])
+
+
+def test_download_to_temp_writes_the_payload_without_forcing_it_to_disk(tmp_path, monkeypatch):
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    monkeypatch.setattr(plugin, "_download_media_bytes", lambda *_args, **_kwargs: b"image-bytes")
+    monkeypatch.setattr(pixiv_mod.os, "fsync", lambda *_args: pytest.fail("temporary download was fsynced"))
+    original_named_temp = pixiv_mod.tempfile.NamedTemporaryFile
+
+    def named_temp(*args, **kwargs):
+        kwargs["dir"] = tmp_path
+        return original_named_temp(*args, **kwargs)
+
+    monkeypatch.setattr(pixiv_mod.tempfile, "NamedTemporaryFile", named_temp)
+
+    path = plugin._download_to_temp("https://i.pximg.net/image.jpg")
+
+    assert path.parent == tmp_path and path.suffix == ".jpg"
+    assert path.read_bytes() == b"image-bytes"
+
+
+def _cancelled_context():
+    import threading
+
+    context = TaskContext(threading.Event(), time.monotonic() + 600, time.monotonic)
+    context.cancel_event.set()
+    return context
+
+
+def test_data_timeout_raises_when_the_task_is_cancelled(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+
+    assert plugin._remaining_data_timeout(None, 5) == 5
+
+    monkeypatch.setattr(pixiv_mod, "current_task_context", _cancelled_context)
+    with pytest.raises(TaskCancelled):
+        plugin._remaining_data_timeout(None, 5)
+
+
+def test_cancellation_is_not_taken_for_a_rejected_r18_cookie_or_a_failed_candidate(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    fetched = []
+
+    def cancelled(mode, *_args, **_kwargs):
+        fetched.append(mode)
+        raise TaskCancelled("task was canceled")
+
+    monkeypatch.setattr(plugin, "_fetch_ranking_page_with_deadline", cancelled)
+
+    with pytest.raises(TaskCancelled):
+        plugin._resolve_ranking_with_provenance("day_r18", "cookie")
+    assert len(fetched) == 1
+
+    bank, _document, profile, _current = warm_bank(tmp_path, count=2)
+    downloads = []
+
+    def cancelled_download(*_args, **_kwargs):
+        downloads.append(1)
+        raise TaskCancelled("task was canceled")
+
+    monkeypatch.setattr(plugin, "_download_ranking_item_source_image", cancelled_download)
+    resolution = {"items": [make_ranking_item(illust_id=str(900 + index)) for index in range(3)],
+                  "effective_mode": "daily_r18", "content_rating": "r18"}
+
+    with pytest.raises(TaskCancelled):
+        plugin._refill_presentation_bank(bank, profile, resolution, (800, 480))
+    assert len(downloads) == 1
