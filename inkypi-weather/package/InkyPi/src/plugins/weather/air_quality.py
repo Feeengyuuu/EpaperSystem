@@ -35,7 +35,6 @@ BREAKPOINTS = {
 _DECIMALS = {"pm2_5": 1, "pm10": 0, "o3": 0, "no2": 0, "so2": 0, "co": 1}
 # ug/m3 -> ppb at 25 degC and 1 atm (24.45 / molar mass); CO goes on to ppm.
 _UGM3_PER_PPB = {"o3": 48.00 / 24.45, "no2": 46.01 / 24.45, "so2": 64.07 / 24.45, "co": 28.01 / 24.45}
-POLLUTANT_NAMES = {"pm2_5": "PM2.5", "pm10": "PM10", "o3": "O3", "no2": "NO2", "so2": "SO2", "co": "CO"}
 
 
 def category(aqi):

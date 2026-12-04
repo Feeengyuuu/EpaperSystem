@@ -1101,3 +1101,54 @@ def test_openweather_stale_auxiliary_cache_marks_whole_render_stale(monkeypatch)
 
     assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
     assert image.info["inkypi_skip_cache"] is True
+
+
+def test_a_cancelled_weather_fetch_is_not_reported_as_a_provider_failure():
+    plugin = _plugin()
+
+    def cancelled(*_args):
+        raise TaskCancelled("stop")
+
+    plugin.get_weather_data = cancelled
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(_settings(), FakeDeviceConfig())
+
+
+def test_openweather_without_visibility_shows_it_as_unknown():
+    plugin = _plugin()
+    _fixed_now(plugin, datetime(2026, 7, 12, 12, 0, tzinfo=timezone(timedelta(hours=-7))))
+    current = {"wind_speed": 2, "wind_deg": 90, "humidity": 50, "pressure": 1015, "uvi": 1}
+
+    def visibility(units, **extra):
+        points = plugin.parse_data_points({"current": {**current, **extra}}, {}, pytz.timezone("America/Los_Angeles"),
+                                          units, "24h")
+        return next(point for point in points if point["label"] == "Visibility")["measurement"]
+
+    assert visibility("metric") == visibility("imperial") == visibility("metric", visibility=None) == "N/A"
+    assert visibility("metric", visibility=4200) == "4.2"
+    assert visibility("imperial", visibility=16090) == "≥10.0"
+
+
+def test_a_stale_openweather_entry_is_not_rewritten_at_each_failed_refresh(monkeypatch, tmp_path):
+    plugin = _plugin()
+    monkeypatch.setenv("OPENWEATHER_CACHE_DIR", str(tmp_path))
+    url = "https://example.test/weather"
+    path = plugin._cache_path_for_url(str(tmp_path), "onecall", url)
+    payload = _openweather_payload()
+    plugin._write_json_file(path, {"fetched_at": "2026-07-10T12:00:00+00:00", "stale": False, "data": payload})
+    monkeypatch.setattr(
+        weather_module,
+        "get_http_session",
+        lambda: SimpleNamespace(get=lambda *_a, **_k: (_ for _ in ()).throw(requests.ConnectionError("offline"))),
+    )
+    writes = []
+    write = plugin._write_json_file
+    plugin._write_json_file = lambda target, data: writes.append(target) or write(target, data)
+
+    for _attempt in range(3):
+        assert plugin._request_openweather_json(url, "onecall", 0) == payload
+        assert plugin._openweather_request_metadata["onecall"]["stale"] is True
+
+    # The first failure marks the entry stale on disk; the later ones find it so.
+    assert writes == [path]
+    assert json.loads(Path(path).read_text(encoding="utf-8"))["stale"] is True

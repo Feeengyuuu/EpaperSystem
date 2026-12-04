@@ -14,6 +14,7 @@ import math
 from plugins.context_cache import write_context
 from plugins.weather import air_quality
 from plugins.weather.modern_view import build_view
+from runtime.refresh_contracts import TaskCancelled
 from utils.theme_utils import (
     EFFECTIVE_THEME_CONTEXT_INFO_KEY,
     apply_theme_to_plugin_settings,
@@ -223,6 +224,8 @@ class Weather(BasePlugin):
                 raise RuntimeError(f"Unknown weather provider: {weather_provider}")
 
             template_params['title'] = title
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.error(f"{weather_provider} request failed: {str(e)}")
             raise RuntimeError(f"{weather_provider} request failure, please check logs.")
@@ -933,17 +936,21 @@ class Weather(BasePlugin):
         })
 
         visibility = weather.get('current', {}).get("visibility")
-        if units == "imperial":
-            # convert from m to mi
-            visibility /= 1609.
-            at_max_visibility = visibility >= 6.2
+        if not isinstance(visibility, (int, float)):
+            # The provider leaves visibility out at times.
+            visibility_str = "N/A"
         else:
-            # convert from m to km
-            visibility /= 1000.
-            at_max_visibility = visibility >= 10
-        visibility_str = f"{visibility:.1f}"
-        if at_max_visibility:
-            visibility_str = u"\u2265" + visibility_str
+            if units == "imperial":
+                # convert from m to mi
+                visibility /= 1609.
+                at_max_visibility = visibility >= 6.2
+            else:
+                # convert from m to km
+                visibility /= 1000.
+                at_max_visibility = visibility >= 10
+            visibility_str = f"{visibility:.1f}"
+            if at_max_visibility:
+                visibility_str = u"\u2265" + visibility_str
         data_points.append({
             "label": "Visibility",
             "measurement": visibility_str,
@@ -1197,8 +1204,10 @@ class Weather(BasePlugin):
     def _use_stale_cache_or_raise(self, cache_path, entry, message, namespace):
         if entry:
             logger.warning(f"{message}; using cached OpenWeather data.")
-            entry["stale"] = True
-            self._write_json_file(cache_path, entry)
+            # An entry already marked stale by an earlier failure is on disk as it is.
+            if entry.get("stale") is not True:
+                entry["stale"] = True
+                self._write_json_file(cache_path, entry)
             self._remember_openweather_request(namespace, entry)
             return entry["data"]
         raise RuntimeError(message)
