@@ -8,6 +8,7 @@ import math
 import os
 import random
 import re
+import stat
 import time
 import urllib.parse
 from contextvars import ContextVar
@@ -62,6 +63,10 @@ RANK_EMBLEM_TIERS = {"iron", "bronze", "silver", "gold", "platinum", "emerald", 
 _ALLOW_PROVIDER_MEDIA = ContextVar("lol_info_allow_provider_media", default=True)
 # Files of the cache that hold what all players' data has in common, named by content.
 SHARED_FILE_NAME = re.compile(r"shared_[a-z_]+_[0-9a-f]{16}\.json")
+SKIN_CATALOGUE_FILE = "communitydragon_skins_latest.json"
+# Which stored skin pool was built from which state of the catalogue file, per set of inputs.
+SKIN_POOL_SOURCE_FILE = "skin_art_shared_source.json"
+SKIN_POOL_SOURCE_LIMIT = 4
 LOCAL_ASSET_IMAGE_LIMITS = ImageLimits(
     max_bytes=2 * 1024 * 1024,
     max_width=1024,
@@ -304,10 +309,10 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
 
         mastery_summaries = [self._mastery_summary(item, champions) for item in mastery]
         featured_champions = self._featured_champions(mastery_summaries, matches)
-        featured_skins, shared_skins = self._skin_art_parts(featured_champions, champions, settings)
+        featured_skins = self._featured_skin_art(featured_champions, champions)
         # What every player's page uses alike is kept in one file each; this player's data names them.
-        skins_file = self._store_shared("skin_art", shared_skins)
         champions_file = self._store_shared("champions", champions)
+        skins_file, shared_skins = self._shared_skin_art(champions, champions_file, settings)
         ranked = self._best_rank(leagues)
         return {
             "source": self._match_source_label(match_source_counts),
@@ -739,10 +744,16 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
     def _skin_art_parts(self, featured_champions, champions, settings=None, max_per_champion=5):
         """The skins of one player's featured champions, and the skins that are the same for every
         player: the owned and latest ones followed by the whole catalogue."""
+        if not (champions or {}).get("version"):
+            return [], []
+        return (self._featured_skin_art(featured_champions, champions, max_per_champion),
+                self._shared_skin_art_pool(champions, settings))
+
+    def _featured_skin_art(self, featured_champions, champions, max_per_champion=5):
+        """The skins of one player's featured champions."""
         version = (champions or {}).get("version") or ""
         if not version:
-            return [], []
-        settings = settings or {}
+            return []
         featured_pool = []
         for champion in (featured_champions or [])[:5]:
             champion_key = str(champion.get("champion_key") or "").strip()
@@ -782,6 +793,14 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
                     "mastery_points": champion.get("mastery_points") or 0,
                     "recent_games": champion.get("recent_games") or 0,
                 })
+        return featured_pool
+
+    def _shared_skin_art_pool(self, champions, settings=None):
+        """The skins that are the same for every player: the owned and latest ones followed by the
+        whole catalogue."""
+        if not (champions or {}).get("version"):
+            return []
+        settings = settings or {}
         owned_refs = self._skin_ref_tokens(settings.get("ownedSkinIds"))
         include_latest = self._enabled(settings.get("includeLatestSkins"), default=bool(settings))
         latest_count = self._bounded_int(settings.get("latestSkinCount"), 8, 0, 24)
@@ -795,10 +814,76 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         owned_pool = self._owned_skin_art_pool(owned_refs, catalog, champions)
         latest_pool = self._latest_skin_art_pool(catalog, champions, latest_count) if include_latest and latest_count > 0 else []
         catalog_pool = self._all_skin_art_pool(catalog, champions)
-        return featured_pool, self._dedupe_skin_art_pool(owned_pool + latest_pool + catalog_pool)
+        return self._dedupe_skin_art_pool(owned_pool + latest_pool + catalog_pool)
+
+    def _shared_skin_art(self, champions, champions_file, settings):
+        """The name of the stored pool of skins every player shares, with the pool itself when it
+        had to be built (None when the stored one is reused).
+
+        The stored pool is reused without reading the catalogue while the catalogue file has the
+        size and time it had when the pool was built from it, is no older than the configured
+        hours, and the champion table and skin settings are the same; anything else builds the
+        pool again."""
+        settings = settings or {}
+        cache_dir = self._cache_dir()
+        source_path = cache_dir / SKIN_CATALOGUE_FILE
+        memo_path = cache_dir / SKIN_POOL_SOURCE_FILE
+        key = self._skin_pool_inputs_key(champions_file, settings)
+        memo = {}
+        if key:
+            touch_in_use(memo_path)
+            memo = self._read_json(memo_path, {})
+            memo = memo if isinstance(memo, dict) else {}
+            entry = memo.get(key)
+            source = self._file_identity(source_path)
+            cache_hours = self._bounded_int(settings.get("latestSkinCacheHours"), 6, 1, 168)
+            if (
+                isinstance(entry, dict)
+                and source is not None
+                and entry.get("source") == list(source)
+                and time.time() - source[1] / 1e9 < cache_hours * 60 * 60
+                and not self._enabled(settings.get("forceRefresh"), default=False)
+                and SHARED_FILE_NAME.fullmatch(str(entry.get("shared") or ""))
+                and (cache_dir / entry["shared"]).is_file()
+            ):
+                touch_in_use(cache_dir / entry["shared"])
+                return entry["shared"], None
+        pool = self._shared_skin_art_pool(champions, settings)
+        name = self._store_shared("skin_art", pool)
+        # The catalogue file is written when it is fetched, so its state now is what the pool was built from.
+        source = self._file_identity(source_path)
+        if key and name and source is not None:
+            memo.pop(key, None)
+            memo[key] = {"source": list(source), "shared": name}
+            for old_key in list(memo)[:-SKIN_POOL_SOURCE_LIMIT]:
+                del memo[old_key]
+            try:
+                self._write_text(memo_path, json.dumps(memo, separators=(",", ":")))
+            except OSError as exc:
+                logger.warning("LoL skin pool source not recorded: %s", exc)
+        return name, pool
+
+    def _skin_pool_inputs_key(self, champions_file, settings):
+        """One key for everything but the catalogue that the shared skin pool is built from ("" when
+        the champion table has no stored name to stand for it)."""
+        if not champions_file:
+            return ""
+        include_latest = self._enabled(settings.get("includeLatestSkins"), default=bool(settings))
+        parts = [STYLE_VERSION, champions_file, self._skin_ref_tokens(settings.get("ownedSkinIds")),
+                 include_latest, self._bounded_int(settings.get("latestSkinCount"), 8, 0, 24)]
+        return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _file_identity(path):
+        """A regular file's size and time in nanoseconds, or None when it is not there."""
+        try:
+            info = Path(path).stat()
+        except OSError:
+            return None
+        return (info.st_size, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) else None
 
     def _communitydragon_skins(self, cache_hours=6, force_refresh=False):
-        cache_path = self._cache_dir() / "communitydragon_skins_latest.json"
+        cache_path = self._cache_dir() / SKIN_CATALOGUE_FILE
         cache = self._read_json(cache_path, {})
         if (
             not force_refresh

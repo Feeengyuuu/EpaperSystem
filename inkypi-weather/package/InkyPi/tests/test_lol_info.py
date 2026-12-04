@@ -1029,3 +1029,113 @@ def test_reading_a_shared_file_counts_it_as_in_use(tmp_path, monkeypatch):
     plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
     assert [path.read_bytes() for path in paths] == before
     assert all(path.stat().st_mtime > old + 24 * 60 * 60 for path in paths)
+
+
+class _CatalogueSession(_RiotSession):
+    """The Riot answers of ``_RiotSession`` plus the CommunityDragon skin catalogue."""
+
+    def __init__(self, mastered, records):
+        super().__init__(mastered)
+        self.records = records
+        self.catalogue_fetches = 0
+
+    def get(self, url, **kwargs):
+        if url == lol_info_module.CDRAGON_SKINS_URL:
+            self.catalogue_fetches += 1
+            return _RiotResponse(list(self.records))
+        return super().get(url, **kwargs)
+
+
+def _stored_catalogue_plugin(tmp_path, monkeypatch):
+    """A plugin whose catalogue comes from the network and its file, with every reading counted."""
+    plugin, champions, _size = _catalogue_plugin(tmp_path, monkeypatch, champion_count=6, skins_per_champion=3)
+    records = plugin._communitydragon_skins()
+    del plugin._communitydragon_skins
+    session = _CatalogueSession({"Faker": 3, "Chovy": 5}, records)
+    monkeypatch.setattr(lol_info_module, "get_http_session", lambda: session)
+    readings = []
+    read_catalogue = plugin._communitydragon_skins
+
+    def counted(**kwargs):
+        readings.append(kwargs)
+        return read_catalogue(**kwargs)
+
+    plugin._communitydragon_skins = counted
+    return plugin, champions, session, readings
+
+
+def test_an_unchanged_catalogue_is_not_read_again_for_the_next_player(tmp_path, monkeypatch):
+    plugin, _champions, session, readings = _stored_catalogue_plugin(tmp_path, monkeypatch)
+
+    faker = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    pool_path = tmp_path / faker["skin_art_shared"]
+    stored = pool_path.read_bytes()
+    old = time.time() - 3 * 24 * 60 * 60
+    os.utime(pool_path, (old, old))
+    chovy = plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
+
+    assert chovy["skin_art_shared"] == faker["skin_art_shared"]
+    assert (len(readings), session.catalogue_fetches) == (1, 1)
+    # The reused file is left as it is and counted as used.
+    assert pool_path.read_bytes() == stored
+    assert pool_path.stat().st_mtime > old + 24 * 60 * 60
+    assert [item["id"] for item in chovy["skin_art_pool"]] == ["Champ5:1"]
+
+
+def test_a_changed_catalogue_file_builds_the_skin_pool_again(tmp_path, monkeypatch):
+    plugin, _champions, session, readings = _stored_catalogue_plugin(tmp_path, monkeypatch)
+    first = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    catalogue = tmp_path / lol_info_module.SKIN_CATALOGUE_FILE
+    kept = json.loads(catalogue.read_text(encoding="utf-8"))
+    kept["records"] = kept["records"][:-1]
+    catalogue.write_text(json.dumps(kept), encoding="utf-8")
+
+    second = plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
+
+    assert len(readings) == 2 and session.catalogue_fetches == 1
+    assert second["skin_art_shared"] != first["skin_art_shared"]
+    assert len(json.loads((tmp_path / second["skin_art_shared"]).read_text(encoding="utf-8"))) == len(kept["records"])
+    # The new pool is the one reused from then on.
+    third = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    assert third["skin_art_shared"] == second["skin_art_shared"] and len(readings) == 2
+
+
+def test_the_skin_pool_is_built_again_when_its_file_settings_or_champions_differ(tmp_path, monkeypatch):
+    plugin, champions, _session, readings = _stored_catalogue_plugin(tmp_path, monkeypatch)
+    first = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+
+    (tmp_path / first["skin_art_shared"]).unlink()
+    again = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    assert again["skin_art_shared"] == first["skin_art_shared"] and len(readings) == 2
+    assert (tmp_path / first["skin_art_shared"]).is_file()
+
+    owned = plugin._fetch_dashboard_data({**_player_settings("Faker"), "ownedSkinIds": "Champ2:3"}, FakeDeviceConfig())
+    assert len(readings) == 3
+    assert json.loads((tmp_path / owned["skin_art_shared"]).read_text(encoding="utf-8"))[0]["pool_source"] == "owned"
+    # Both sets of settings keep their own stored pool.
+    plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
+    assert len(readings) == 3
+
+    renamed = json.loads(json.dumps(champions))
+    renamed["by_key"]["2"]["name"] = "新名字"
+    plugin._dragon_champions = lambda: renamed
+    changed = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    assert len(readings) == 4 and changed["skin_art_shared"] != first["skin_art_shared"]
+
+
+def test_an_old_or_force_refreshed_catalogue_is_fetched_and_read_again(tmp_path, monkeypatch):
+    plugin, _champions, session, readings = _stored_catalogue_plugin(tmp_path, monkeypatch)
+    plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    catalogue = tmp_path / lol_info_module.SKIN_CATALOGUE_FILE
+
+    plugin._fetch_dashboard_data({**_player_settings("Faker"), "forceRefresh": "true"}, FakeDeviceConfig())
+    assert (len(readings), session.catalogue_fetches) == (2, 2)
+
+    aged = json.loads(catalogue.read_text(encoding="utf-8"))
+    aged["updated_ts"] -= 7 * 60 * 60
+    catalogue.write_text(json.dumps(aged), encoding="utf-8")
+    os.utime(catalogue, (aged["updated_ts"], aged["updated_ts"]))
+    plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    assert (len(readings), session.catalogue_fetches) == (3, 3)
+    plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
+    assert (len(readings), session.catalogue_fetches) == (3, 3)
