@@ -87,10 +87,8 @@ def _cached_photo(namespace, candidate):
         path = namespace.get_path(key, suffix=PHOTO_SUFFIX)
         if path is None:
             return None
-        # The header alone tells an image from a damaged file; the page decodes it when it draws.
-        with Image.open(path) as stored:
-            if min(stored.size) <= 0:
-                return None
+        # A damaged file is rejected here and downloaded again; the page decodes it when it draws.
+        safe_open_image(path.read_bytes(), limits=PHOTO_LIMITS).close()
         return CachedLaunchPhoto(
             None,
             key,
