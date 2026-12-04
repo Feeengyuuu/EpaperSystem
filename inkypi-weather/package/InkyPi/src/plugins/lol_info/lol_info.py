@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import random
+import re
 import time
 import urllib.parse
 from contextvars import ContextVar
@@ -24,6 +25,7 @@ from plugins.base_plugin.render_provenance import SourceProvenance, attach_sourc
 from plugins.context_cache import write_context
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import coerce_bool, get_base_ui_font
+from utils.cache_manager import touch_in_use
 from utils.http_client import get_http_session
 from utils.image_utils import text_width
 from utils.safe_image import ImageLimits, safe_open_image, safe_open_image_response
@@ -58,6 +60,8 @@ LOL_LOGO_FILE = "league-of-legends-logo.png"
 RIOT_LOGO_FILE = "riot-games-logo.png"
 RANK_EMBLEM_TIERS = {"iron", "bronze", "silver", "gold", "platinum", "emerald", "diamond", "master", "grandmaster", "challenger"}
 _ALLOW_PROVIDER_MEDIA = ContextVar("lol_info_allow_provider_media", default=True)
+# Files of the cache that hold what all players' data has in common, named by content.
+SHARED_FILE_NAME = re.compile(r"shared_[a-z_]+_[0-9a-f]{16}\.json")
 LOCAL_ASSET_IMAGE_LIMITS = ImageLimits(
     max_bytes=2 * 1024 * 1024,
     max_width=1024,
@@ -300,7 +304,10 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
 
         mastery_summaries = [self._mastery_summary(item, champions) for item in mastery]
         featured_champions = self._featured_champions(mastery_summaries, matches)
-        skin_art_pool = self._skin_art_pool(featured_champions, champions, settings)
+        featured_skins, shared_skins = self._skin_art_parts(featured_champions, champions, settings)
+        # What every player's page uses alike is kept in one file each; this player's data names them.
+        skins_file = self._store_shared("skin_art", shared_skins)
+        champions_file = self._store_shared("champions", champions)
         ranked = self._best_rank(leagues)
         return {
             "source": self._match_source_label(match_source_counts),
@@ -315,12 +322,14 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
             "matches": matches,
             "match_source_counts": match_source_counts,
             "featured_champions": featured_champions,
-            "skin_art_pool": skin_art_pool,
+            "skin_art_pool": featured_skins if skins_file else self._merged_skin_art_pool(featured_skins, shared_skins),
+            "skin_art_shared": skins_file,
             "summary": self._recent_summary(matches),
             "match_history_status": self._match_history_status(matches, summoner),
             "challenge_points": self._challenge_points(challenge_data),
             "active_game": active_game,
-            "champions": champions,
+            "champions": {} if champions_file else champions,
+            "champions_shared": champions_file,
         }
 
     def _match_summary(self, detail, puuid, champions):
@@ -717,9 +726,22 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         )[:limit]
 
     def _skin_art_pool(self, featured_champions, champions, settings=None, max_per_champion=5):
+        return self._merged_skin_art_pool(
+            *self._skin_art_parts(featured_champions, champions, settings, max_per_champion))
+
+    def _merged_skin_art_pool(self, featured, shared):
+        """One pool in showing order: owned and latest skins, the player's featured ones, then the
+        rest of the catalogue."""
+        lead = [item for item in shared or [] if item.get("pool_source") != "catalog"]
+        rest = [item for item in shared or [] if item.get("pool_source") == "catalog"]
+        return self._dedupe_skin_art_pool(lead + list(featured or []) + rest)
+
+    def _skin_art_parts(self, featured_champions, champions, settings=None, max_per_champion=5):
+        """The skins of one player's featured champions, and the skins that are the same for every
+        player: the owned and latest ones followed by the whole catalogue."""
         version = (champions or {}).get("version") or ""
         if not version:
-            return []
+            return [], []
         settings = settings or {}
         featured_pool = []
         for champion in (featured_champions or [])[:5]:
@@ -773,7 +795,7 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         owned_pool = self._owned_skin_art_pool(owned_refs, catalog, champions)
         latest_pool = self._latest_skin_art_pool(catalog, champions, latest_count) if include_latest and latest_count > 0 else []
         catalog_pool = self._all_skin_art_pool(catalog, champions)
-        return self._dedupe_skin_art_pool(owned_pool + latest_pool + featured_pool + catalog_pool)
+        return featured_pool, self._dedupe_skin_art_pool(owned_pool + latest_pool + catalog_pool)
 
     def _communitydragon_skins(self, cache_hours=6, force_refresh=False):
         cache_path = self._cache_dir() / "communitydragon_skins_latest.json"
@@ -1342,7 +1364,10 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
         return image
 
     def _choose_skin_art(self, data):
-        pool = [item for item in (data.get("skin_art_pool") or []) if item.get("id") and item.get("splash_url")]
+        pool = data.get("skin_art_pool") or []
+        if data.get("skin_art_shared"):
+            pool = self._merged_skin_art_pool(pool, self._read_shared(data["skin_art_shared"], []))
+        pool = [item for item in pool if item.get("id") and item.get("splash_url")]
         if not pool:
             return None
         if len(pool) == 1:
@@ -1679,11 +1704,51 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
             logger.warning("Failed reading LoLInfo cache %s: %s", path, exc)
         return default
 
+    def _data_champions(self, data):
+        """The champion table a player's data was built with: held in the data, or in the shared
+        file the data names."""
+        champions = data.get("champions")
+        if isinstance(champions, dict) and champions:
+            return champions
+        return self._read_shared(data.get("champions_shared"), {})
+
+    def _store_shared(self, kind, value):
+        """Keep one copy of a document that every player's cached data uses, in a file named by its
+        content, and return the file's name ("" when there is nothing to keep or it cannot be
+        written). A file already there is counted as just used."""
+        if not value:
+            return ""
+        try:
+            text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            name = f"shared_{kind}_{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}.json"
+            path = self._cache_dir() / name
+            if path.exists():
+                touch_in_use(path)
+            else:
+                self._write_text(path, text)
+            return name
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("LoL shared %s not stored: %s", kind, exc)
+            return ""
+
+    def _read_shared(self, name, default):
+        """The document ``_store_shared`` kept under ``name``, counted as just used; ``default``
+        for a missing or unreadable file, a document of another type, or any other name."""
+        if not SHARED_FILE_NAME.fullmatch(str(name or "")):
+            return default
+        path = self._cache_dir() / name
+        touch_in_use(path)
+        value = self._read_json(path, default)
+        return value if isinstance(value, type(default)) else default
+
     def _write_json(self, path, payload):
+        self._write_text(path, json.dumps(payload, ensure_ascii=False, indent=2))
+
+    def _write_text(self, path, text):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(text, encoding="utf-8")
         try:
             tmp.replace(path)
         except PermissionError:

@@ -676,7 +676,7 @@ class ProRenderMixin:
                 self._draw_lol_ranked_row(image, draw, match, (x0, y, x1), colors, fonts)
                 y += 24
         room = (x0, y + 6, x1, y1)
-        champions = data.get("champions") or {}
+        champions = self._data_champions(data)
         if series and self._draw_lol_series_card(image, draw, series, champions, room, colors, fonts):
             return
         if matches and self._draw_lol_ranked_card(image, draw, matches[0], champions, room, colors, fonts):

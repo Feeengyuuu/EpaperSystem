@@ -1,4 +1,5 @@
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -896,3 +897,135 @@ def test_rank_emblem_url_uses_communitydragon_shared_image(tmp_path):
 
     assert url == "https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-shared-components/global/default/images/grandmaster.png"
     assert plugin._rank_emblem_url({"tier": "UNRANKED"}) == ""
+
+
+class _RiotResponse:
+    def __init__(self, payload):
+        self.status_code = 200 if payload is not None else 404
+        self._payload = payload
+
+    def raise_for_status(self):
+        if self.status_code != 200:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def json(self):
+        return self._payload
+
+
+class _RiotSession:
+    """An account with one mastered champion per Riot ID; every other endpoint has nothing."""
+
+    def __init__(self, mastered):
+        self.mastered = mastered
+
+    def get(self, url, **_kwargs):
+        if "/riot/account/" in url:
+            name = url.rsplit("/", 2)[1]
+            return _RiotResponse({"puuid": f"puuid-{name}", "gameName": name, "tagLine": "KR1"})
+        if "/champion-masteries/" in url:
+            name = url.split("/by-puuid/puuid-")[1].split("/")[0]
+            return _RiotResponse([{"championId": self.mastered[name], "championLevel": 7, "championPoints": 900}])
+        return _RiotResponse(None)
+
+
+def _catalogue_plugin(tmp_path, monkeypatch, champion_count=40, skins_per_champion=6):
+    plugin = make_plugin(tmp_path)
+    by_key = {
+        str(number): {"id": f"Champ{number}", "key": str(number), "name": f"英雄{number}", "title": "称号",
+                      "icon_url": f"https://example.test/16.21.1/img/champion/Champ{number}.png"}
+        for number in range(1, champion_count + 1)
+    }
+    champions = {"version": "16.21.1", "by_key": by_key,
+                 "by_id": {row["id"].lower(): row for row in by_key.values()}, "profile_icon_base": ""}
+    records = [
+        {"id": number * 1000 + skin, "championId": number, "name": f"Skin {number}-{skin}",
+         "releaseDate": f"2026-{1 + number % 12:02d}-{1 + skin:02d}",
+         "splashPath": f"/lol-game-data/assets/ASSETS/Characters/Champ{number}/Skins/Skin{skin}/splash.jpg"}
+        for number in range(1, champion_count + 1) for skin in range(1, skins_per_champion + 1)
+    ]
+    plugin._dragon_champions = lambda: champions
+    plugin._communitydragon_skins = lambda **_kwargs: records
+    plugin._dragon_champion_detail = lambda champion_key, version: {
+        "skins": [{"name": "default", "num": 0}, {"name": f"{champion_key} One", "num": 1}]}
+    monkeypatch.setattr(lol_info_module, "get_http_session", lambda: _RiotSession({"Faker": 3, "Chovy": 7}))
+    return plugin, champions, len(records)
+
+
+def _player_settings(name):
+    return {"apiKey": "test-key", "gameName": name, "tagLine": "KR1"}
+
+
+def test_players_share_one_stored_catalogue_and_champion_table(tmp_path, monkeypatch):
+    plugin, champions, catalogue_size = _catalogue_plugin(tmp_path, monkeypatch)
+
+    faker = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    chovy = plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
+
+    # Each player's data holds only the skins of that player's champions and names the shared files.
+    assert [item["id"] for item in faker["skin_art_pool"]] == ["Champ3:1"]
+    assert [item["id"] for item in chovy["skin_art_pool"]] == ["Champ7:1"]
+    assert faker["champions"] == chovy["champions"] == {}
+    assert faker["skin_art_shared"] == chovy["skin_art_shared"]
+    assert faker["champions_shared"] == chovy["champions_shared"]
+    assert sorted(path.name for path in tmp_path.glob("shared_*.json")) == sorted(
+        [faker["skin_art_shared"], faker["champions_shared"]])
+    assert len(json.dumps(plugin._json_safe(faker))) < 4096
+    assert len(json.loads((tmp_path / faker["skin_art_shared"]).read_text(encoding="utf-8"))) == catalogue_size
+
+    # The page still draws from the whole pool, in the order it had when stored in one piece.
+    expected = plugin._skin_art_pool(faker["featured_champions"], champions, _player_settings("Faker"))
+    assert len(expected) == catalogue_size
+    assert [item["pool_source"] for item in expected[:9]] == ["latest"] * 8 + ["featured"]
+    shown = [plugin._choose_skin_art(faker)["id"] for _ in range(len(expected))]
+    assert shown == [item["id"] for item in expected]
+    assert plugin._data_champions(faker) == champions
+
+
+def test_player_data_cached_with_the_catalogue_inside_is_read_as_before(tmp_path, monkeypatch):
+    plugin, champions, _catalogue_size = _catalogue_plugin(tmp_path, monkeypatch, champion_count=3, skins_per_champion=2)
+    pool = plugin._skin_art_pool([], champions, _player_settings("Faker"))
+    kept = {"account": {"puuid": "kept"}, "skin_art_pool": pool, "champions": champions}
+
+    assert [plugin._choose_skin_art(kept)["id"] for _ in pool] == [item["id"] for item in pool]
+    assert plugin._data_champions(kept) == champions
+    assert not list(tmp_path.glob("shared_*.json"))
+
+
+def test_a_lost_shared_file_leaves_the_players_own_skins_until_the_next_fetch(tmp_path, monkeypatch):
+    plugin, champions, catalogue_size = _catalogue_plugin(tmp_path, monkeypatch)
+    data = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    for path in tmp_path.glob("shared_*.json"):
+        path.unlink()
+
+    assert plugin._choose_skin_art(data)["id"] == "Champ3:1"
+    assert plugin._data_champions(data) == {}
+    # A name that is not one of the shared files is never opened.
+    (tmp_path / "other.json").write_text('[{"id": "X:1", "splash_url": "u"}]', encoding="utf-8")
+    assert plugin._read_shared("other.json", []) == []
+
+    again = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+
+    assert again["skin_art_shared"] == data["skin_art_shared"]
+    assert len({plugin._choose_skin_art(again)["id"] for _ in range(catalogue_size)}) == catalogue_size
+    assert plugin._data_champions(again) == champions
+
+
+def test_reading_a_shared_file_counts_it_as_in_use(tmp_path, monkeypatch):
+    plugin, _champions, _catalogue_size = _catalogue_plugin(tmp_path, monkeypatch)
+    data = plugin._fetch_dashboard_data(_player_settings("Faker"), FakeDeviceConfig())
+    old = time.time() - 3 * 24 * 60 * 60
+    paths = [tmp_path / data["skin_art_shared"], tmp_path / data["champions_shared"]]
+    for path in paths:
+        os.utime(path, (old, old))
+
+    plugin._choose_skin_art(data)
+    plugin._data_champions(data)
+
+    assert all(path.stat().st_mtime > old + 24 * 60 * 60 for path in paths)
+    # A fetch that finds the files already there leaves their content alone and counts them as used.
+    before = [path.read_bytes() for path in paths]
+    for path in paths:
+        os.utime(path, (old, old))
+    plugin._fetch_dashboard_data(_player_settings("Chovy"), FakeDeviceConfig())
+    assert [path.read_bytes() for path in paths] == before
+    assert all(path.stat().st_mtime > old + 24 * 60 * 60 for path in paths)
