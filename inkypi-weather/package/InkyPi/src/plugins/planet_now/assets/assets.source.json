@@ -41,5 +41,12 @@
     "note": "Wikipedia's puzzle globe on fire, for 美国热度's most-read article; cropped, 128 px tall",
     "source_sha256": "2a58dcab242b1e9a01a7a3ee9326486d9ce665feb26a5594b3a8b7bc14b29b3f",
     "sha256": "74b335ad0a771af31247a63a3435bf7010834636a31fec2447dc42d364e43a84"
+  },
+  "world_countries.png": {
+    "generator": "Natural Earth 1:110m countries (public domain), tools/build_planet_now_countries.py",
+    "job_id": "",
+    "note": "country index map 720x360, equirectangular, from ne_110m_admin_0_countries.geojson (nvkelso/natural-earth-vector v5.1.2); codes in world_countries.json",
+    "source_sha256": "6866c877d39cba9c357620878839b336d569f8c662d3cfab4cb1dbe2d39c977f",
+    "sha256": "c697dbdca8d974504094e96746971fca70ab01c4a59cfe3a5d834bb4804ba4cd"
   }
 }

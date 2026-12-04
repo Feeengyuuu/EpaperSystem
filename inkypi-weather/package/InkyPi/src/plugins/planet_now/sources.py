@@ -3,7 +3,7 @@
 Every feed is public and needs no key: CAISO's Today's Outlook CSVs, NOAA's GOES-West
 GeoColor image of the Pacific Southwest, RainViewer's radar, NASA's EPIC Earth images,
 Google Trends' daily RSS, Wikipedia's featured feed, Apple's charts, NASA's Perseverance
-raw images, wheretheiss.at, the people-in-space list and NASA Earth Observatory's image of
+raw images, CelesTrak's orbital elements for the ISS, the people-in-space list and NASA Earth Observatory's image of
 the day. Pictures are cut and shrunk as they arrive and kept in the
 feed's cached data (base64 JPEG), so a theme redraw needs no network. Parsers are plain
 functions over the fetched text, testable offline.
@@ -101,15 +101,32 @@ ISS_INCLINATION = 51.64
 ISS_PERIOD_MIN = 92.9
 EARTH_DEG_PER_MIN = 360 / 1436.07
 EARTH_RADIUS_KM = 6371.0
-ISS_URL = "https://api.wheretheiss.at/v1/satellites/25544"
+# The ISS's orbital elements from CelesTrak, which publishes the US Space Force's tracking: the
+# station's place is worked out from them for the moment the page is drawn, so the page asks once
+# in six hours instead of asking a position service every few minutes (wheretheiss.at, which the
+# page used until December 2026, took over ten seconds to answer and left the map without a station).
+ISS_ELEMENTS_URL = "https://celestrak.org/NORAD/elements/gp.php"
+ISS_ELEMENTS_PARAMS = {"CATNR": "25544", "FORMAT": "json"}
+ISS_CATALOG_NUMBER = 25544
+# name here -> (CelesTrak's field, lowest, highest): bounds no set of the ISS's elements leaves.
+ISS_ELEMENT_FIELDS = {
+    "mean_motion": ("MEAN_MOTION", 15.0, 16.5), "eccentricity": ("ECCENTRICITY", 0.0, 0.01),
+    "inclination": ("INCLINATION", 51.0, 52.2), "node": ("RA_OF_ASC_NODE", 0.0, 360.0),
+    "perigee": ("ARG_OF_PERICENTER", 0.0, 360.0), "anomaly": ("MEAN_ANOMALY", 0.0, 360.0),
+    "decay": ("MEAN_MOTION_DOT", -0.01, 0.01),
+}
+# The Earth for that sum (WGS 84 and its J2): gravity, equatorial radius, oblateness, flattening.
+EARTH_MU_KM3_S2 = 398600.4418
+EARTH_EQUATOR_KM = 6378.137
+EARTH_J2 = 1.08262668e-3
+EARTH_FLATTENING = 1 / 298.257223563
 # JPL's fireball reports: bright meteors US government sensors caught, with where and how much
 # energy they released (a few a month).
 FIREBALL_URL = "https://ssd-api.jpl.nasa.gov/fireball.api"
 FIREBALLS = 5
-ISS_COORDINATES_URL = "https://api.wheretheiss.at/v1/coordinates"
-# The ISS's track drawn on the map: these minutes either side of now.
-ISS_TRACK_MINUTES = (-30, -20, -10, 10, 20, 30, 40)
 PEOPLE_URL = "https://corquaid.github.io/international-space-station-APIs/JSON/people-in-space.json"
+# A crew portrait is asked this wide (one of Wikimedia's standard thumbnail steps).
+PORTRAIT_WIDTH = 120
 # NASA's Exoplanet Archive: how many planets beyond the Solar System are confirmed (one row per
 # planet in the Planetary Systems table), asked through its keyless TAP service.
 EXOPLANET_URL = "https://exoplanetarchive.ipac.caltech.edu/TAP/sync"
@@ -633,27 +650,70 @@ def ocean_name(lat, lon):
     return next(name for name, test in OCEANS if test(lat, lon))
 
 
-def fetch_iss(now, context):
-    stamp = int(now.timestamp())
-    track = _json(f"{ISS_URL}/positions", context, max_bytes=64 * 1024,
-                  params={"timestamps": ",".join(str(stamp + minutes * 60) for minutes in ISS_TRACK_MINUTES),
-                          "units": "kilometers"})
-    current = _json(ISS_URL, context, max_bytes=16 * 1024)
+def parse_iss_elements(payload):
+    """CelesTrak's element set for the ISS as {epoch, mean_motion (revolutions a day),
+    eccentricity, inclination, node, perigee, anomaly (degrees), decay (half the mean motion's
+    change a day, as the set gives it)}; ValueError for anything that is not the station's."""
+    row = payload[0] if isinstance(payload, list) and payload and isinstance(payload[0], dict) else None
+    if row is None or row.get("NORAD_CAT_ID") != ISS_CATALOG_NUMBER:
+        raise ValueError("no element set for the ISS")
+    epoch = datetime.fromisoformat(str(row.get("EPOCH")))
+    elements = {"epoch": (epoch if epoch.tzinfo else epoch.replace(tzinfo=timezone.utc)).isoformat()}
+    for name, (field, low, high) in ISS_ELEMENT_FIELDS.items():
+        value = row.get(field)
+        if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high:
+            raise ValueError(f"ISS element out of range: {field}")
+        elements[name] = float(value)
+    return elements
+
+
+def fetch_iss_elements(context):
+    return parse_iss_elements(_json(ISS_ELEMENTS_URL, context, max_bytes=16 * 1024, params=ISS_ELEMENTS_PARAMS))
+
+
+def valid_iss_elements(data):
     try:
-        place = _json(f"{ISS_COORDINATES_URL}/{float(current['latitude']):.3f},{float(current['longitude']):.3f}",
-                      context, max_bytes=16 * 1024)
-        country = str((place or {}).get("country_code") or "").upper()
-    except TaskCancelled:
-        raise
-    except Exception:
-        country = ""
-    points = [[float(row["latitude"]), float(row["longitude"])] for row in track or []]
-    later = [row for row, minutes in zip(points, ISS_TRACK_MINUTES) if minutes > 0]
-    return {"lat": float(current["latitude"]), "lon": float(current["longitude"]), "country": country,
-            "altitude": float(current.get("altitude") or 0), "velocity": float(current.get("velocity") or 0),
-            "daylight": current.get("visibility") == "daylight",
-            "ascending": (later[0][0] >= float(current["latitude"])) if later else True,
-            "time": now.isoformat(), "track": points}
+        datetime.fromisoformat(str(data["epoch"]))
+        return all(math.isfinite(float(data[name])) for name in ISS_ELEMENT_FIELDS)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def iss_position(elements, now):
+    """Where the ISS is at ``now`` from its elements: {lat, lon, altitude (km), velocity (km/h),
+    daylight, ascending, time}, as the page draws it. The orbit is carried on from the set's epoch
+    with the Earth's oblateness turning its plane and its perigee (the secular J2 terms) and the
+    set's own decay; against live trackers that is within 0.2 degrees for a set a day old, a tenth
+    of a pixel on the page's map."""
+    epoch = datetime.fromisoformat(elements["epoch"])
+    minutes = (now - epoch).total_seconds() / 60
+    motion = elements["mean_motion"] * 2 * math.pi / 1440  # radians a minute
+    eccentricity, inclination = elements["eccentricity"], math.radians(elements["inclination"])
+    axis = (EARTH_MU_KM3_S2 / (motion / 60) ** 2) ** (1 / 3)
+    drift = 1.5 * EARTH_J2 * (EARTH_EQUATOR_KM / (axis * (1 - eccentricity ** 2))) ** 2 * motion
+    node = math.radians(elements["node"]) - drift * math.cos(inclination) * minutes
+    perigee = math.radians(elements["perigee"]) + drift * (2 - 2.5 * math.sin(inclination) ** 2) * minutes
+    mean = (math.radians(elements["anomaly"]) + motion * minutes
+            + 2 * math.pi * elements["decay"] * (minutes / 1440) ** 2)
+    eccentric = mean
+    for _round in range(6):
+        eccentric = mean + eccentricity * math.sin(eccentric)
+    true = 2 * math.atan2(math.sqrt(1 + eccentricity) * math.sin(eccentric / 2),
+                          math.sqrt(1 - eccentricity) * math.cos(eccentric / 2))
+    along = perigee + true  # the angle from the northbound crossing of the equator
+    radius = axis * (1 - eccentricity * math.cos(eccentric))
+    days = now.timestamp() / 86400 + 2440587.5 - 2451545.0  # since noon UT on 1 January 2000
+    greenwich = math.radians((280.46061837 + 360.98564736629 * days) % 360)
+    centric = math.asin(math.sin(inclination) * math.sin(along))
+    lon = math.degrees(node + math.atan2(math.cos(inclination) * math.sin(along), math.cos(along)) - greenwich)
+    # Map latitude (geodetic), and the height above the ellipsoid under the station.
+    lat = math.degrees(math.atan(math.tan(centric) / (1 - EARTH_FLATTENING) ** 2))
+    lon = (lon + 180) % 360 - 180
+    altitude = radius - EARTH_EQUATOR_KM * (1 - EARTH_FLATTENING * math.sin(centric) ** 2)
+    speed = math.sqrt(EARTH_MU_KM3_S2 * (2 / radius - 1 / axis))
+    return {"lat": lat, "lon": lon, "altitude": altitude, "velocity": speed * 3600,
+            "daylight": iss_sunlit(lat, lon, altitude, subsolar_point(now)), "ascending": math.cos(along) > 0,
+            "time": now.isoformat()}
 
 
 def normalize_fireballs(payload):
@@ -804,11 +864,7 @@ def iss_ascending(iss):
     return later is None or later[0] >= iss["lat"]
 
 
-def valid_iss(data):
-    return isinstance(data, dict) and "lat" in data and "lon" in data
-
-
-def wiki_thumbnail(url, width=120):
+def wiki_thumbnail(url, width=PORTRAIT_WIDTH):
     """A Wikimedia Commons file's thumbnail at ``width`` pixels (other URLs as they are)."""
     parts = urlsplit(str(url or ""))
     match = re.fullmatch(r"/wikipedia/commons/(\w)/(\w\w)/([^/]+\.(?:jpe?g|png))", parts.path, re.IGNORECASE)
@@ -855,32 +911,47 @@ def short_chinese_name(title):
     return name.split("·")[-1].strip()[:6] if name else ""
 
 
+def _page_portrait(page):
+    """A Wikipedia page's lead picture as its API gives it (a thumbnail on an allowed host), or ''."""
+    return safe_image_url(((page or {}).get("thumbnail") or {}).get("source")) or ""
+
+
 def add_chinese_names(people, context):
     """Each crew member's Chinese name from Wikipedia: the zh article their English one links to,
-    in its simplified title. Best effort: a missing name keeps the English one."""
+    in its simplified title. Best effort: a missing name keeps the English one. The same two
+    answers carry each article's lead picture, kept as the person's ``portrait``: the list's own
+    picture is a Commons file that is sometimes deleted, and the page then has this one to show."""
     crew = [person for station in people.get("stations") or [] for person in station.get("crew") or []
             if person.get("wiki")]
     if not crew:
         return people
     pages = _json(WIKI_API["en"], context, max_bytes=256 * 1024, params={
-        "action": "query", "prop": "langlinks", "lllang": "zh", "redirects": 1, "format": "json", "formatversion": 2,
+        "action": "query", "prop": "langlinks|pageimages", "lllang": "zh", "redirects": 1, "format": "json",
+        "formatversion": 2, "piprop": "thumbnail", "pithumbsize": PORTRAIT_WIDTH, "pilimit": 50,
         "titles": "|".join(person["wiki"] for person in crew)})
     query = (pages or {}).get("query") or {}
     renamed = {row.get("from"): row.get("to") for row in (query.get("normalized") or []) + (query.get("redirects") or [])}
     linked = {page.get("title"): ((page.get("langlinks") or [{}])[0]).get("title") for page in query.get("pages") or []}
+    portraits = {page.get("title"): _page_portrait(page) for page in query.get("pages") or []}
     zh_titles = {title: linked.get(renamed.get(title, title)) for title in (person["wiki"] for person in crew)}
     wanted = sorted({title for title in zh_titles.values() if title})
     simplified = {}
     if wanted:
         variants = _json(WIKI_API["zh"], context, max_bytes=256 * 1024, params={
-            "action": "query", "prop": "info", "inprop": "varianttitles", "format": "json", "formatversion": 2,
+            "action": "query", "prop": "info|pageimages", "inprop": "varianttitles", "format": "json",
+            "formatversion": 2, "piprop": "thumbnail", "pithumbsize": PORTRAIT_WIDTH, "pilimit": 50,
             "titles": "|".join(wanted)})
         for page in ((variants or {}).get("query") or {}).get("pages") or []:
             simplified[page.get("title")] = (page.get("varianttitles") or {}).get("zh-cn") or page.get("title")
+            portraits[page.get("title")] = _page_portrait(page)
     for person in crew:
         title = zh_titles.get(person["wiki"])
         if title:
             person["zh_name"] = short_chinese_name(simplified.get(title, title))
+        # The English article's picture first, then the Chinese one's.
+        portrait = portraits.get(renamed.get(person["wiki"], person["wiki"])) or portraits.get(title)
+        if portrait and portrait != person.get("image"):
+            person["portrait"] = portrait
     return people
 
 

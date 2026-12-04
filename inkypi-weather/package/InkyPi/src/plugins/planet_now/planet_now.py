@@ -29,6 +29,8 @@ MINUTE, HOUR, DAY = 60, 3600, 86400
 # Perseverance's raw-image feed is asked again this often, so photos downlinked during the day
 # (once or twice a sol) reach the page within a couple of hours.
 MARS_REFRESH = 2 * HOUR
+# The crew wall has room for this many portraits.
+CREW_PORTRAITS = 12
 # The page counts as live from its three main feeds; the rest (rain, Earth, Wikipedia, Apple,
 # Mars, the ISS, the crews in orbit) only fill in, so one of them lagging does not mark the page stale.
 CORE_FEEDS = ("grid", "goes", "trends")
@@ -83,8 +85,8 @@ class PlanetNow(BasePlugin):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = self._book()
 
-        def load(name, fetch, fresh, usable, validate, timeout=12, *, upgrade=False, reserve=4.0):
-            return book.load(Source(name, {"v": 1}, fetch, fresh_seconds=fresh, usable_seconds=usable,
+        def load(name, fetch, fresh, usable, validate, timeout=12, *, upgrade=False, reserve=4.0, version=1):
+            return book.load(Source(name, {"v": version}, fetch, fresh_seconds=fresh, usable_seconds=usable,
                                     validate=validate, timeout_seconds=timeout, min_remaining_seconds=reserve),
                              now, allow_network=allow_network, context=context, force=force or upgrade)
 
@@ -100,14 +102,22 @@ class PlanetNow(BasePlugin):
             "wiki": load("wiki", lambda ctx: sources.fetch_wiki(now, ctx), 6 * HOUR, 4 * DAY, sources.valid_wiki),
             "apple": load("apple", sources.fetch_apple, 12 * HOUR, 4 * DAY, sources.valid_apple),
             "mars": load("mars", sources.fetch_mars, MARS_REFRESH, 4 * DAY, sources.valid_mars, timeout=18),
-            "iss": load("iss", lambda ctx: sources.fetch_iss(now, ctx), 4 * MINUTE, 3 * HOUR, sources.valid_iss),
-            "people": load("people", sources.fetch_people, 6 * HOUR, 7 * DAY, sources.valid_people),
+            # The ISS's orbit, not its position: CelesTrak renews the elements a few times a day and
+            # asks that they be fetched no more often than that; a week-old set still places the
+            # station within a few degrees.
+            "iss": load("iss_elements", sources.fetch_iss_elements, 6 * HOUR, 7 * DAY, sources.valid_iss_elements,
+                        timeout=8),
+            # Version 2 of the kept list carries each person's Wikipedia portrait.
+            "people": load("people", sources.fetch_people, 6 * HOUR, 7 * DAY, sources.valid_people, version=2),
             "fireballs": load("fireballs", sources.fetch_fireballs, 6 * HOUR, 7 * DAY, sources.valid_fireballs),
             "exoplanets": load("exoplanets", sources.fetch_exoplanets, 7 * DAY, 60 * DAY,
                                sources.valid_exoplanets),
             "earth_photo": load("earth_photo", sources.fetch_earth_photo, 6 * HOUR, 4 * DAY,
                                 sources.valid_earth_photo, timeout=EARTH_PHOTO_SECONDS, reserve=EARTH_PHOTO_RESERVE),
         }
+        elements = payload["iss"]["data"]
+        # Where the station is at this drawing, live or from the cache alike.
+        payload["iss"] = {**payload["iss"], "data": sources.iss_position(elements, now) if elements else {}}
         old_mars = payload["mars"]["data"] or {}
         if allow_network and old_mars.get("image") and not isinstance(old_mars.get("photos"), list):
             # Upgrade an existing single-photo cache on the next real refresh,
@@ -122,12 +132,26 @@ class PlanetNow(BasePlugin):
         photos = mars.get("photos")
         photos = photos if isinstance(photos, list) and photos else [mars]
         urls += [photo.get("image") for photo in photos[:3] if isinstance(photo, dict)]
-        urls += [person.get("image") for station in (payload["people"]["data"] or {}).get("stations") or []
-                 for person in station.get("crew") or []][:12]
+        crew = [person for station in (payload["people"]["data"] or {}).get("stations") or []
+                for person in station.get("crew") or []][:CREW_PORTRAITS]
+        urls += [person.get("image") for person in crew]
         earth_photo = (payload["earth_photo"]["data"] or {}).get("image")
         directory = self.cache_dir(env_var="PLANET_NOW_CACHE_DIR", leaf="pictures", create=True, strip=True)
         images = load_thumbnails(urls, directory, http=get_http_client(), context=context, cached_only=not allow_network,
                                  safe_url=sources.safe_image_url, user_agent=sources.USER_AGENT)
+        # A crew member whose listed picture did not come (a deleted Commons file) is shown by their
+        # Wikipedia article's.
+        spare = [person["portrait"] for person in crew
+                 if person.get("portrait") and sources.safe_image_url(person.get("image")) not in images]
+        if spare:
+            try:
+                images.update(load_thumbnails(spare, directory, http=get_http_client(), context=context,
+                                              cached_only=not allow_network, safe_url=sources.safe_image_url,
+                                              user_agent=sources.USER_AGENT))
+            except TaskCancelled:
+                for picture in images.values():
+                    picture.close()
+                raise
         if earth_photo and earth_photo not in images:
             try:
                 # Keep this optional request separate so its timeout cannot close the main pictures.

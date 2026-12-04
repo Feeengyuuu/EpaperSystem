@@ -1,7 +1,7 @@
 """环球此刻 (Planet Now): its feeds' parsers, the satellite crop, the rain check and the page."""
 
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -303,9 +303,9 @@ def test_a_missing_logo_falls_back_to_the_source_in_words(monkeypatch):
     monkeypatch.setattr(render, "_logo", lambda name, night: None)
     monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs: drawn.append(text) or 10)
 
-    render._card(canvas, "space", "太空近况", "· wheretheiss.at", source="nasa")
+    render._card(canvas, "space", "太空近况", "· CelesTrak", source="nasa")
 
-    assert drawn == ["太空近况", "NASA · wheretheiss.at"]
+    assert drawn == ["太空近况", "NASA · CelesTrak"]
 
 
 def test_the_page_says_what_is_missing_without_failing():
@@ -604,3 +604,151 @@ def test_the_header_names_the_sources_by_their_logos_between_the_title_and_the_d
     assert render._header_sources(canvas, 0, width - 1) == (start, start + tight) and canvas.image.tobytes() == pixels
     assert tight < width and kept[-1] == render.HEADER_LOGOS[-1]
     assert render._header_sources(canvas, 0, 5) is None
+
+
+# celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=json on 2026-12-04.
+ISS_ELEMENTS = [{"OBJECT_NAME": "ISS (ZARYA)", "OBJECT_ID": "1998-067A", "EPOCH": "2026-12-04T00:54:11.497248",
+                 "MEAN_MOTION": 15.49706978, "ECCENTRICITY": 0.00073496, "INCLINATION": 51.6304,
+                 "RA_OF_ASC_NODE": 179.5108, "ARG_OF_PERICENTER": 93.6267, "MEAN_ANOMALY": 266.5563,
+                 "EPHEMERIS_TYPE": 0, "CLASSIFICATION_TYPE": "U", "NORAD_CAT_ID": 25544, "ELEMENT_SET_NO": 999,
+                 "REV_AT_EPOCH": 59808, "BSTAR": 0.00012989635, "MEAN_MOTION_DOT": 6.892e-5, "MEAN_MOTION_DDOT": 0}]
+
+
+def test_the_station_is_placed_from_its_orbital_elements():
+    elements = sources.parse_iss_elements(ISS_ELEMENTS)
+    assert sources.valid_iss_elements(elements) and elements["epoch"] == "2026-12-04T00:54:11.497248+00:00"
+
+    # wheretheiss.at's own reading seventeen hours after the set's epoch (timestamp 1796406423):
+    # latitude -25.614, longitude 173.533, 428.0 km up at 27,551 km/h, in daylight.
+    iss = sources.iss_position(elements, datetime.fromtimestamp(1796406423, timezone.utc))
+
+    assert abs(iss["lat"] - -25.614) < 0.3 and abs(iss["lon"] - 173.533) < 0.3
+    assert abs(iss["altitude"] - 428.0) < 8 and abs(iss["velocity"] - 27551) < 40
+    assert iss["daylight"] is True and iss["ascending"] is True
+    assert iss["time"] == "2026-12-04T17:47:03+00:00"
+    # Half an orbit on it is heading south on the other side of the world.
+    later = sources.iss_position(elements, datetime.fromtimestamp(1796406423 + 46 * 60, timezone.utc))
+    assert later["ascending"] is False and later["lat"] > 0
+    # Anything that is not the station's own plausible set is refused, and so never kept.
+    for broken in ([], {}, [{**ISS_ELEMENTS[0], "NORAD_CAT_ID": 20580}], [{**ISS_ELEMENTS[0], "INCLINATION": 97.4}],
+                   [{**ISS_ELEMENTS[0], "MEAN_MOTION": "15.5"}], [{**ISS_ELEMENTS[0], "EPOCH": "soon"}]):
+        with pytest.raises(ValueError):
+            sources.parse_iss_elements(broken)
+    assert not sources.valid_iss_elements({"lat": 1.0, "lon": 2.0}) and not sources.valid_iss_elements(None)
+
+
+def test_the_land_under_the_station_is_named_from_the_pages_own_map():
+    places = {(37.55, -121.99): "US", (39.9, 116.4): "CN", (48.85, 2.35): "FR", (-29.6, 28.3): "LS",
+              (-80.0, 0.0): "AQ", (0.0, -150.0): "", (-55.0, 100.0): ""}
+    assert {point: render.country_at(*point) for point in places} == places
+    index, codes = render._countries()
+    # Every country on the map has a Chinese name and a flag to go with it.
+    assert set(codes) <= set(render.COUNTRY_NAMES)
+    assert all((render.ASSETS / "flags" / f"{code.lower()}.png").is_file() for code in codes)
+    assert index.size == (720, 360) and max(index.getextrema()) == len(codes)
+
+
+def test_the_station_card_names_the_country_without_a_position_service(monkeypatch):
+    drawn = []
+    original = render.SpaceCanvas.text
+    monkeypatch.setattr(render.SpaceCanvas, "text",
+                        lambda self, xy, text, *args, **kwargs: drawn.append(text) or original(self, xy, text, *args, **kwargs))
+    payload = _payload()
+    payload["iss"] = {"data": {"lat": 35.0, "lon": 105.0, "altitude": 420.0, "velocity": 27560.0, "daylight": True,
+                               "ascending": True, "time": "2026-10-25T08:05:00-07:00"}}
+
+    render.render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}},
+                       datetime(2026, 10, 25, 8, 5, tzinfo=sources.PACIFIC), {})
+
+    assert "中国上空" in drawn and "国际空间站 · 日照中" in drawn
+    drawn.clear()
+    payload["iss"]["data"].update(lat=0.0, lon=-150.0)
+    render.render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}},
+                       datetime(2026, 10, 25, 8, 5, tzinfo=sources.PACIFIC), {})
+    assert "太平洋上空" in drawn
+
+
+def test_wikipedia_portraits_stand_in_for_a_listed_picture_that_is_gone(monkeypatch):
+    listed = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/53/Tang.png/120px-Tang.png"
+    english = "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d6/Tang_2023.jpg/120px-Tang_2023.jpg?utm_source=x"
+    chinese = "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a1/Wu.jpg/120px-Wu.jpg"
+    people = {"stations": [{"station": "tiangong", "crew": [
+        {"name": "Tang Hongbo", "wiki": "Tang Hongbo", "image": listed},
+        {"name": "Wu Yi", "wiki": "Wu Yi (taikonaut)", "image": ""},
+        {"name": "Zhu Yangzhu", "wiki": "Zhu Yangzhu", "image": listed}]}]}
+    asked = []
+    answers = {
+        "en": {"query": {"pages": [
+            {"title": "Tang Hongbo", "langlinks": [{"title": "汤洪波"}], "thumbnail": {"source": english}},
+            {"title": "Wu Yi (taikonaut)", "langlinks": [{"title": "武毅"}]},
+            {"title": "Zhu Yangzhu", "thumbnail": {"source": "https://example.com/elsewhere.jpg"}}]}},
+        "zh": {"query": {"pages": [{"title": "汤洪波", "thumbnail": {"source": "https://thumb.wikimedia.org/x.jpg"}},
+                                   {"title": "武毅", "thumbnail": {"source": chinese}}]}},
+    }
+
+    def answer(url, _context, **kwargs):
+        asked.append(kwargs["params"])
+        return answers["zh" if "zh." in url else "en"]
+
+    monkeypatch.setattr(sources, "_json", answer)
+
+    crew = sources.add_chinese_names(people, None)["stations"][0]["crew"]
+
+    # The English article's picture, else the Chinese one's; never one from a host the page does not allow.
+    assert [person.get("portrait") for person in crew] == [english, chinese, None]
+    assert all("pageimages" in params["prop"] and params["pithumbsize"] == 120 for params in asked)
+
+
+def test_a_refresh_asks_for_the_spare_portrait_only_where_the_listed_one_did_not_come(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from plugins.planet_now import planet_now
+    from runtime.refresh_contracts import TaskContext
+
+    here, gone, spare = (f"https://upload.wikimedia.org/{name}.jpg" for name in ("here", "gone", "spare"))
+    crew = [{"name": "A", "image": here, "portrait": "https://upload.wikimedia.org/unused.jpg"},
+            {"name": "B", "image": gone, "portrait": spare}, {"name": "C", "image": ""}]
+    kept = {"people": {"stations": [{"station": "tiangong", "crew": crew}]},
+            "iss_elements": sources.parse_iss_elements(ISS_ELEMENTS)}
+    asked = []
+
+    def thumbnails(urls, *_args, **_kwargs):
+        asked.append([url for url in urls if url])
+        return {url: Image.new("RGB", (8, 8)) for url in urls if url in (here, spare)}
+
+    plugin = planet_now.PlanetNow({"id": "planet_now"})
+    monkeypatch.setattr(plugin, "_book", lambda: SimpleNamespace(
+        load=lambda source, *_args, **_kwargs: {"data": kept.get(source.name, {})}))
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(planet_now, "combined_provenance", lambda _: {})
+    monkeypatch.setattr(planet_now, "load_thumbnails", thumbnails)
+    now = datetime.fromtimestamp(1796406423, timezone.utc)
+
+    payload, images = plugin._refresh({}, now, allow_network=True,
+                                      context=TaskContext.never_cancelled(deadline_monotonic=10 ** 9))
+
+    assert asked == [[here, gone], [spare]] and set(images) == {here, spare}
+    # The station's place is worked out for the moment of the drawing from the kept elements.
+    assert abs(payload["iss"]["data"]["lat"] - -25.614) < 0.3 and payload["iss"]["data"]["time"] == now.isoformat()
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_a_crew_member_without_any_portrait_is_a_grey_figure_and_the_spare_one_is_drawn(mode):
+    theme = {"_inkypi_theme": {"mode": mode}}
+    now = datetime(2026, 10, 25, 8, 5, tzinfo=sources.PACIFIC)
+    payload = _payload()
+    first = payload["people"]["data"]["stations"][0]["crew"][0]
+    first["image"], first["portrait"] = "https://upload.wikimedia.org/gone.png", "https://thumb.wikimedia.org/spare.jpg"
+    palette = render._palette(theme)
+
+    def colours(images):
+        page = render.render_page((800, 480), payload, theme, now, images)
+        left, top, right, bottom = render.CARDS["space"]
+        wall = page.crop((right - 176, top, right, bottom))
+        return {colour: count for count, colour in wall.getcolors(wall.width * wall.height)}
+
+    bare = colours({})
+    # Head and shoulders in the rule's grey on the panel's disc, for each of the four.
+    assert bare.get(palette["rule"], 0) > 4 * 60 and bare.get(palette["panel"], 0) > 4 * 60
+    with_spare = colours({"https://thumb.wikimedia.org/spare.jpg": Image.new("RGB", (120, 160), (200, 30, 200))})
+    assert with_spare.get((200, 30, 200), 0) > 200 and (200, 30, 200) not in bare

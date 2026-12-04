@@ -12,6 +12,7 @@ Each card has its own colour, generated icon and band; small text stays in plain
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import Counter
@@ -19,7 +20,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from utils.doodle_backdrop import paint_doodles
 from utils.image_badges import draw_image_badge
@@ -139,6 +140,11 @@ COUNTRY_NAMES = {
     "CF": "中非", "CG": "刚果（布）", "GA": "加蓬", "SS": "南苏丹", "SO": "索马里", "UG": "乌干达", "TZ": "坦桑尼亚",
     "RW": "卢旺达", "ZM": "赞比亚", "ZW": "津巴布韦", "MZ": "莫桑比克", "MW": "马拉维", "MG": "马达加斯加", "NA": "纳米比亚",
     "BW": "博茨瓦纳", "ER": "厄立特里亚", "DJ": "吉布提", "EH": "西撒哈拉", "AQ": "南极洲",
+    "BI": "布隆迪", "BJ": "贝宁", "BN": "文莱", "BT": "不丹", "CY": "塞浦路斯", "FK": "马尔维纳斯群岛", "GM": "冈比亚",
+    "GQ": "赤道几内亚", "GW": "几内亚比绍", "LR": "利比里亚", "LS": "莱索托", "LU": "卢森堡", "ME": "黑山", "MK": "北马其顿",
+    "NC": "新喀里多尼亚", "PR": "波多黎各", "PS": "巴勒斯坦", "SB": "所罗门群岛", "SI": "斯洛文尼亚", "SL": "塞拉利昂",
+    "SZ": "斯威士兰", "TF": "法属南部领地", "TG": "多哥", "TL": "东帝汶", "TT": "特立尼达和多巴哥", "VU": "瓦努阿图",
+    "XK": "科索沃",
 }
 
 
@@ -703,6 +709,35 @@ def _world(width, height, land, sea):
     return Image.composite(Image.new("RGB", (width, height), land), Image.new("RGB", (width, height), sea), mask)
 
 
+@lru_cache(maxsize=1)
+def _countries():
+    """(the country index map, its codes): assets/world_countries.png and .json, Natural Earth's
+    countries on the land mask's grid (tools/build_planet_now_countries.py). (None, ()) without them."""
+    try:
+        with safe_open_image(ASSETS / "world_countries.png",
+                             limits=ImageLimits(max_bytes=256 * 1024, max_width=720, max_height=360,
+                                                max_pixels=720 * 360)) as source:
+            index = source.convert("L")
+        codes = json.loads((ASSETS / "world_countries.json").read_text(encoding="utf-8"))
+        if not isinstance(codes, list) or not all(isinstance(code, str) and len(code) == 2 for code in codes):
+            raise ValueError("country codes are not a list of two-letter codes")
+        return index, tuple(codes)
+    except (OSError, TypeError, ValueError):
+        return None, ()
+
+
+def country_at(lat, lon):
+    """The ISO code of the country under a point, '' over the sea (to the map's half degree)."""
+    index, codes = _countries()
+    if index is None:
+        return ""
+    width, height = index.size
+    column = int((lon + 180) / 360 * width) % width
+    row = min(height - 1, max(0, int((90 - lat) / 180 * height)))
+    value = index.getpixel((column, row))
+    return codes[value - 1] if 0 < value <= len(codes) else ""
+
+
 def _night_map(world, now, night_ink, sun):
     """The world map with the night side shaded towards ``night_ink`` and twilight in between."""
     width, height = world.size
@@ -800,7 +835,7 @@ def _space(canvas, payload, images, now):
     canvas = SpaceCanvas(canvas)
     mars = payload.get("mars", {}).get("data") or {}
     iss = payload.get("iss", {}).get("data") or {}
-    free_left, free_right = _card(canvas, "space", "太空近况", "· wheretheiss.at", source="nasa")
+    free_left, free_right = _card(canvas, "space", "太空近况", "· CelesTrak", source="nasa")
     count = (payload.get("exoplanets", {}).get("data") or {}).get("count")
     if isinstance(count, int):
         # How many worlds beyond the Solar System are confirmed, in the header's free span.
@@ -877,7 +912,8 @@ def _space(canvas, payload, images, now):
         canvas.draw.rounded_rectangle((tag_x, tag_y, tag_x + tag_w, tag_y + MAP_TAG_SIZE + 6), radius=4,
                                       fill=canvas.color("paper"))
         canvas.text((tag_x + 4, tag_y + (MAP_TAG_SIZE + 6) / 2), tag, MAP_TAG_SIZE, "ink", anchor="lm", bold=False)
-        country = str(iss.get("country") or "")
+        # The country a position service named, else the one on the page's own map.
+        country = str(iss.get("country") or "") or country_at(iss["lat"], iss["lon"])
         place = (COUNTRY_NAMES.get(country, country) if country and country != "??" else
                  ocean_name(iss["lat"], iss["lon"]))
         # Four lines spread from under the map to the card's foot: the state, where it is, its
@@ -978,7 +1014,21 @@ def _avatar(canvas, picture, xy, side, ring):
     x, y = xy
     canvas.draw.ellipse((x - 2, y - 2, x + side + 1, y + side + 1), fill=canvas.color(ring))
     if picture is None:
-        canvas.draw.ellipse((x, y, x + side - 1, y + side - 1), fill=canvas.color("panel"))
+        # No portrait anywhere: a head and shoulders in the page's quiet grey, so the place in the
+        # row still reads as a person.
+        scale = 4
+        big = side * scale
+        figure = Image.new("L", (big, big), 0)
+        pen = ImageDraw.Draw(figure)
+        pen.ellipse((big * 0.32, big * 0.16, big * 0.68, big * 0.52), fill=255)
+        pen.ellipse((big * 0.14, big * 0.60, big * 0.86, big * 1.40), fill=255)
+        disc = Image.new("L", (big, big), 0)
+        ImageDraw.Draw(disc).ellipse((0, 0, big - 1, big - 1), fill=255)
+        small = (side, side)
+        disc_mask = disc.resize(small, Image.Resampling.LANCZOS)
+        figure_mask = ImageChops.multiply(figure, disc).resize(small, Image.Resampling.LANCZOS)
+        _paste(canvas, Image.new("RGB", small, canvas.color("panel")), (x, y), disc_mask)
+        _paste(canvas, Image.new("RGB", small, canvas.color("rule")), (x, y), figure_mask)
         return
     face = ImageOps.fit(picture, (side, side), Image.Resampling.LANCZOS, centering=(0.5, 0.25))
     mask = Image.new("L", (side, side), 0)
@@ -1036,7 +1086,8 @@ def _crew(canvas, people, images, now, box):
             row, column = divmod(index, per_row)
             cell_x, cell_y = x0 + column * cell_w, y + row * cell_h
             ax = cell_x + (cell_w - side) / 2
-            _avatar(canvas, images.get(person.get("image")), (ax, cell_y + 2), side,
+            _avatar(canvas, images.get(person.get("image")) or images.get(person.get("portrait")),
+                    (ax, cell_y + 2), side,
                     "gold" if person.get("commander") else "paper")
             flag = _asset(f"flags/{person.get('country')}", 8) if person.get("country") else None
             if flag is not None:
