@@ -204,6 +204,10 @@ class LowerWallRenderMixin:
         bottom = y2 - (24 if footer else 8) - (18 if detail else 0)
         context = self._wall_context_label(sport, event)
         if spec is not None:
+            # The game stands in its sport's ground, like the league panels' own cards.
+            kind = SPORT_BACKDROP_KINDS.get(str(sport or "").upper())
+            if kind:
+                paint_card_backdrop(image, card_backdrop_box(x1, y1 + 28, x2, y2), kind, COLORS["panel"])
             # The game's two colours cut diagonally across the top band.
             band_bottom = y1 + 28
             middle = (x1 + 9 + x2) // 2

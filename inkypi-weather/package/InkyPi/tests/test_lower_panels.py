@@ -2029,3 +2029,17 @@ def test_a_wall_of_few_games_faces_the_teams_off_with_large_logos(count, least):
     for away, home in zip(faces[0::2], faces[1::2]):
         # The two logos share a line, the away one on the left, with the score between them.
         assert away[1] == home[1] and home[0] - (away[0] + away[2]) >= 60
+
+
+def test_a_wall_card_stands_in_its_sports_ground(monkeypatch):
+    import plugins.sports_dashboard.lower_wall_render as wall
+
+    painted = []
+    monkeypatch.setattr(wall, "paint_card_backdrop",
+                        lambda _image, box, kind, _panel, **_kwargs: painted.append((box, kind)))
+    games, now = _wall_games(3)
+    _render(lambda plugin, image, draw: plugin._draw_lower_live_wall(image, draw, (0, 0, 555, 267), games, now))
+
+    assert [kind for _box, kind in painted] == [wall.SPORT_BACKDROP_KINDS[game["sport"]] for game in games]
+    # Each scene starts under its card's colour band and stays inside the card.
+    assert all(box[1] > wall.WALL_HEADER_HEIGHT + 28 for box, _kind in painted)
