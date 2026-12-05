@@ -1,3 +1,4 @@
+from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from html import unescape
@@ -87,6 +88,50 @@ DETAIL_BACKFILL_LIMIT = 4
 # Banked posters offered to fill the details column's spare room.
 COMPANION_POSTERS = 2
 _REFILL_CONTEXT = ContextVar("backtothedate_refill_context", default=None)
+# One refresh tries many posters, and the tries keep landing on the same theme, list, poster
+# and designer pages: it keeps this many characters of the pages it fetched, newest first.
+RUN_PAGE_MEMO_CHARACTERS = 4_000_000
+RUN_THEME_MEMO_ENTRIES = 32
+_RUN_MEMO = ContextVar("backtothedate_run_memo", default=None)
+
+
+class _RunMemo:
+    """What one refresh already fetched: page text by address and query, and each theme's
+    background from Chinese Wikipedia. It lasts for that refresh only."""
+
+    def __init__(self, page_characters=RUN_PAGE_MEMO_CHARACTERS, theme_entries=RUN_THEME_MEMO_ENTRIES):
+        self._page_characters = int(page_characters)
+        self._theme_entries = int(theme_entries)
+        self._pages = OrderedDict()
+        self._characters = 0
+        self._themes = OrderedDict()
+
+    @staticmethod
+    def page_key(url, params):
+        return (str(url), tuple(sorted((str(key), str(value)) for key, value in (params or {}).items())))
+
+    def page(self, key):
+        text = self._pages.get(key)
+        if text is not None:
+            self._pages.move_to_end(key)
+        return text
+
+    def keep_page(self, key, text):
+        if not isinstance(text, str) or len(text) > self._page_characters:
+            return
+        self._characters += len(text) - len(self._pages.pop(key, ""))
+        self._pages[key] = text
+        while self._characters > self._page_characters:
+            _old_key, old_text = self._pages.popitem(last=False)
+            self._characters -= len(old_text)
+
+    def theme(self, key):
+        return self._themes.get(key)
+
+    def keep_theme(self, key, background):
+        self._themes[key] = dict(background)
+        while len(self._themes) > self._theme_entries:
+            self._themes.popitem(last=False)
 
 
 def _provider_context():
@@ -180,6 +225,7 @@ class BacktotheDate(BasePlugin):
             parent.clock,
         )
         token = _REFILL_CONTEXT.set(context)
+        memo_token = _RUN_MEMO.set(_RunMemo())
         try:
             image = self._generate_image(settings, device_config)
             parent.raise_if_cancelled()
@@ -195,6 +241,7 @@ class BacktotheDate(BasePlugin):
                 minimum_seconds=300,
             ) from exc
         finally:
+            _RUN_MEMO.reset(memo_token)
             _REFILL_CONTEXT.reset(token)
 
     def _generate_image(self, settings, device_config):
@@ -211,12 +258,7 @@ class BacktotheDate(BasePlugin):
         bank = self._presentation_bank(settings, dimensions)
         document, profile = bank.load_for_data()
         hard_ready = bank.ready_records(document, profile, prune=True)
-        ready = bank.ready_records(
-            document,
-            profile,
-            prune=False,
-            min_remaining_seconds=DATA_REFRESH_HORIZON_SECONDS,
-        )
+        ready = bank.records_with_remaining(hard_ready, DATA_REFRESH_HORIZON_SECONDS)
         errors = []
         live_media_keys = set()
         force_refresh = _force_refresh_requested(settings)
@@ -247,12 +289,7 @@ class BacktotheDate(BasePlugin):
         if protected_missing:
             bank.save(document)
             hard_ready = bank.ready_records(document, profile, prune=True)
-            ready = bank.ready_records(
-                document,
-                profile,
-                prune=False,
-                min_remaining_seconds=DATA_REFRESH_HORIZON_SECONDS,
-            )
+            ready = bank.records_with_remaining(hard_ready, DATA_REFRESH_HORIZON_SECONDS)
             if bank.missing_protected_records(profile, ready):
                 raise RuntimeError(
                     "Protected BacktotheDate current/pending media remains unavailable"
@@ -982,7 +1019,13 @@ class BacktotheDate(BasePlugin):
                 raise
             except Exception as exc:
                 logger.info("BacktotheDate designer page skipped: %s", exc)
+        memo = _RUN_MEMO.get()
         for theme in meta.get("themes") or []:
+            theme_key = (str(theme.get("slug") or ""), str(theme.get("name") or ""))
+            background = memo.theme(theme_key) if memo is not None else None
+            if background is not None:
+                meta.update(background)
+                break
             try:
                 article = poster_meta.theme_article(theme, self._fetch_json)
                 if not article:
@@ -994,14 +1037,20 @@ class BacktotheDate(BasePlugin):
                 logger.info("BacktotheDate theme background skipped: %s", exc)
                 continue
             if summary:
-                meta.update({"theme_zh": title, "theme_summary": summary})
+                background = {"theme_zh": title, "theme_summary": summary}
+                complete = True
                 if photo_url:
                     try:
-                        meta["theme_photo"] = poster_meta.encode_photo(self._fetch_photo(photo_url))
+                        background["theme_photo"] = poster_meta.encode_photo(self._fetch_photo(photo_url))
                     except TaskCancelled:
                         raise
                     except Exception as exc:
+                        complete = False
                         logger.info("BacktotheDate theme photo skipped: %s", exc)
+                meta.update(background)
+                # A background whose photo failed is fetched again for the next poster.
+                if complete and memo is not None:
+                    memo.keep_theme(theme_key, background)
                 break
         return {**poster, "meta": meta}
 
@@ -1220,12 +1269,20 @@ class BacktotheDate(BasePlugin):
 
     def _fetch_text(self, url, params=None):
         _checkpoint()
+        memo = _RUN_MEMO.get()
+        key = _RunMemo.page_key(url, params)
+        if memo is not None:
+            kept = memo.page(key)
+            if kept is not None:
+                return kept
         result = get_http_client().request_text(
             "GET", url, context=_provider_context(), params=params,
             timeout=20, headers=REQUEST_HEADERS, max_bytes=2 * 1024 * 1024,
             errors="replace",
         )
         _checkpoint()
+        if memo is not None:
+            memo.keep_page(key, result.data)
         return result.data
 
     def _state_path(self):

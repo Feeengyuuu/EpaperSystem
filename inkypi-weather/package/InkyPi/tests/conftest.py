@@ -99,6 +99,9 @@ def _presentation_banks_remember_no_decodes():
 
     newspaper_bank._DECODED_MEDIA.clear()
     pixiv_bank._DECODED_MEDIA.clear()
+    from plugins.backtothedate import presentation_bank as backtothedate_bank
+
+    backtothedate_bank._DECODED_MEDIA.clear()
 
 
 @pytest.fixture(autouse=True)

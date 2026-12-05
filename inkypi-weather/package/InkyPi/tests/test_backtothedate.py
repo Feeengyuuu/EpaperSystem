@@ -741,6 +741,8 @@ def test_restart_reuses_pending_selection_without_choosing_another(monkeypatch):
         decoded.append(record["media_key"])
         return original_load(bank, record, **kwargs)
     monkeypatch.setattr(bank_type, "load_media", counted_load)
+    # A new process remembers no decoded poster: its first preparation checks the whole bank.
+    presentation_bank_module._DECODED_MEDIA.clear()
     request = _request("1" * 32)
     first = plugin.prepare_presentation(
         settings,
@@ -2709,3 +2711,204 @@ def test_bank_still_rejects_media_outside_poster_folders(path):
             "image_url": f"https://chineseposters.net{path}",
             "title": "Boundary",
         })
+
+
+def _count_bank_decodes(monkeypatch):
+    decodes = []
+    original = presentation_bank_module.safe_open_image
+
+    def counted(payload, **kwargs):
+        decodes.append(len(payload))
+        return original(payload, **kwargs)
+
+    monkeypatch.setattr(presentation_bank_module, "safe_open_image", counted)
+    return decodes
+
+
+def test_a_display_decodes_only_the_posters_it_draws_once_the_bank_is_verified(monkeypatch):
+    plugin = make_plugin("decode-once-display")
+    settings, _posters, _loader, _image = _hydrate_bank(plugin, monkeypatch)
+    decodes = _count_bank_decodes(monkeypatch)
+    resolution = DeviceConfig().get_resolution()
+
+    bank = plugin._presentation_bank(settings, resolution)
+    document, profile = bank.load_warm()
+    assert len(bank.ready_records(document, profile, prune=False)) == 24
+    assert decodes == []
+
+    plugin.prepare_presentation(
+        settings, DeviceConfig(), request=_request("a1" * 16), resolved_theme_context=None,
+    )
+    assert len(decodes) == 1
+
+
+def test_a_poster_file_that_changed_is_decoded_again_and_a_broken_one_leaves_the_bank(monkeypatch):
+    plugin = make_plugin("decode-again-when-changed")
+    settings, _posters, _loader, _image = _hydrate_bank(plugin, monkeypatch)
+    bank = plugin._presentation_bank(settings, DeviceConfig().get_resolution())
+    document, profile = bank.load_warm()
+    protected = set(profile["current_selection"]["media_keys"])
+    rewritten, broken = [
+        record for record in profile["records"] if record["media_key"] not in protected
+    ][:2]
+    decodes = _count_bank_decodes(monkeypatch)
+
+    output = BytesIO()
+    Image.new("RGB", (200, 400), "green").save(output, format="PNG")
+    bank.media.path(rewritten["media_key"], suffix=".png").write_bytes(output.getvalue())
+    bank.media.path(broken["media_key"], suffix=".png").write_bytes(b"not a picture")
+
+    ready = bank.ready_records(document, profile, prune=False)
+
+    assert len(decodes) == 2
+    assert broken["media_key"] not in {record["media_key"] for record in ready}
+    assert rewritten["media_key"] in {record["media_key"] for record in ready}
+    assert len(ready) == 23
+    # The rewritten file is remembered again; the broken one is tried again each time.
+    bank.ready_records(document, profile, prune=False)
+    assert len(decodes) == 3
+
+
+def test_a_data_refresh_of_a_full_bank_decodes_only_the_poster_it_draws(monkeypatch):
+    plugin = make_plugin("decode-once-data")
+    settings, _posters, _loader, _image = _hydrate_bank(plugin, monkeypatch)
+    decodes = _count_bank_decodes(monkeypatch)
+    monkeypatch.setattr(
+        plugin, "_select_random_poster", lambda _settings: pytest.fail("a full bank is not refilled"),
+    )
+
+    plugin.generate_image(settings, DeviceConfig())
+
+    assert len(decodes) == 1
+
+
+def test_posters_near_their_end_are_told_from_fresh_ones_by_age_alone():
+    now = datetime.now(timezone.utc)
+    records = [
+        {"media_key": "fresh", "downloaded_at": (now - timedelta(hours=21)).isoformat()},
+        {"media_key": "due", "downloaded_at": (now - timedelta(hours=23)).isoformat()},
+        {"media_key": "undated"},
+    ]
+    bank_type = presentation_bank_module.PosterPresentationBank
+
+    fresh = bank_type.records_with_remaining(records, backtothedate_module.DATA_REFRESH_HORIZON_SECONDS)
+
+    assert [record["media_key"] for record in fresh] == ["fresh"]
+    assert [record["media_key"] for record in bank_type.records_with_remaining(records, 0)] == ["fresh", "due"]
+
+
+def test_a_verified_poster_counts_as_used_once_a_day_and_stays_remembered(monkeypatch):
+    plugin = make_plugin("in-use-touch")
+    settings, _posters, _loader, _image = _hydrate_bank(plugin, monkeypatch)
+    bank = plugin._presentation_bank(settings, DeviceConfig().get_resolution())
+    document, profile = bank.load_warm()
+    record = profile["records"][0]
+    target = bank.media.path(record["media_key"], suffix=".png")
+    bank.check_media(record)
+    old = time.time() - 30 * 60 * 60
+    os.utime(target, (old, old))
+    bank.load_media(record)
+    assert target.stat().st_mtime > old + 60
+    os.utime(target, (old, old))
+    presentation_bank_module._DECODED_MEDIA.put(target, (target.stat().st_size, target.stat().st_mtime_ns))
+    decodes = _count_bank_decodes(monkeypatch)
+
+    bank.check_media(record)
+    bank.check_media(record)
+
+    assert target.stat().st_mtime > old + 60
+    assert decodes == []
+
+
+def test_a_stored_poster_keeps_every_pixel(monkeypatch):
+    plugin = make_plugin("stored-pixels")
+    settings = bind_presentation_instance_identity(
+        {"fitMode": "contain", "sourceMode": "all_archive", "maxPage": 0}, "stored-pixels-instance",
+    )
+    bank = plugin._presentation_bank(settings, DeviceConfig().get_resolution())
+    _document, profile = bank.load_for_data()
+    source = Image.effect_noise((120, 200), 64).convert("RGB")
+
+    record = bank.ingest(profile, _poster(1), source)
+
+    assert bank.load_media(record).tobytes() == source.tobytes()
+
+
+def test_one_refresh_fetches_each_page_once_and_the_next_fetches_it_again(monkeypatch, tmp_path):
+    plugin = make_plugin("run-page-memo", base=tmp_path)
+    requests = []
+
+    class Client:
+        def request_text(self, method, url, **kwargs):
+            requests.append((url, kwargs.get("params")))
+            return SimpleNamespace(data=f"page {len(requests)}")
+
+    monkeypatch.setattr(backtothedate_module, "get_http_client", Client)
+    theme = backtothedate_module.MAO_ERA_THEME_URLS[0]
+
+    def run():
+        token = backtothedate_module._RUN_MEMO.set(backtothedate_module._RunMemo())
+        try:
+            return [
+                plugin._fetch_text(theme),
+                plugin._fetch_text(theme, params={"page": 2}),
+                plugin._fetch_text(theme),
+                plugin._fetch_text(theme, params={"page": 2}),
+            ]
+        finally:
+            backtothedate_module._RUN_MEMO.reset(token)
+
+    assert run() == ["page 1", "page 2", "page 1", "page 2"]
+    assert requests == [(theme, None), (theme, {"page": 2})]
+    assert run() == ["page 3", "page 4", "page 3", "page 4"]
+    # Outside a refresh nothing is kept.
+    assert plugin._fetch_text(theme) == "page 5"
+    assert plugin._fetch_text(theme) == "page 6"
+
+
+def test_the_pages_one_refresh_keeps_are_bounded_newest_first():
+    memo = backtothedate_module._RunMemo(page_characters=10)
+    memo.keep_page("a", "aaaa")
+    memo.keep_page("b", "bbbb")
+    assert memo.page("a") == "aaaa"
+    memo.keep_page("c", "cccc")
+    memo.keep_page("huge", "x" * 11)
+
+    assert memo.page("b") is None
+    assert memo.page("a") == "aaaa" and memo.page("c") == "cccc"
+    assert memo.page("huge") is None
+
+
+def test_posters_of_one_theme_share_its_background_within_a_refresh(monkeypatch, tmp_path):
+    plugin = make_plugin("run-theme-memo", base=tmp_path)
+    json_calls = []
+    photo_calls = []
+    photo = BytesIO()
+    Image.new("RGB", (400, 300), (90, 120, 150)).save(photo, format="JPEG")
+
+    def fetch_json(url, params=None):
+        json_calls.append(url)
+        return {"title": "上山下乡运动", "extract": "上山下乡运动是一场政治运动。",
+                "thumbnail": {"source": "https://upload.wikimedia.org/a/b/photo.jpg"}}
+
+    def fetch_photo(url):
+        photo_calls.append(url)
+        if len(photo_calls) == 1:
+            raise RuntimeError("photo host is down")
+        return photo.getvalue()
+
+    monkeypatch.setattr(plugin, "_fetch_json", fetch_json)
+    monkeypatch.setattr(plugin, "_fetch_photo", fetch_photo)
+    poster = {**_poster(1), "meta": {"themes": [{"slug": "up-to-the-mountains", "name": "Up to the mountains"}]}}
+
+    token = backtothedate_module._RUN_MEMO.set(backtothedate_module._RunMemo())
+    try:
+        without_photo = plugin._enrich_poster(poster)["meta"]
+        first = plugin._enrich_poster(poster)["meta"]
+        second = plugin._enrich_poster({**_poster(2), "meta": dict(poster["meta"])})["meta"]
+    finally:
+        backtothedate_module._RUN_MEMO.reset(token)
+
+    assert "theme_photo" not in without_photo and without_photo["theme_summary"]
+    assert first["theme_photo"] and second == first
+    assert len(json_calls) == 2 and len(photo_calls) == 2

@@ -11,11 +11,17 @@ import json
 import random
 import re
 import stat
+import time
 
 from PIL import Image, ImageOps
 
 from utils.atomic_file import atomic_write_json
-from utils.cache_manager import CacheBudget, cache_namespace_for_directory
+from utils.cache_manager import (
+    IN_USE_TOUCH_SECONDS,
+    CacheBudget,
+    cache_namespace_for_directory,
+    touch_in_use,
+)
 from utils.safe_image import ImageLimitError, ImageLimits, safe_open_image
 from plugins.base_plugin import presentation_bank_kit as kit
 from plugins.backtothedate.poster_meta import bounded as bounded_meta
@@ -53,6 +59,8 @@ MEDIA_BUDGET = CacheBudget(
     max_bytes=MEDIA_MAX_BYTES,
 )
 _HEX = frozenset("0123456789abcdef")
+# Poster files this process has decoded, with the size and write time each had then.
+_DECODED_MEDIA = kit.DecodedMediaMemo(4 * MEDIA_MAX_FILES)
 _BANK_KEYS = {
     "profile_fingerprint",
     "settings_fingerprint",
@@ -197,7 +205,7 @@ class PosterPresentationBank(kit.SelectionBookkeeping):
         protected_keys = self._protected_media_keys(profile)
         for record in profile["records"]:
             try:
-                self.load_media(
+                self.check_media(
                     record,
                     min_remaining_seconds=min_remaining_seconds,
                 )
@@ -218,6 +226,18 @@ class PosterPresentationBank(kit.SelectionBookkeeping):
             self.save(document)
         return ready
 
+    @staticmethod
+    def records_with_remaining(records, min_remaining_seconds):
+        """The records whose media still has at least ``min_remaining_seconds`` to live."""
+        now = datetime.now(timezone.utc)
+        maximum_age = MEDIA_MAX_AGE_SECONDS - max(0, int(min_remaining_seconds))
+        kept = []
+        for record in records:
+            downloaded_at = _parse_datetime(record.get("downloaded_at"))
+            if downloaded_at is not None and (now - downloaded_at).total_seconds() <= maximum_age:
+                kept.append(record)
+        return kept
+
     def missing_protected_records(self, profile, ready):
         ready_keys = {record["media_key"] for record in ready}
         protected_keys = self._protected_media_keys(profile)
@@ -233,7 +253,7 @@ class PosterPresentationBank(kit.SelectionBookkeeping):
         normalized_image = self._normalize_media_image(image)
         media_key = sha256(normalized["image_url"].encode("utf-8")).hexdigest()
         output = BytesIO()
-        normalized_image.save(output, format="PNG", optimize=True)
+        normalized_image.save(output, format="PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("BacktotheDate poster media exceeds its object budget")
@@ -434,6 +454,10 @@ class PosterPresentationBank(kit.SelectionBookkeeping):
 
     def media_path_for_decode(self, record, *, min_remaining_seconds=0):
         """Validate selected metadata and file bounds without decoding the bank."""
+        return self._media_file(record, min_remaining_seconds)[0]
+
+    def _media_file(self, record, min_remaining_seconds):
+        """The record's media path and its file details, once its age, kind and size pass."""
         downloaded_at = _parse_datetime(record.get("downloaded_at"))
         now = datetime.now(timezone.utc)
         maximum_age = MEDIA_MAX_AGE_SECONDS - max(
@@ -451,10 +475,41 @@ class PosterPresentationBank(kit.SelectionBookkeeping):
             raise RuntimeError("BacktotheDate poster media is not a regular file")
         if file_info.st_size <= 0 or file_info.st_size > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("BacktotheDate poster media exceeds its object budget")
-        return target
+        return target, file_info
+
+    def check_media(self, record, *, min_remaining_seconds=0):
+        """Raise RuntimeError unless the record's media is unexpired and decodes. A file this
+        process already decoded is decoded again only when its size or write time has changed."""
+        target, file_info = self._media_file(record, min_remaining_seconds)
+        decoded = _DECODED_MEDIA.get(target)
+        if decoded is None or decoded != (file_info.st_size, file_info.st_mtime_ns):
+            self.load_media(record, min_remaining_seconds=min_remaining_seconds)
+            return
+        if time.time() - max(file_info.st_atime, file_info.st_mtime) >= IN_USE_TOUCH_SECONDS:
+            # The file store drops its least recently used files first: a poster still in the
+            # bank counts as used once a day, and the new time is the one remembered.
+            touch_in_use(target)
+            touched = self._media_snapshot(target)
+            if touched is not None and touched[0] == file_info.st_size:
+                _DECODED_MEDIA.put(target, touched)
+
+    @staticmethod
+    def _media_snapshot(target):
+        """The size and write time of the media file, or None when it is not a regular file."""
+        try:
+            info = target.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return info.st_size, info.st_mtime_ns
 
     def load_media(self, record, *, min_remaining_seconds=0):
-        self.media_path_for_decode(record, min_remaining_seconds=min_remaining_seconds)
+        target = self.media_path_for_decode(record, min_remaining_seconds=min_remaining_seconds)
+        _DECODED_MEDIA.drop(target)
+        # Marking the file used first keeps the read below from changing its write time.
+        touch_in_use(target)
+        before = self._media_snapshot(target)
         payload = self.media.get_bytes(record["media_key"], suffix=".png")
         if payload is None:
             raise RuntimeError("BacktotheDate poster media is missing")
@@ -464,6 +519,8 @@ class PosterPresentationBank(kit.SelectionBookkeeping):
             source = safe_open_image(payload, limits=MEDIA_IMAGE_LIMITS)
             self._validate_media_dimensions(source.size)
             image = self._normalize_media_image(source)
+            if before is not None and before == self._media_snapshot(target):
+                _DECODED_MEDIA.put(target, before)
         except ImageLimitError as exc:
             raise RuntimeError(
                 "BacktotheDate poster media dimensions or safety limits were exceeded"
