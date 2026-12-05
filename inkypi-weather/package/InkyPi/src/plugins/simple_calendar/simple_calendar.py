@@ -32,6 +32,7 @@ from plugins.simple_calendar.panel_stage import PanelStageMixin
 from plugins.simple_calendar.game_events import GameEventProvider, enabled as game_events_enabled
 from plugins.simple_calendar.apple_events import AppleEventProvider
 from plugins.simple_calendar.game_event_sources import SERIES as GAME_EVENT_SERIES
+from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import get_base_ui_font, get_font
 from utils.atomic_file import atomic_write_json
 from utils.http_client import get_http_session
@@ -1133,6 +1134,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             )
             response.raise_for_status()
             current = response.json().get("current") or {}
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("Could not fetch current weather for Simple Calendar panel: %s", exc)
             return None
@@ -1326,7 +1329,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
         current_month, next_month = self._current_and_next_month(selected_date)
         month_results = []
-        # Both months read the same feeds: each is downloaded once for the pair.
+        # Both months read the same feeds: each is downloaded and parsed once for the pair.
         self._calendar_source_downloads = {}
         for month_date in (selected_date, next_month):
             try:
@@ -1500,6 +1503,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         for source in sources:
             try:
                 events.extend(self._fetch_holiday_events(source, selected_date, tz))
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 failures.append(source)
                 self._log_calendar_source_failure(source, exc)
@@ -2010,6 +2015,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 continue
             try:
                 events.extend(self._fetch_holiday_events(source, selected_date, tz))
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 self._log_calendar_source_failure(source, exc)
 
@@ -2099,17 +2106,30 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
     def _fetch_holiday_events(self, source, selected_date, tz):
         if source.get("provider") == CN_HOLIDAY_PROVIDER:
             return self._cn_holiday_events(source, selected_date)
-        content = self._read_calendar_source(source["url"])
-        cal = icalendar.Calendar.from_ical(content)
+        cal = self._shared_for_refresh(
+            ("parsed", str(source["url"] or "").strip()),
+            lambda: icalendar.Calendar.from_ical(self._read_calendar_source(source["url"])),
+        )
         return self._extract_holiday_events(cal, source, selected_date, tz)
 
-    @staticmethod
-    def _cn_holiday_events(source, selected_date):
+    def _shared_for_refresh(self, key, load):
+        """``load()``, or what it returned earlier in this refresh: while a refresh shares its
+        downloads between the two months it also shares what is made from them (a parsed feed,
+        a year of holidays). Outside a refresh every call loads."""
+        shared = getattr(self, "_calendar_source_downloads", None)
+        if shared is None:
+            return load()
+        if key not in shared:
+            shared[key] = load()
+        return shared[key]
+
+    def _cn_holiday_events(self, source, selected_date):
         """The selected month's Chinese days off, make-up workdays and festivals (cn_holidays)."""
         month_start = date(selected_date.year, selected_date.month, 1)
         month_end = (date(selected_date.year + 1, 1, 1) if selected_date.month == 12
                      else date(selected_date.year, selected_date.month + 1, 1))
-        payload = cn_holidays.fetch_year(selected_date.year)
+        payload = self._shared_for_refresh(
+            ("cn_holidays", selected_date.year), lambda: cn_holidays.fetch_year(selected_date.year))
         return [
             {"date": day["date"], "title": day["title"], "label": source.get("label") or "",
              "color": source.get("color") or (80, 80, 80), "kind": "holiday", "time": "",
@@ -2294,10 +2314,18 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         generated = 0
         cursor = start_date
         iterations = 0
+        fields = self._rrule_fields(recur)
+        # Whether a day is an occurrence depends only on that day and the first one, and without
+        # COUNT nothing is carried from one day to the next: the days that end before the month
+        # are passed over, still counted against the limit on how far a rule is followed.
+        skipped = (month_start - start_date).days - duration.days - 2
+        if not count and skipped > 0:
+            cursor = start_date + timedelta(days=skipped)
+            iterations = skipped
 
         while cursor < month_end and iterations < RECURRENCE_ITERATION_LIMIT:
             iterations += 1
-            if self._rrule_date_matches(cursor, start_date, recur):
+            if self._rrule_fields_match(cursor, start_date, fields):
                 occurrence = self._same_kind_value_on_date(start_value, cursor, tz)
                 if self._date_value_sort_key(occurrence) >= self._date_value_sort_key(start_value):
                     if until_value and self._occurrence_after_until(occurrence, until_value, tz):
@@ -2313,11 +2341,20 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         return occurrences
 
     def _rrule_date_matches(self, current, start_date, recur):
-        freq = str(self._rrule_first(recur, "FREQ", "")).upper()
-        interval = max(self._rrule_int(recur, "INTERVAL") or 1, 1)
-        bymonth = self._rrule_int_values(recur, "BYMONTH")
-        bymonthday = self._rrule_int_values(recur, "BYMONTHDAY")
-        byday = [str(value).upper() for value in self._rrule_values(recur, "BYDAY")]
+        return self._rrule_fields_match(current, start_date, self._rrule_fields(recur))
+
+    def _rrule_fields(self, recur):
+        """A rule's FREQ, INTERVAL, BYMONTH, BYMONTHDAY and BYDAY, read once for a walk over many days."""
+        return (
+            str(self._rrule_first(recur, "FREQ", "")).upper(),
+            max(self._rrule_int(recur, "INTERVAL") or 1, 1),
+            self._rrule_int_values(recur, "BYMONTH"),
+            self._rrule_int_values(recur, "BYMONTHDAY"),
+            [str(value).upper() for value in self._rrule_values(recur, "BYDAY")],
+        )
+
+    def _rrule_fields_match(self, current, start_date, fields):
+        freq, interval, bymonth, bymonthday, byday = fields
 
         if bymonth and current.month not in bymonth:
             return False

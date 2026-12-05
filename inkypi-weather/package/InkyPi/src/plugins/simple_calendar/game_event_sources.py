@@ -14,6 +14,8 @@ from bs4 import BeautifulSoup
 import icalendar
 import feedparser
 
+from runtime.refresh_contracts import TaskCancelled
+
 SERIES = {
     "state_of_play": "State of Play",
     "nintendo_direct": "Nintendo Direct",
@@ -598,6 +600,8 @@ def fetch_source(source_id, fetch_text, known_urls, now):
             pending.extend(link for link in links if link not in seen)
             if not parsed and not links and not re.search(r"<html\b|<!doctype html|BEGIN:VCALENDAR", text, re.I):
                 raise ValueError("unrecognized page")
+        except TaskCancelled:
+            raise
         except Exception as exc:
             errors.append(f"{urlsplit(url).hostname}: {type(exc).__name__}")
             details.append(_error_detail(url, exc))

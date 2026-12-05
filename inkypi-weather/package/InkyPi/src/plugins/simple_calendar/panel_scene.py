@@ -19,12 +19,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
-HOSTS = (
-    "sky_runner", "shield_skater", "rocket_inventor", "umbrella_glider",
-    "clockwork_robot", "lightning_messenger", "moon_magnet",
-)
 DAYPARTS = ("dawn", "day", "dusk", "night")
-POSES = ("point", "wave", "sit", "sleep")
 COUNTDOWN_DAYS = 14
 EVERYDAY_HOSTS = ("sky_runner", "shield_skater", "rocket_inventor", "lightning_messenger")
 WEATHER_HOSTS = {

@@ -10,6 +10,7 @@ import icalendar
 from plugins.simple_calendar.game_event_sources import (
     TIME_RE, TIMEZONES, Announcement, SourceBatch, _date_from_text, _split_sentences, _time_from_text,
 )
+from runtime.refresh_contracts import TaskCancelled
 
 HOME = "https://www.apple.com/apple-events/"
 NEWSROOM_FEED = "https://www.apple.com/newsroom/rss-feed.rss"
@@ -161,17 +162,23 @@ def fetch_source(source_id, fetch_text, known_urls, now):
             if not valid_source_url(url):
                 raise ValueError("Untrusted Apple calendar link")
             events.extend(_calendar_events(fetch_text(url), url))
+    except TaskCancelled:
+        raise
     except Exception as exc:
         errors.append(f"apple.com: {type(exc).__name__}")
     # Retained stories are rechecked after they scroll out of the 20-item feed.
     articles = [url for url in dict.fromkeys(known_urls) if _newsroom_article(url)]
     try:
         articles.extend(link for link in _newsroom_links(fetch_text(NEWSROOM_FEED)) if link not in articles)
+    except TaskCancelled:
+        raise
     except Exception as exc:
         errors.append(f"apple.com/newsroom: {type(exc).__name__}")
     for url in articles[:MAX_NEWSROOM_ARTICLES]:
         try:
             notice = _newsroom_keynote(fetch_text(url), url)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             errors.append(f"apple.com/newsroom: {type(exc).__name__}")
             continue
