@@ -1318,7 +1318,8 @@ class Config:
         self._require_readable_state(state)
         config = {} if state.snapshot is None else _detach_json(state.snapshot.data)
 
-        logger.debug("Loaded config:\n%s", json.dumps(config, indent=3))
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug("Loaded config:\n%s", json.dumps(config, indent=3))
         return config
 
     def _require_readable_state(self, state):

@@ -2131,3 +2131,31 @@ def test_kick_room_migration_skips_a_different_settings_revision(monkeypatch, tm
     saved = json.loads(config_path.read_text(encoding="utf-8"))
     assert "kick" not in saved["playlist_config"]["playlists"][0]["plugins"][0]["plugin_settings"]["roomsText"]
     assert "liveradar_kick_quin3614_v1" not in saved["runtime_migrations"]
+
+
+def test_read_config_formats_the_loaded_config_only_for_debug_logging(tmp_path, monkeypatch, caplog):
+    import logging
+
+    config = Config.__new__(Config)
+    config.config_file = str(tmp_path / "device.json")
+    (tmp_path / "device.json").write_text(json.dumps({"name": "Frame"}), encoding="utf-8")
+    formatted = []
+    real_dumps = json.dumps
+
+    def recording_dumps(value, *args, **kwargs):
+        formatted.append(kwargs)
+        return real_dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(config_module.json, "dumps", recording_dumps)
+
+    with caplog.at_level(logging.INFO, logger="config"):
+        assert config.read_config()["name"] == "Frame"
+    assert {"indent": 3} not in formatted
+
+    with caplog.at_level(logging.DEBUG, logger="config"):
+        assert config.read_config()["name"] == "Frame"
+    assert {"indent": 3} in formatted
+    assert any(
+        record.getMessage().startswith("Loaded config:") and '"name": "Frame"' in record.getMessage()
+        for record in caplog.records
+    )
