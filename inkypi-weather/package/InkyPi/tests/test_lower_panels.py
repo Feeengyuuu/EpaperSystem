@@ -962,6 +962,17 @@ def test_four_small_wall_cards_fill_a_two_by_two_grid(monkeypatch):
     assert len({box[0] for box in tiles}) == 2 and len({box[1] for box in tiles}) == 2
 
 
+def test_a_narrow_wall_card_keeps_two_digit_scores_large_and_names_whole(boxes):
+    games, now = _wall_games(5)
+    games = [{**game, "tier": "C", "event": {**game["event"], "wins_a": 24, "wins_b": 31}} for game in games]
+    _render(lambda plugin, image, draw: plugin._draw_lower_live_wall(image, draw, (0, 0, 555, 267), games, now))
+
+    scores = [font for _box, text, font in boxes if text in {"24", "31"}]
+    assert len(scores) == 10 and min(getattr(font, "size", 0) for font in scores) >= 18
+    assert not any("…" in text for _box, text, _font in boxes)
+    _assert_fits(ImageDraw.Draw(Image.new("RGB", (8, 8))), boxes)
+
+
 def test_the_featured_wall_game_stands_in_its_sports_ground(monkeypatch):
     from plugins.sports_dashboard import lower_wall_render
 

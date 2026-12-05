@@ -48,6 +48,7 @@ WALL_TV_LOGO_HEIGHT = 14
 WALL_SERIES_LOGO_SIZE = 15
 # On a card the two teams face each other with logos up to this size.
 WALL_FACE_OFF_LOGO_MAX = 84
+WALL_FACE_OFF_SIDE_MIN = 46
 WALL_SOURCE_LOGO_DIR = os.path.join(LOCAL_TEAM_LOGO_DIR, "sources")
 
 
@@ -251,30 +252,49 @@ class LowerWallRenderMixin:
         x1, y1, x2, y2 = [int(value) for value in box]
         width, height = x2 - x1, y2 - y1
         centre_w = max(62, min(170, int(width * 0.36)))
+        clock_h = 18 if clock else 0
+        score_h = max(24, min(44 if centre_w < 140 else 62, height - clock_h - 6))
+        dash_font = self._font(max(14, score_h // 2), bold=True)
+        dash_w = self._text_width(draw, "-", dash_font)
+        scores = {side: "-" if event.get(f"wins_{side}") is None else str(event.get(f"wins_{side}")) for side in ("a", "b")}
+        # A narrow card gives the middle what its scores need (two digits a side in football or
+        # basketball) before the logos take the rest, down to WALL_FACE_OFF_SIDE_MIN a side.
+        pad = 8 if centre_w >= 140 else 2
+        natural = max(self._text_width(draw, *self._fit_score(draw, text, width, score_h - 6, bold=True, min_size=12,
+                                                              sport=spec.sport, max_height=score_h - 4))
+                      for text in scores.values())
+        centre_w = max(centre_w, min(2 * (natural + pad) + dash_w + 8, width - 2 * WALL_FACE_OFF_SIDE_MIN))
         side_w = (width - centre_w) // 2
         name_h = 18 if height >= 80 else 14
         logo = max(18, min(WALL_FACE_OFF_LOGO_MAX, side_w - 6, height - name_h - 2))
         logo_top = y1 + max(0, (height - name_h - logo) // 2)
+        centre_x1, centre_x2 = x1 + side_w, x2 - side_w
+        middle = (centre_x1 + centre_x2) // 2
+        # With the clock elsewhere nothing stands under the score, so each name may run from its
+        # edge of the card to the middle: under its logo while it fits there, else from that edge.
+        name_w = side_w if clock else max(side_w, width // 2 - 4)
         for side, left in (("a", x1), ("b", x2 - side_w)):
             fallback = spec.hook("logo_fallback", event, side, default=event.get(f"team_{side}_code"))
             self._draw_team_logo(image, draw, event.get(f"team_{side}_logo"), left + (side_w - logo) // 2, logo_top, logo, fallback)
-            name, name_font = self._kit_team_name(draw, spec, event, side, side_w, 13 if name_h >= 18 else 11, True, min_size=8)
-            self._draw_text_in_box(draw, (left, logo_top + logo + 2, left + side_w, logo_top + logo + 2 + name_h), name,
-                                   name_font, COLORS["text"], align="center")
-        centre_x1, centre_x2 = x1 + side_w, x2 - side_w
-        middle = (centre_x1 + centre_x2) // 2
-        clock_h = 18 if clock else 0
-        score_h = max(24, min(44 if centre_w < 140 else 62, height - clock_h - 6))
-        score_top = y1 + max(0, (height - score_h - clock_h - 2) // 2)
+            name, name_font = self._kit_team_name(draw, spec, event, side, name_w, 13 if name_h >= 18 else 11, True, min_size=8)
+            name_top = logo_top + logo + 2
+            if self._text_width(draw, name, name_font) <= side_w:
+                name_box, align = (left, name_top, left + side_w, name_top + name_h), "center"
+            elif side == "a":
+                name_box, align = (x1, name_top, x1 + name_w, name_top + name_h), "left"
+            else:
+                name_box, align = (x2 - name_w, name_top, x2, name_top + name_h), "right"
+            self._draw_text_in_box(draw, name_box, name, name_font, COLORS["text"], align=align)
+        if clock:
+            score_top = y1 + max(0, (height - score_h - clock_h - 2) // 2)
+        else:
+            score_h = min(score_h, logo)
+            score_top = logo_top + (logo - score_h) // 2
         leader = self._wall_leader(event)
-        dash_font = self._font(max(14, score_h // 2), bold=True)
-        dash_w = self._text_width(draw, "-", dash_font)
         half = (centre_x2 - centre_x1 - dash_w - 8) // 2
-        fitted = {}
-        for side in ("a", "b"):
-            score = event.get(f"wins_{side}")
-            fitted[side] = self._fit_score(draw, "-" if score is None else str(score), half - 8, score_h - 6, bold=True,
-                                           min_size=12, sport=spec.sport, max_height=score_h - 4)
+        fitted = {side: self._fit_score(draw, scores[side], half - pad, score_h - 6, bold=True, min_size=12, sport=spec.sport,
+                                        max_height=score_h - 4)
+                  for side in ("a", "b")}
         # Both scores share the smaller of the two fitted sizes.
         score_font = min((font for _text, font in fitted.values()), key=lambda font: getattr(font, "size", 0))
         self._draw_text_in_box(draw, (middle - dash_w // 2, score_top, middle + dash_w // 2 + 1, score_top + score_h), "-",
