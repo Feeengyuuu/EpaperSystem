@@ -568,6 +568,8 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             }
             self._write_json(cache_file, {"schema": CACHE_SCHEMA_VERSION, "fetched_at": now_ts, "snapshot": snapshot})
             return snapshot
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("FlightRadar all sources failed: %s", exc)
             if cached.get("schema") == CACHE_SCHEMA_VERSION and isinstance(cached.get("snapshot"), dict):
@@ -610,6 +612,8 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             except _SkippedSource as exc:
                 elapsed = int((time.time() - started) * 1000)
                 statuses.append(SourceStatus(source_key, label, "skipped", 0, elapsed, str(exc)[:80]))
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 elapsed = int((time.time() - started) * 1000)
                 last_error = str(exc)
@@ -918,15 +922,26 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
 
         if missing:
             fetched = {}
+            answered = False
             for source in self._route_source_order(settings or {}):
                 try:
-                    fetched = self._fetch_route_source(source, missing, timeout)
-                    if fetched:
-                        break
+                    result = self._fetch_route_source(source, missing, timeout)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.debug("FlightRadar route source %s failed: %s", source, exc)
+                    continue
+                if result is None:
+                    continue
+                answered = True
+                if result:
+                    fetched = result
+                    break
 
             for callsign, plane in missing:
+                if not answered:
+                    # No source gave an answer: nothing is remembered, so the next refresh asks again.
+                    continue
                 route_info = fetched.get(
                     callsign,
                     {
@@ -950,12 +965,14 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             self._write_json(cache_file, cache)
 
     def _fetch_route_source(self, source, missing, timeout):
+        """Routes by callsign from one source's answer, which may know none of them ({}); None
+        when the source gave nothing that reads as an answer."""
         url = {
             "airping": AIRPING_ROUTESET_URL,
             "adsb_lol": ADSB_LOL_ROUTESET_URL,
         }.get(source)
         if not url:
-            return {}
+            return None
         planes = []
         for callsign, plane in missing:
             lat = self._number(plane.get("lat")) or DEFAULT_LATITUDE
@@ -973,17 +990,17 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             max_bytes=2 * 1024 * 1024,
         )
         if not response.data.strip():
-            return {}
+            return None
         data = json.loads(response.data)
         if isinstance(data, str):
             try:
                 data = json.loads(data)
             except Exception:
-                return {}
+                return None
         if isinstance(data, dict):
             data = data.get("planes") or data.get("routes") or data.get("data") or []
         if not isinstance(data, list):
-            return {}
+            return None
 
         routes = {}
         for item in data:
@@ -1518,6 +1535,8 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             cache_file.parent.mkdir(parents=True, exist_ok=True)
             image.save(cache_file)
             return image
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("FlightRadar map image fetch failed: %s", exc)
             return None

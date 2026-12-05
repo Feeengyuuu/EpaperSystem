@@ -945,3 +945,111 @@ def test_nothing_from_the_scope_lands_on_the_airport_board():
     x0, y0, x1, y1 = pro_view.SCOPE
     outside = [image.getpixel((x, y)) for x in range(0, 800, 2) for y in range(0, y0 - 1, 2)]
     assert set(outside) == {theme["bg"]}
+
+
+def _route_plugin(monkeypatch, tmp_path):
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_route_cache_file", lambda: tmp_path / "routes_v2.json")
+    return plugin
+
+
+def _known_route(route):
+    origin, destination = route.split("-")
+    return {"route": route, "origin": origin, "destination": destination, "route_label": "",
+            "origin_city": "", "destination_city": ""}
+
+
+def test_a_failed_route_lookup_is_not_remembered_as_no_route(monkeypatch, tmp_path):
+    plugin = _route_plugin(monkeypatch, tmp_path)
+    asked = []
+    answers = iter([RuntimeError("airping down"), None, {"UAL12": _known_route("SFO-ORD")}])
+
+    def source(name, missing, _timeout):
+        asked.append((name, [callsign for callsign, _plane in missing]))
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(plugin, "_fetch_route_source", source)
+
+    first = [{"callsign": "UAL12"}, {"callsign": "SWA34"}]
+    plugin._enrich_routes(first, {}, FakeDeviceConfig(), 37.6, -122.4)
+
+    # Both sources failed: nothing is stored, so the next refresh asks for the same flights.
+    assert "route" not in first[0]
+    assert plugin._read_json(tmp_path / "routes_v2.json").get("routes") == {}
+
+    second = [{"callsign": "UAL12"}, {"callsign": "SWA34"}]
+    plugin._enrich_routes(second, {}, FakeDeviceConfig(), 37.6, -122.4)
+
+    assert asked == [("airping", ["UAL12", "SWA34"]), ("adsb_lol", ["UAL12", "SWA34"]),
+                     ("airping", ["UAL12", "SWA34"])]
+    assert second[0]["route"] == "SFO-ORD"
+    stored = plugin._read_json(tmp_path / "routes_v2.json")["routes"]
+    # The source answered: the flight it does not know is remembered as having no route.
+    assert stored["UAL12"]["route"] == "SFO-ORD" and stored["SWA34"]["route"] == ""
+
+    monkeypatch.setattr(plugin, "_fetch_route_source", lambda *_args: pytest.fail("asked again within the cache life"))
+    plugin._enrich_routes([{"callsign": "UAL12"}, {"callsign": "SWA34"}], {}, FakeDeviceConfig(), 37.6, -122.4)
+
+
+def test_a_source_that_knows_none_of_the_flights_is_an_answer(monkeypatch, tmp_path):
+    plugin = _route_plugin(monkeypatch, tmp_path)
+    monkeypatch.setattr(plugin, "_fetch_route_source", lambda *_args: {})
+
+    plugin._enrich_routes([{"callsign": "UAL12"}], {}, FakeDeviceConfig(), 37.6, -122.4)
+
+    assert plugin._read_json(tmp_path / "routes_v2.json")["routes"]["UAL12"]["route"] == ""
+
+
+@pytest.mark.parametrize("body, expected", [
+    (b"", None),
+    (b'"not json inside"', None),
+    (b'{"planes": "nope"}', None),
+    (b"[]", {}),
+    (b'[{"callsign": "UAL12", "_airport_codes_iata": "SFO-ORD"}]', {"UAL12": "SFO-ORD"}),
+])
+def test_route_source_tells_an_empty_answer_from_no_answer(monkeypatch, body, expected):
+    plugin = _plugin()
+
+    class Client:
+        def request_bytes(self, *_args, **_kwargs):
+            return type("Response", (), {"data": body})()
+
+    monkeypatch.setattr(plugin, "_client", lambda: Client())
+
+    result = plugin._fetch_route_source("airping", [("UAL12", {"lat": 37.6, "lon": -122.4})], 4)
+
+    assert (result if result is None else {key: value["route"] for key, value in result.items()}) == expected
+    assert plugin._fetch_route_source("unknown", [("UAL12", {})], 4) is None
+
+
+def test_cancellation_leaves_the_aircraft_route_and_map_lookups(monkeypatch, tmp_path):
+    from runtime.refresh_contracts import TaskCancelled
+
+    def cancel(*_args, **_kwargs):
+        raise TaskCancelled("stop")
+
+    plugin = _route_plugin(monkeypatch, tmp_path)
+    monkeypatch.setattr(plugin, "_fetch_route_source", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin._enrich_routes([{"callsign": "UAL12"}], {}, FakeDeviceConfig(), 37.6, -122.4)
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_fetch_source", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin._fetch_sources({}, FakeDeviceConfig(), 37.6, -122.4, 60, 40, ["adsb_lol"])
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_cache_file", lambda _key: tmp_path / "snapshot.json")
+    monkeypatch.setattr(plugin, "_fetch_sources", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin._get_snapshot({}, FakeDeviceConfig(), datetime(2026, 12, 4, 12, 0))
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_map_cache_file", lambda _url: tmp_path / "map.png")
+    monkeypatch.setattr(plugin, "_client", lambda: type("Client", (), {"request_bytes": cancel})())
+    with pytest.raises(TaskCancelled):
+        plugin._load_external_map({"mapMode": "image", "mapImageUrl": "https://example.test/map.png"},
+                                  FakeDeviceConfig(), 37.6, -122.4, 60, (0, 0, 100, 100))
