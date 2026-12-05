@@ -475,402 +475,6 @@ class EsportsMixin:
             featured["tournament_slug"] = tournament.get("slug") or ""
         return featured
 
-    @staticmethod
-    def _select_ewc_events(events, now, upcoming_window_days=DEFAULT_EWC_UPCOMING_WINDOW_DAYS, rotation_seed=None):
-        if not isinstance(now, datetime):
-            now = datetime.now(timezone.utc)
-        if now.tzinfo is None:
-            now = now.replace(tzinfo=timezone.utc)
-        normalized_events = []
-        for event in events or []:
-            if not isinstance(event, Mapping):
-                continue
-            start = event.get("start")
-            if not isinstance(start, datetime):
-                continue
-            item = dict(event)
-            if start.tzinfo is None:
-                item["start"] = start.replace(tzinfo=now.tzinfo)
-            else:
-                item["start"] = start.astimezone(now.tzinfo)
-            end = item.get("end")
-            if isinstance(end, datetime):
-                item["end"] = end.replace(tzinfo=now.tzinfo) if end.tzinfo is None else end.astimezone(now.tzinfo)
-            elif SportsDashboard._is_ewc_match_item(item):
-                item["end"] = item["start"] + EWC_MATCH_DEFAULT_DURATION
-            else:
-                item["end"] = item["start"] + timedelta(days=1)
-            normalized_events.append(item)
-        normalized_events = sorted(
-            normalized_events,
-            key=lambda item: (item["start"], item.get("stage") or "", item.get("game") or "", item.get("team_a") or ""),
-        )
-        match_items = [event for event in normalized_events if SportsDashboard._is_ewc_match_item(event)]
-        event_items = [event for event in normalized_events if not SportsDashboard._is_ewc_match_item(event)]
-
-        live_matches = [event for event in match_items if SportsDashboard._is_ewc_live_event(event, now)]
-        upcoming_matches = [event for event in match_items if event["start"] >= now and not SportsDashboard._is_ewc_finished_event(event, now)]
-        recent_matches = sorted(
-            [event for event in match_items if event["start"] < now and not SportsDashboard._is_ewc_live_event(event, now)],
-            key=lambda item: item["start"],
-            reverse=True,
-        )
-        live_events = [event for event in event_items if SportsDashboard._is_ewc_live_event(event, now)]
-        upcoming_events = [event for event in event_items if event["start"] >= now and not SportsDashboard._is_ewc_finished_event(event, now)]
-        recent_events = sorted(
-            [event for event in event_items if event["start"] < now and not SportsDashboard._is_ewc_live_event(event, now)],
-            key=lambda item: item["start"],
-            reverse=True,
-        )
-
-        rotation_bucket = SportsDashboard._ewc_rotation_bucket(rotation_seed if rotation_seed is not None else now)
-        selected_match_group = None
-        if live_matches:
-            live_candidates = live_matches
-            live_group_keys = {SportsDashboard._ewc_match_group_key(match) for match in live_matches}
-            live_group_keys.discard("")
-            if len(live_group_keys) > 1:
-                lol_live_matches = [match for match in live_matches if SportsDashboard._is_ewc_lol_match(match)]
-                if lol_live_matches:
-                    live_candidates = lol_live_matches
-            selected_match_group = SportsDashboard._ewc_match_group_for_display(
-                live_candidates,
-                live_matches,
-                upcoming_matches,
-                recent_matches,
-                rotation_bucket,
-            )
-        elif upcoming_matches:
-            selected_match_group = SportsDashboard._ewc_match_group_for_display(
-                upcoming_matches,
-                live_matches,
-                upcoming_matches,
-                recent_matches,
-                rotation_bucket,
-            )
-        elif recent_matches:
-            selected_match_group = SportsDashboard._ewc_match_group_for_display(
-                recent_matches,
-                live_matches,
-                upcoming_matches,
-                recent_matches,
-                rotation_bucket,
-            )
-
-        main_match = None
-        group_live_matches = []
-        group_upcoming_matches = []
-        group_recent_matches = []
-        if selected_match_group:
-            group_count = max(1, int(selected_match_group.get("rotation_group_count") or 1))
-            group_bucket = rotation_bucket // group_count
-            group_live_matches = list(selected_match_group.get("live_matches") or [])
-            group_upcoming_matches = list(selected_match_group.get("upcoming_matches") or [])
-            group_recent_matches = list(selected_match_group.get("recent_matches") or [])
-            if group_live_matches:
-                main_match = SportsDashboard._ewc_rotated_choice_from_bucket(group_live_matches, group_bucket)
-            elif group_upcoming_matches:
-                next_group_start = group_upcoming_matches[0]["start"]
-                same_group_start = [event for event in group_upcoming_matches if event["start"] == next_group_start]
-                main_match = SportsDashboard._ewc_rotated_choice_from_bucket(same_group_start, group_bucket)
-            elif group_recent_matches:
-                main_match = group_recent_matches[0]
-
-        event_main = live_events[0] if live_events else (upcoming_events[0] if upcoming_events else (recent_events[0] if recent_events else None))
-        main = main_match or event_main
-        live = group_live_matches if selected_match_group else (live_matches if live_matches else live_events)
-        upcoming = group_upcoming_matches if selected_match_group else (upcoming_matches if upcoming_matches else upcoming_events)
-        recent = group_recent_matches if selected_match_group else (recent_matches if recent_matches else recent_events)
-
-        display_window_active = bool(live_matches or live_events)
-        if not display_window_active and upcoming_matches:
-            window_days = max(1, int(upcoming_window_days or DEFAULT_EWC_UPCOMING_WINDOW_DAYS))
-            display_window_active = upcoming_matches[0]["start"] - now <= timedelta(days=window_days)
-        if not display_window_active and upcoming_events:
-            window_days = max(1, int(upcoming_window_days or DEFAULT_EWC_UPCOMING_WINDOW_DAYS))
-            display_window_active = upcoming_events[0]["start"] - now <= timedelta(days=window_days)
-        if not display_window_active and recent_matches:
-            display_window_active = now - recent_matches[0].get("end", recent_matches[0]["start"]) <= timedelta(days=DEFAULT_EWC_EVENT_ACTIVE_AFTER_DAYS)
-        if not display_window_active and recent_events:
-            display_window_active = now - recent_events[0].get("end", recent_events[0]["start"]) <= timedelta(days=DEFAULT_EWC_EVENT_ACTIVE_AFTER_DAYS)
-        return {
-            "live": live,
-            "upcoming": upcoming,
-            "recent": recent,
-            "main": main,
-            "main_match": main_match,
-            "competition_live": bool(live_events),
-            "live_matches": group_live_matches if selected_match_group else live_matches,
-            "upcoming_matches": group_upcoming_matches if selected_match_group else upcoming_matches,
-            "recent_matches": group_recent_matches if selected_match_group else recent_matches,
-            "all_live_matches": live_matches,
-            "all_upcoming_matches": upcoming_matches,
-            "all_recent_matches": recent_matches,
-            "selected_match_group": selected_match_group,
-            "display_window_active": display_window_active,
-        }
-    @staticmethod
-    def _is_ewc_match_item(event):
-        return str((event or {}).get("kind") or "").strip().lower() == "match" or bool(
-            (event or {}).get("team_a") and (event or {}).get("team_b")
-        )
-
-    @staticmethod
-    def _ewc_match_group_for_display(candidate_matches, live_matches, upcoming_matches, recent_matches, rotation_bucket):
-        groups = SportsDashboard._ewc_grouped_match_choices(candidate_matches)
-        if not groups:
-            return None
-        selected = groups[rotation_bucket % len(groups)]
-        key = selected["key"]
-        selected["rotation_group_count"] = len(groups)
-        selected["live_matches"] = SportsDashboard._ewc_matches_for_group(live_matches, key)
-        selected["upcoming_matches"] = SportsDashboard._ewc_matches_for_group(upcoming_matches, key)
-        selected["recent_matches"] = SportsDashboard._ewc_matches_for_group(recent_matches, key)
-        return selected
-
-    @staticmethod
-    def _ewc_grouped_match_choices(matches):
-        groups = []
-        by_key = {}
-        for match in matches or []:
-            key = SportsDashboard._ewc_match_group_key(match)
-            if not key:
-                continue
-            group = by_key.get(key)
-            if not group:
-                group = {
-                    "key": key,
-                    "slug": str((match or {}).get("slug") or "").strip().lower(),
-                    "game": str((match or {}).get("game") or "EWC").strip() or "EWC",
-                    "matches": [],
-                }
-                by_key[key] = group
-                groups.append(group)
-            group["matches"].append(match)
-        for group in groups:
-            group["matches"] = sorted(
-                group["matches"],
-                key=lambda item: (item.get("start") or datetime.max.replace(tzinfo=timezone.utc), item.get("stage") or "", item.get("team_a") or ""),
-            )
-        return sorted(
-            groups,
-            key=lambda group: (
-                group["matches"][0].get("start") if group["matches"] else datetime.max.replace(tzinfo=timezone.utc),
-                str(group.get("game") or ""),
-                str(group.get("key") or ""),
-            ),
-        )
-
-    @staticmethod
-    def _is_ewc_lol_match(match):
-        match = match or {}
-        slug = str(match.get("slug") or "").strip().lower()
-        game = re.sub(r"[^a-z0-9]+", "-", str(match.get("game") or "").strip().lower()).strip("-")
-        return slug in {"league-of-legends", "lol"} or game in {"league-of-legends", "lol"}
-
-    @staticmethod
-    def _ewc_match_group_key(match):
-        match = match or {}
-        slug = str(match.get("slug") or "").strip().lower()
-        if slug:
-            return slug
-        game = re.sub(r"[^a-z0-9]+", "-", str(match.get("game") or "").strip().lower()).strip("-")
-        if game:
-            return game
-        source_url = str(match.get("source_url") or "").strip().lower()
-        if source_url:
-            return source_url
-        return str(match.get("event_id") or match.get("match_id") or "").strip().lower()
-
-    @staticmethod
-    def _ewc_matches_for_group(matches, group_key):
-        return [match for match in matches or [] if SportsDashboard._ewc_match_group_key(match) == group_key]
-
-    @staticmethod
-    def _ewc_rotation_bucket(rotation_seed=None):
-        try:
-            if isinstance(rotation_seed, datetime):
-                return int(rotation_seed.timestamp()) // 60
-            if rotation_seed is not None:
-                return int(rotation_seed)
-            return int(datetime.now(timezone.utc).timestamp()) // 60
-        except (TypeError, ValueError, OSError, OverflowError):
-            return 0
-
-    @staticmethod
-    def _ewc_rotated_choice_from_bucket(items, bucket):
-        items = list(items or [])
-        if not items:
-            return None
-        if len(items) == 1:
-            return items[0]
-        try:
-            index = int(bucket) % len(items)
-        except (TypeError, ValueError, OverflowError):
-            index = 0
-        return items[index]
-
-    @staticmethod
-    def _is_ewc_live_event(event, now):
-        event = event or {}
-        status = str(event.get("status") or "").strip().upper()
-        if status == "COMPLETED":
-            return False
-        start = event.get("start")
-        end = event.get("end")
-        if not isinstance(start, datetime):
-            return False
-        if not isinstance(end, datetime):
-            end = start + timedelta(days=1)
-        return start <= now <= end or status in {"ONGOING", "LIVE"}
-
-    @staticmethod
-    def _is_ewc_finished_event(event, now):
-        event = event or {}
-        status = str(event.get("status") or "").strip().upper()
-        end = event.get("end")
-        if isinstance(end, datetime) and now > end + timedelta(days=DEFAULT_EWC_EVENT_ACTIVE_AFTER_DAYS):
-            return True
-        return status == "COMPLETED" and (not isinstance(end, datetime) or now > end)
-
-    @staticmethod
-    def _ewc_sidebar_candidate_phase(card):
-        selected = (card or {}).get("selected") or {}
-        if not selected.get("display_window_active"):
-            return None
-        if SportsDashboard._ewc_selected_has_match_in_bucket(selected, "live"):
-            return 0
-        if SportsDashboard._ewc_selected_has_match_in_bucket(selected, "upcoming"):
-            return 1
-        if SportsDashboard._ewc_selected_has_match_in_bucket(selected, "recent"):
-            return 2
-        # Competition schedule rows are useful context, but are not a detailed
-        # match card. Keep them below every live/upcoming match provider.
-        return 2
-
-    @staticmethod
-    def _ewc_selected_match_bucket(selected, bucket):
-        selected = selected or {}
-        candidates = []
-        for key in (
-            f"all_{bucket}_matches",
-            f"{bucket}_matches",
-            bucket,
-        ):
-            values = selected.get(key)
-            if isinstance(values, list):
-                candidates.extend(values)
-        return [
-            candidate
-            for candidate in candidates
-            if SportsDashboard._is_ewc_match_item(candidate)
-        ]
-
-    @staticmethod
-    def _ewc_selected_has_match_in_bucket(selected, bucket):
-        return bool(SportsDashboard._ewc_selected_match_bucket(selected, bucket))
-
-    @staticmethod
-    def _right_sidebar_ewc_priority():
-        return 2
-
-    @staticmethod
-    def _ewc_sidebar_main_timestamp(card, default):
-        selected = (card or {}).get("selected") or {}
-        event = selected.get("main")
-        if not event and selected.get("upcoming"):
-            event = selected["upcoming"][0]
-        start = (event or {}).get("start")
-        if isinstance(start, datetime):
-            return start.timestamp()
-        return default
-
-    @staticmethod
-    def _ewc_sidebar_earliest_upcoming(selected):
-        selected = selected or {}
-        pools = (
-            selected.get("all_upcoming_matches"),
-            selected.get("upcoming_matches"),
-            selected.get("upcoming"),
-        )
-        candidates = []
-        seen = set()
-        for pool in pools:
-            for event in pool or []:
-                if (
-                    not isinstance(event, Mapping)
-                    or not SportsDashboard._is_ewc_match_item(event)
-                    or not isinstance(event.get("start"), datetime)
-                ):
-                    continue
-                identity = id(event)
-                if identity in seen:
-                    continue
-                seen.add(identity)
-                try:
-                    timestamp = event["start"].timestamp()
-                except (OSError, OverflowError, ValueError):
-                    continue
-                candidates.append((timestamp, event))
-        if candidates:
-            return min(candidates, key=lambda candidate: candidate[0])[1]
-
-        main = selected.get("main")
-        if isinstance(main, Mapping) and isinstance(main.get("start"), datetime):
-            return main
-        return None
-
-    @staticmethod
-    def _ewc_sidebar_focus_selected(selected, event):
-        focused = dict(selected or {})
-        if not isinstance(event, Mapping):
-            return focused
-
-        focused["main"] = event
-        if not SportsDashboard._is_ewc_match_item(event):
-            focused["main_match"] = None
-            return focused
-
-        group_key = SportsDashboard._ewc_match_group_key(event)
-        all_live = list(focused.get("all_live_matches") or [])
-        all_upcoming = list(focused.get("all_upcoming_matches") or focused.get("upcoming_matches") or [])
-        all_recent = list(focused.get("all_recent_matches") or [])
-        group_live = SportsDashboard._ewc_matches_for_group(all_live, group_key)
-        group_upcoming = SportsDashboard._ewc_matches_for_group(all_upcoming, group_key)
-        group_recent = SportsDashboard._ewc_matches_for_group(all_recent, group_key)
-
-        grouped_choices = SportsDashboard._ewc_grouped_match_choices(all_upcoming or [event])
-        selected_group = next(
-            (dict(group) for group in grouped_choices if group.get("key") == group_key),
-            {
-                "key": group_key,
-                "slug": str(event.get("slug") or "").strip().lower(),
-                "game": str(event.get("game") or "EWC").strip() or "EWC",
-                "matches": list(group_upcoming or [event]),
-            },
-        )
-        selected_group.update(
-            {
-                "rotation_group_count": max(1, len(grouped_choices)),
-                "live_matches": group_live,
-                "upcoming_matches": group_upcoming,
-                "recent_matches": group_recent,
-            }
-        )
-        focused.update(
-            {
-                "main_match": event,
-                "live": group_live,
-                "upcoming": group_upcoming,
-                "recent": group_recent,
-                "live_matches": group_live,
-                "upcoming_matches": group_upcoming,
-                "recent_matches": group_recent,
-                "selected_match_group": selected_group,
-            }
-        )
-        return focused
-
     def _load_lol_esports_sidebar_cards(self, settings, device_config, timezone_info, now):
         lpl_events, lpl_source_state = self._load_lpl_events(settings, timezone_info)
         lpl_events = self._attach_lpl_odds(lpl_events, settings, device_config, timezone_info)
@@ -1004,30 +608,28 @@ class EsportsMixin:
         return SportsDashboard._right_sidebar_default_lpl_choice(displayable, now)
 
     @staticmethod
-    def _select_right_esports_sidebar(lol_cards, valve_selected, valve_source_state, now, ewc_card=None,
-                                      recent_shown=()):
+    def _select_right_esports_sidebar(lol_cards, valve_selected, valve_source_state, now, recent_shown=()):
         """Pick the right esports sidebar. In order:
 
         1. Worlds on a match day (a match live, or the next within
            WORLDS_PIN_LEAD) is pinned above everything.
         2. A live match; when several are live, the bigger event first
-           (Worlds, TI and CS2 Majors, then MSI, EWC and playoffs, then the
-           regular season), then LoL (LPL > LCK > MSI > Worlds) > EWC > CS2 >
-           TI > other Valve events.
+           (Worlds, TI and CS2 Majors, then MSI and playoffs, then the
+           regular season), then LoL (LPL > LCK > MSI > Worlds) > CS2 > TI >
+           other Valve events.
         3. Otherwise the next match ranked by event_ranking: how soon it
            starts plus how big the event is, and a league shown at the last
            display gives way to a close runner-up (Worlds rest days included).
-        4. With nothing scheduled, a recent tournament result (Valve, then
-           EWC), else the LPL page.
+        4. With nothing scheduled, a recent Valve tournament result, else the
+           LPL page.
 
-        LoL leagues are first reduced to one card by the same rules. EWC only
-        competes when a card is passed. The lolEsportsSidebarOverride preview
-        is handled by the caller.
+        LoL leagues are first reduced to one card by the same rules. The
+        lolEsportsSidebarOverride preview is handled by the caller.
         """
         lol_cards = [dict(card) for card in (lol_cards or []) if card and card.get("selected") is not None]
         candidates = []
         # Resolve one LoL card first (live by event size and league order, else
-        # the best-ranked next match), then compare it with EWC and Valve.
+        # the best-ranked next match), then compare it with Valve.
         lol_choice = SportsDashboard._select_lol_esports_sidebar(lol_cards, now, recent_shown=recent_shown)
         phase = SportsDashboard._lol_sidebar_candidate_phase(lol_choice)
         if phase is not None:
@@ -1042,63 +644,6 @@ class EsportsMixin:
             if lol_candidate["pinned"]:
                 return lol_candidate
             candidates.append(lol_candidate)
-
-        ewc_phase = SportsDashboard._ewc_sidebar_candidate_phase(ewc_card)
-        if ewc_phase is not None:
-            ewc_selected = (ewc_card or {}).get("selected") or {}
-            if ewc_phase == 1:
-                earliest_ewc_event = SportsDashboard._ewc_sidebar_earliest_upcoming(ewc_selected)
-                ewc_selected = SportsDashboard._ewc_sidebar_focus_selected(ewc_selected, earliest_ewc_event)
-            focused_ewc_card = dict(ewc_card or {})
-            focused_ewc_card["selected"] = ewc_selected
-            ewc_phase = SportsDashboard._ewc_sidebar_candidate_phase(focused_ewc_card)
-            final_match = ewc_selected.get("main_match") or ewc_selected.get("main") or {}
-            ewc_source_state = (
-                final_match.get("_ewc_detail_source_state")
-                or (ewc_card or {}).get("source_state")
-                or "EWC DATA"
-            )
-            ewc_provenance = SportsDashboard._sports_source_state_provenance(
-                ewc_source_state
-            )
-            competition_source_state = str(
-                (ewc_card or {}).get("competition_source_state") or ""
-            ).strip()
-            competition_provenance = (
-                SportsDashboard._sports_source_state_provenance(
-                    competition_source_state
-                )
-                if competition_source_state
-                else None
-            )
-            if ewc_phase is not None and ewc_provenance in {
-                SourceProvenance.LIVE,
-                SourceProvenance.FRESH_CACHE,
-            }:
-                candidates.append(
-                    {
-                        "kind": "ewc",
-                        "selected": ewc_selected,
-                        "source_state": ewc_source_state,
-                        "phase": ewc_phase,
-                        "priority": SportsDashboard._right_sidebar_ewc_priority(),
-                        "schedule_rank": (
-                            1
-                            if ewc_phase == 1
-                            and competition_provenance
-                            not in {
-                                None,
-                                SourceProvenance.LIVE,
-                                SourceProvenance.FRESH_CACHE,
-                            }
-                            else 0
-                        ),
-                        "tie": SportsDashboard._ewc_sidebar_main_timestamp(
-                            focused_ewc_card,
-                            float("inf"),
-                        ),
-                    }
-                )
 
         for card in SportsDashboard._valve_esports_active_cards(
             valve_selected,
@@ -1152,7 +697,7 @@ class EsportsMixin:
         if phase == 0:
             return (0, "SABC".index(tier), *base[1:])
         if phase == 1:
-            schedule_rank = base[2] if str((item or {}).get("kind") or "").lower() in {"lol", "ewc", "valve"} else 0
+            schedule_rank = base[2] if str((item or {}).get("kind") or "").lower() in {"lol", "valve"} else 0
             score = SportsDashboard._right_sidebar_upcoming_score(
                 (item or {}).get("tie"), tier, SportsDashboard._right_sidebar_candidate_key(item), now, recent_shown,
             )
@@ -1177,8 +722,6 @@ class EsportsMixin:
         kind = str(item.get("kind") or "").lower()
         if kind == "lol":
             return SportsDashboard._lol_card_tier(item.get("choice"))
-        if kind == "ewc":
-            return event_ranking.esports_tier("ewc")
         if kind == "valve":
             card = (item.get("selected") or {}).get("primary") or {}
             main = card.get("main") or {}
@@ -1226,12 +769,10 @@ class EsportsMixin:
             priority = 99
         kind = str((item or {}).get("kind") or "").strip().lower()
 
-        # The chosen LoL card and EWC both carry a real next-match time. When
-        # neither is live, surface the earlier match; provider order is only a
-        # deterministic tie-break for equal or unavailable timestamps. An EWC
-        # detail backed by a stale competition overview stays below trusted
-        # upcoming schedules instead of winning on time alone.
-        if phase == 1 and kind in {"lol", "ewc", "valve"}:
+        # The chosen LoL card and a Valve card both carry a real next-match time.
+        # When neither is live, surface the earlier match; provider order is only
+        # a deterministic tie-break for equal or unavailable timestamps.
+        if phase == 1 and kind in {"lol", "valve"}:
             try:
                 schedule_rank = int((item or {}).get("schedule_rank") or 0)
             except (TypeError, ValueError):
@@ -1247,7 +788,7 @@ class EsportsMixin:
         # A bounded recent tournament card is useful when the normal LPL slot is
         # otherwise only an offseason/recent fallback.
         if phase == 2:
-            fallback_rank = {"valve": 0, "ewc": 1, "lol": 2}.get(kind, 3)
+            fallback_rank = {"valve": 0, "lol": 1}.get(kind, 2)
             return (phase, fallback_rank, priority, str((item or {}).get("tie") or ""), kind)
 
         return (phase, 1, float(priority), str((item or {}).get("tie") or ""), kind)

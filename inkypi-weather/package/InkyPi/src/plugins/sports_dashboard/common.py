@@ -320,9 +320,6 @@ PANDASCORE_BLAST_OPEN_PORTO_FETCH_UNTIL_UTC = datetime(
     9,
     tzinfo=timezone.utc,
 )
-DEFAULT_EWC_UPCOMING_WINDOW_DAYS = 21
-DEFAULT_EWC_EVENT_ACTIVE_AFTER_DAYS = 1
-EWC_MATCH_DEFAULT_DURATION = timedelta(hours=3)
 LPL_LIVE_STATES = {"inprogress", "in_progress", "in-progress", "live"}
 LPL_INFERRED_LIVE_WINDOW = timedelta(hours=6)
 LPL_LIVE_PREGAME_WINDOW = timedelta(minutes=30)
@@ -342,8 +339,7 @@ DEFAULT_WORLDS_LEAGUE_ID = "98767975604431411"
 DEFAULT_WORLDS_TOURNAMENT_CACHE_HOURS = 12
 # VALORANT Champions Tour, top tier only, from Riot's own Valorant esports API (the lolesports
 # key and schedule shape): Champions, Masters, the Game Changers Championship and the four
-# partner leagues. Challengers and qualifiers stay out, as LoL keeps to LPL/LCK/MSI/Worlds; EWC's
-# Valorant has the EWC card.
+# partner leagues. Challengers and qualifiers stay out, as LoL keeps to LPL/LCK/MSI/Worlds.
 DEFAULT_VCT_LEAGUE_IDS = (
     "107254585505459304",  # Champions
     "109940824119741550",  # Masters
@@ -1979,10 +1975,6 @@ DAY_COLORS = {
     "valve_ti_accent": (222, 45, 38),
     "valve_ti_tag": (255, 226, 220),
     "valve_shadow": (222, 45, 38),
-    "ewc_accent": (0, 92, 185),
-    "ewc_live": (222, 45, 38),
-    "ewc_tag": (222, 238, 255),
-    "ewc_shadow": (0, 163, 173),
     "worldcup_accent": (0, 152, 82),
     "worldcup_live": (222, 45, 38),
     "worldcup_tag": (218, 244, 215),
@@ -2066,10 +2058,6 @@ DEEP_NIGHT_COLORS = {
     "valve_ti_accent": (255, 82, 74),
     "valve_ti_tag": (82, 34, 29),
     "valve_shadow": (126, 54, 76),
-    "ewc_accent": (93, 169, 232),
-    "ewc_live": (255, 82, 74),
-    "ewc_tag": (21, 47, 82),
-    "ewc_shadow": (36, 124, 102),
     "worldcup_accent": (82, 202, 128),
     "worldcup_live": (255, 82, 74),
     "worldcup_tag": (28, 70, 48),

@@ -382,8 +382,6 @@ class SportsDashboard(
             kind = str(item.get("kind") or "").strip().lower()
             if kind == "lol" and (phase in (0, 1) or item.get("pinned")):
                 return True
-            if kind == "ewc" and phase in (0, 1):
-                return True
             if kind == "valve":
                 return True
         return False

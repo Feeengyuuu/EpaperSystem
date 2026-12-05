@@ -199,7 +199,7 @@ def esports_tier(kind, league="", name=""):
         return "S"
     if kind == "valve" and league == "CS" and "MAJOR" in name:
         return "S"
-    if league == "MSI" or kind == "ewc":
+    if league == "MSI":
         return "A"
     if "GRAND FINAL" in name:
         return "A"

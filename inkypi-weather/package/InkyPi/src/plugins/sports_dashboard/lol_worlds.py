@@ -4,7 +4,7 @@ Worlds reuses the lolesports schedule and live pipeline shared with LPL, LCK
 and MSI. Inside the official tournament window the card is a sidebar
 candidate, and on match days it is pinned: while a Worlds match is live or the
 next one starts within WORLDS_PIN_LEAD it takes the right esports sidebar
-ahead of CS2, TI, EWC and the regional LoL leagues. On rest days it competes
+ahead of CS2, TI and the regional LoL leagues. On rest days it competes
 like any other league (live first, then the earliest next match). Outside the
 window the card stays off the sidebar and its schedule is not requested; the
 sidebar override can still force it for a preview.
