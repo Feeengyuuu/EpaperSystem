@@ -470,6 +470,8 @@ class LiveRadar(BasePlugin):
                     results = fetched_results
                     warning = "FETCH ERROR"
                     provenance = SourceProvenance.LOCAL_FALLBACK
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar status fetch failed: %s", exc)
                 if cache_has_success:
@@ -519,6 +521,8 @@ class LiveRadar(BasePlugin):
                 return attach_source_provenance(image, provenance)
             finally:
                 _THEME_RENDER_ONLY_MEDIA.reset(media_token)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.exception("LiveRadar dashboard render failed: %s", exc)
             try:
@@ -579,6 +583,8 @@ class LiveRadar(BasePlugin):
                         client_secret,
                     )
                 )
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar Twitch Helix unavailable; using platform fallback: %s", exc.__class__.__name__)
                 source_name = "twitch_helix+aggregator_fallback"
@@ -614,6 +620,8 @@ class LiveRadar(BasePlugin):
                     timeout,
                     fetch_avatars,
                 )
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar direct Bilibili source unavailable: %s", exc.__class__.__name__)
                 source_error = exc
@@ -804,13 +812,17 @@ class LiveRadar(BasePlugin):
                 all_results.extend(self._post_status_chunk(session, chunk, api_url, timeout, fetch_avatars))
                 if len(chunk) > 1:
                     self._set_batch_circuit(platform, 0.0)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning(
                     "LiveRadar %s batch fetch failed; retrying individually: %s",
                     platform,
                     exc.__class__.__name__,
                 )
-                if len(chunk) > 1:
+                # Running out of this refresh's time says nothing about the batch request,
+                # so only a failure with time left makes the next refreshes ask room by room.
+                if len(chunk) > 1 and not self._status_budget_is_spent():
                     self._set_batch_circuit(
                         platform,
                         self._batch_clock_now() + BATCH_FAILURE_COOLDOWN_SECONDS,
@@ -910,6 +922,8 @@ class LiveRadar(BasePlugin):
         for room in rooms:
             try:
                 results.extend(self._post_status_chunk(session, [room], api_url, timeout, fetch_avatars))
+            except TaskCancelled:
+                raise
             except Exception as room_exc:
                 logger.warning("LiveRadar room fetch failed for %s/%s: %s", room["platform"], room["id"], room_exc)
                 results.append(
@@ -1008,6 +1022,8 @@ class LiveRadar(BasePlugin):
                     for user in users_payload["data"]
                     if isinstance(user, dict) and user.get("login")
                 }
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning(
                     "LiveRadar Twitch profile avatars unavailable: %s",
@@ -1155,6 +1171,8 @@ class LiveRadar(BasePlugin):
                 mapping_changed = True
                 if uid:
                     uids.append(uid)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning(
                     "LiveRadar direct Bilibili room info failed for %s: %s",
@@ -1175,6 +1193,8 @@ class LiveRadar(BasePlugin):
                 )
                 data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
                 status_by_uid.update({str(uid): status for uid, status in data.items() if isinstance(status, dict)})
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar direct Bilibili UID status failed: %s", exc)
 
@@ -1596,6 +1616,10 @@ class LiveRadar(BasePlugin):
         if remaining <= 0:
             raise TimeoutError("LiveRadar status refresh budget exhausted.")
         return min(requested, remaining)
+
+    def _status_budget_is_spent(self):
+        deadline = getattr(self, "_status_refresh_deadline", None)
+        return deadline is not None and float(deadline) - self._status_refresh_now() <= 0
 
     def _bilibili_status_from_payload(self, room, room_info, uid_status, fetch_avatars, cached_profile=None):
         uid_status = uid_status if isinstance(uid_status, dict) else {}
@@ -2260,6 +2284,8 @@ class LiveRadar(BasePlugin):
                 draw.rectangle((left, top, right, bottom), fill=fill)
                 snapshot = self._prepare_snapshot_image(snapshot, size, card["status"])
                 image.paste(snapshot, (left, top))
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar cover render failed for %s/%s: %s", card.get("platform"), card.get("id"), exc)
                 self._draw_snapshot_placeholder(image, draw, (left, top, right, bottom), card, theme, large)
@@ -2698,6 +2724,8 @@ class LiveRadar(BasePlugin):
                 size = (max(1, thumb_box[2] - thumb_box[0]), max(1, thumb_box[3] - thumb_box[1]))
                 fitted = self._prepare_snapshot_image(snapshot, size, card["status"])
                 image.paste(fitted, (thumb_box[0], thumb_box[1]))
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar mini cover render failed for %s/%s: %s", card.get("platform"), card.get("id"), exc)
                 self._draw_snapshot_placeholder(image, draw, thumb_box, card, theme, False)
@@ -3060,6 +3088,8 @@ class LiveRadar(BasePlugin):
                 mask = Image.new("L", (avatar_size, avatar_size), 0)
                 ImageDraw.Draw(mask).ellipse((0, 0, avatar_size - 1, avatar_size - 1), fill=255)
                 image.paste(fitted, (avatar_x, avatar_y), mask)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("LiveRadar avatar render failed for %s/%s: %s", card.get("platform"), card.get("id"), exc)
                 avatar = None
