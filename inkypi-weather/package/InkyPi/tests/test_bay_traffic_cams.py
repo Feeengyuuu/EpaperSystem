@@ -253,3 +253,36 @@ def test_the_patrol_strip_names_its_cameras_on_guide_signs_whole():
     strip = [text for text, height in signs if height == render.PATROL_SIGN_HEIGHT]
     # The town joins the place when both fit; a long place keeps its own name rather than both cut.
     assert strip[0] == "I-780 以南 · Benicia" and "Pittsburg" not in strip[1]
+
+
+def test_the_still_index_drops_cameras_not_fetched_for_a_week(monkeypatch, tmp_path):
+    import json
+
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    index = plugin._frames_dir() / "frames.json"
+    old = {f"old{number:04d}": {"taken": None, "fetched": (NOW - timedelta(days=8)).isoformat()}
+           for number in range(5000)}
+    kept = {"recent": {"taken": None, "fetched": (NOW - timedelta(days=6)).isoformat()}}
+    broken = {"no-time": {"taken": None}, "not-an-entry": 5, "bad-time": {"fetched": "soon"}}
+    index.write_text(json.dumps({**old, **kept, **broken}), encoding="utf-8")
+    assert index.stat().st_size > 256 * 1024
+
+    class Http:
+        def request_bytes(self, method, url, **kwargs):
+            return _Response(_jpeg())
+
+    monkeypatch.setattr(plugin_module, "get_http_client", lambda: Http())
+    url = "https://cwwp2.dot.ca.gov/data/d4/cctv/image/tva0/tva0.jpg"
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    frames = plugin._load_frames([url], NOW, allow_network=True, context=context)
+    try:
+        assert frames[url]["live"] and frames[url]["fetched"] == NOW.isoformat()
+    finally:
+        for frame in frames.values():
+            frame["image"].close()
+
+    saved = json.loads(index.read_text(encoding="utf-8"))
+    assert set(saved) == {"recent", plugin._frame_name(url)}
+    # Small enough for Bay Commute, which reads this index for the stills it shares.
+    assert index.stat().st_size < 256 * 1024

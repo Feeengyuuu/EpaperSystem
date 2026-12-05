@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from datetime import datetime
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import SourceProvenance, attach_source_provenance
@@ -33,6 +34,9 @@ PLUGIN_ID = "bay_traffic_cams"
 CACHE_SCHEMA = 2
 CACHE_BUDGET = CacheBudget(30 * 86400, 8, 2 * 1024 * 1024)
 FRAME_BUDGET = CacheBudget(7 * 86400, 96, 6 * 1024 * 1024)
+# The still index keeps a camera for as long as the cache keeps its still. Bay Commute reads the
+# same index and gives up on one larger than 256 KB, so it must not grow with every camera seen.
+FRAME_INDEX_SECONDS = 7 * 86400
 FRAME_LIMITS = ImageLimits(max_bytes=512 * 1024, max_width=1280, max_height=1024, max_pixels=1280 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 45
@@ -91,6 +95,19 @@ class BayTrafficCams(BasePlugin):
             return {}
         return data if isinstance(data, dict) else {}
 
+    @staticmethod
+    def _recent_meta(meta, now):
+        """The index entries whose still was fetched within FRAME_INDEX_SECONDS."""
+        recent = {}
+        for name, entry in meta.items():
+            try:
+                age = (now - datetime.fromisoformat(str(entry.get("fetched")))).total_seconds()
+            except (AttributeError, TypeError, ValueError):
+                continue
+            if -300 <= age <= FRAME_INDEX_SECONDS:
+                recent[name] = entry
+        return recent
+
     def _load_frames(self, urls, now, *, allow_network, context, want=None):
         """{url: {"image", "taken", "fetched", "live"}} for every still that is fetched or on disk.
 
@@ -137,7 +154,7 @@ class BayTrafficCams(BasePlugin):
                 logger.debug("Stored traffic still unreadable: %s", exc)
         if changed:
             try:
-                atomic_write_json(directory / "frames.json", meta)
+                atomic_write_json(directory / "frames.json", self._recent_meta(meta, now))
             except OSError as exc:
                 logger.warning("Traffic still index not saved: %s", exc)
         return frames
