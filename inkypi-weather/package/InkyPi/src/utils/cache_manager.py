@@ -31,6 +31,7 @@ DEFAULT_IMAGE_CACHE_MAX_ENTRIES = 128
 DEFAULT_IMAGE_CACHE_MAX_BYTES = 20 * 1024 * 1024
 DEFAULT_GLOBAL_IMAGE_CACHE_MAX_BYTES = 32 * 1024 * 1024
 TEMP_MAX_AGE_SECONDS = 60 * 60
+TEMP_CLEANUP_INTERVAL_SECONDS = 5 * 60
 MAINTENANCE_INTERVAL_SECONDS = 24 * 60 * 60
 
 _SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
@@ -252,6 +253,8 @@ class CacheManager:
         self._clock = clock
         self._lock = threading.RLock()
         self._namespaces: dict[str, CacheNamespace] = {}
+        self._namespaces_by_absolute_root: dict[Path, list[CacheNamespace]] = {}
+        self._namespaces_with_relative_root: list[CacheNamespace] = []
         self._records: dict[Path, _FileRecord] = {}
         self._evicted_total = 0
         self._rejected_total = 0
@@ -278,7 +281,7 @@ class CacheManager:
             root.mkdir(parents=True, exist_ok=True)
             _assert_resolved_within(self.root, root)
             namespace = CacheNamespace(self, canonical, root, budget)
-            self._namespaces[canonical] = namespace
+            self._register_namespace_locked(canonical, namespace)
             namespace._reload_index_locked()
             namespace._maintenance_locked()
             self._enforce_global_locked()
@@ -296,12 +299,34 @@ class CacheManager:
                     raise ValueError("managed directory already has a different budget")
                 return existing
             namespace = CacheNamespace(self, ".", self.root, budget)
-            self._namespaces["."] = namespace
+            self._register_namespace_locked(".", namespace)
             namespace._reload_index_locked()
             namespace._maintenance_locked()
             self._enforce_global_locked()
             self._publish_locked()
             return namespace
+
+    def _register_namespace_locked(self, name: str, namespace: CacheNamespace) -> None:
+        self._namespaces[name] = namespace
+        if namespace.root.is_absolute():
+            self._namespaces_by_absolute_root.setdefault(namespace.root, []).append(namespace)
+        else:
+            self._namespaces_with_relative_root.append(namespace)
+
+    def _namespaces_containing_locked(self, path: Path) -> list[CacheNamespace]:
+        """Every namespace whose root is the path or one of its parents. A path lies under an
+        absolute root exactly when that root equals the path or one of its parents, so those are
+        looked up by root; a relative root depends on the working directory and is compared each
+        time."""
+
+        absolute = path.absolute()
+        found = []
+        for candidate in (absolute, *absolute.parents):
+            found.extend(self._namespaces_by_absolute_root.get(candidate, ()))
+        for namespace in self._namespaces_with_relative_root:
+            if _is_relative_to(absolute, namespace.root.absolute()):
+                found.append(namespace)
+        return found
 
     def maintenance(self, *, force=False) -> CacheStatus:
         with self._lock:
@@ -478,9 +503,8 @@ class CacheManager:
             ),
         )
         self._records[path] = record
-        for namespace in self._namespaces.values():
-            if _is_relative_to(path.absolute(), namespace.root.absolute()):
-                namespace._records[path] = record
+        for namespace in self._namespaces_containing_locked(path):
+            namespace._records[path] = record
         return record
 
     def _forget_path_locked(self, path: Path) -> None:
@@ -491,22 +515,26 @@ class CacheManager:
     def _publish_locked(self, status: CacheStatus | None = None) -> None:
         if self.health_publisher is None:
             return
-        status = status or self._status_locked()
+        # Only file and byte totals are published, so the age of the oldest file is not worked
+        # out here.
         namespaces = {}
         for name, namespace in self._namespaces.items():
-            item = namespace._status_locked()
             namespaces[name] = {
-                "files": item.files,
-                "bytes": item.bytes,
+                "files": len(namespace._records),
+                "bytes": sum(item.size for item in namespace._records.values()),
                 "max_files": namespace.budget.max_files,
                 "max_bytes": namespace.budget.max_bytes,
             }
         value = {
-            "files": status.files,
-            "bytes": status.bytes,
+            "files": len(self._records) if status is None else status.files,
+            "bytes": (
+                sum(item.size for item in self._records.values())
+                if status is None
+                else status.bytes
+            ),
             "global_max_bytes": self.global_max_bytes,
-            "evicted_total": status.evicted_total,
-            "rejected_total": status.rejected_total,
+            "evicted_total": self._evicted_total if status is None else status.evicted_total,
+            "rejected_total": self._rejected_total if status is None else status.rejected_total,
             "namespaces": namespaces,
         }
         try:
@@ -526,6 +554,7 @@ class CacheNamespace:
         self.root = Path(root)
         self.budget = budget
         self._records: dict[Path, _FileRecord] = {}
+        self._last_temp_cleanup = float("-inf")
 
     def path(self, key: str, suffix: str = "") -> Path:
         parts = list(_normalized_parts(key, label="cache key"))
@@ -712,6 +741,7 @@ class CacheNamespace:
     def _maintenance_locked(self, *, clean_temps=True) -> None:
         now = float(self.manager._clock())
         if clean_temps:
+            self._last_temp_cleanup = now
             for record in _temporary_files(self.root):
                 if now - record.last_used > TEMP_MAX_AGE_SECONDS:
                     self.manager._unlink_locked(record.path)
@@ -725,7 +755,12 @@ class CacheNamespace:
         self._enforce_limits_locked()
 
     def _prune_for_incoming_locked(self, target: Path, incoming: int) -> None:
-        self._maintenance_locked()
+        # Looking for abandoned temporary files walks the whole namespace directory, so a write
+        # does it at most once per interval; start-up and explicit maintenance always do.
+        since_cleanup = float(self.manager._clock()) - self._last_temp_cleanup
+        self._maintenance_locked(
+            clean_temps=not 0 <= since_cleanup < TEMP_CLEANUP_INTERVAL_SECONDS,
+        )
         records = [item for item in self._records.values() if item.path != target]
         count, total = self.manager._evict_until_locked(
             records,

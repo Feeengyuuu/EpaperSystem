@@ -9,6 +9,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
+from utils import cache_manager as cache_manager_module
 from utils.cache_manager import (
     CacheBudget,
     CacheManager,
@@ -662,3 +663,150 @@ def test_a_file_read_straight_from_disk_is_counted_as_used_once_a_day(tmp_path):
 
     assert time.time() - old.stat().st_mtime < 60
     assert abs(recent.stat().st_mtime - hour_ago) < 2
+
+
+def test_a_write_looks_for_abandoned_temp_files_once_per_interval(tmp_path, monkeypatch):
+    clock = Clock()
+    manager = CacheManager(tmp_path / "managed", clock=clock)
+    namespace = manager.namespace("temp", CacheBudget(100_000, 10, 1000))
+    walked = []
+    real_temporary_files = cache_manager_module._temporary_files
+
+    def recording_temporary_files(root):
+        walked.append(root)
+        return real_temporary_files(root)
+
+    monkeypatch.setattr(cache_manager_module, "_temporary_files", recording_temporary_files)
+    abandoned = namespace.root / "abandoned.tmp"
+    abandoned.write_bytes(b"x")
+    os.utime(abandoned, (clock() - 3601, clock() - 3601))
+
+    namespace.put_bytes("one", b"1")
+    clock.advance(cache_manager_module.TEMP_CLEANUP_INTERVAL_SECONDS - 1)
+    namespace.put_bytes("two", b"2")
+
+    assert walked == []
+    assert abandoned.exists()
+
+    clock.advance(1)
+    namespace.put_bytes("three", b"3")
+    namespace.put_bytes("four", b"4")
+
+    assert walked == [namespace.root]
+    assert not abandoned.exists()
+    assert {path.name for path in namespace.root.iterdir()} == {"one", "two", "three", "four"}
+
+
+def test_explicit_namespace_maintenance_always_removes_old_temp_files(tmp_path):
+    clock = Clock()
+    manager = CacheManager(tmp_path / "managed", clock=clock)
+    namespace = manager.namespace("temp", CacheBudget(100_000, 10, 1000))
+    namespace.put_bytes("one", b"1")
+    abandoned = namespace.root / "abandoned.tmp"
+    abandoned.write_bytes(b"x")
+    os.utime(abandoned, (clock() - 3601, clock() - 3601))
+
+    namespace.maintenance()
+
+    assert not abandoned.exists()
+    assert namespace.get_bytes("one") == b"1"
+
+
+def test_a_clock_set_back_does_not_put_off_the_temp_file_check(tmp_path):
+    clock = Clock()
+    manager = CacheManager(tmp_path / "managed", clock=clock)
+    namespace = manager.namespace("temp", CacheBudget(100_000, 10, 1000))
+    clock.advance(-10_000)
+    abandoned = namespace.root / "abandoned.tmp"
+    abandoned.write_bytes(b"x")
+    os.utime(abandoned, (clock() - 3601, clock() - 3601))
+
+    namespace.put_bytes("one", b"1")
+
+    assert not abandoned.exists()
+
+
+def _records_by_plain_containment(manager):
+    return {
+        name: {
+            path
+            for path in manager._records
+            if path.absolute().is_relative_to(namespace.root.absolute())
+        }
+        for name, namespace in manager._namespaces.items()
+    }
+
+
+@pytest.mark.parametrize("relative_root", [False, True])
+def test_a_file_is_counted_in_every_namespace_that_contains_it(
+    tmp_path,
+    monkeypatch,
+    relative_root,
+):
+    monkeypatch.chdir(tmp_path)
+    clock = Clock()
+    publisher = Publisher()
+    manager = CacheManager(
+        Path("managed") if relative_root else tmp_path / "managed",
+        health_publisher=publisher,
+        clock=clock,
+    )
+    budget = CacheBudget(100_000, 50, 10_000)
+    outer = manager.namespace("plugin", budget)
+    inner = manager.namespace("plugin/images", budget)
+    lookalike = manager.namespace("plugin-images", budget)
+    late = None
+
+    inner.put_bytes("a", b"12")
+    outer.put_bytes("images/b", b"345")
+    outer.put_bytes("c", b"6")
+    lookalike.put_bytes("d", b"7890")
+    assert inner.get_path("b") is not None
+    assert outer.get_bytes("images/a") == b"12"
+    late = manager.namespace("plugin/images/deep", budget)
+    inner.put_bytes("deep/e", b"z")
+    staged = outer.root / ".f.tmp"
+    staged.write_bytes(b"ff")
+    outer.publish_file("images/deep/f", staged)
+
+    assert (outer.status().files, outer.status().bytes) == (5, 9)
+    assert (inner.status().files, inner.status().bytes) == (4, 8)
+    assert (late.status().files, late.status().bytes) == (2, 3)
+    assert (lookalike.status().files, lookalike.status().bytes) == (1, 4)
+    assert (manager.status().files, manager.status().bytes) == (6, 13)
+    assert {
+        name: set(namespace._records) for name, namespace in manager._namespaces.items()
+    } == _records_by_plain_containment(manager)
+
+    name, value = publisher.components[-1]
+    assert name == "cache"
+    assert value == {
+        "files": 6,
+        "bytes": 13,
+        "global_max_bytes": manager.global_max_bytes,
+        "evicted_total": 0,
+        "rejected_total": 0,
+        "namespaces": {
+            "plugin": {"files": 5, "bytes": 9, "max_files": 50, "max_bytes": 10_000},
+            "plugin/images": {"files": 4, "bytes": 8, "max_files": 50, "max_bytes": 10_000},
+            "plugin-images": {"files": 1, "bytes": 4, "max_files": 50, "max_bytes": 10_000},
+            "plugin/images/deep": {"files": 2, "bytes": 3, "max_files": 50, "max_bytes": 10_000},
+        },
+    }
+
+    assert outer.remove("images/a")
+    assert (inner.status().files, outer.status().files, manager.status().files) == (3, 4, 5)
+
+
+def test_the_directory_namespace_counts_files_written_through_it(tmp_path):
+    namespace = cache_manager_module.cache_namespace_for_directory(
+        tmp_path / "owned",
+        CacheBudget(100_000, 2, 1000),
+    )
+
+    for key in ("one", "two", "three"):
+        namespace.put_bytes(key, key.encode())
+
+    assert namespace.status().files == 2
+    assert namespace.manager.status().files == 2
+    assert len(list(namespace.root.iterdir())) == 2
