@@ -62,7 +62,6 @@ FRIEND_GRID_MAX_PER_LINE, FRIEND_GRID_AVATAR, FRIEND_GRID_NAME = 5, 26, 11
 # Under a single overlapping line each name sits under its own portrait in this small type; the
 # names of the small portraits after it run on to the right until the line is full.
 FRIEND_PILE_NAME_SIZE, FRIEND_PILE_NAME_MIN = 9, 7
-FRIEND_COLUMNS = 3
 FRIEND_TILE = (58, 55)
 FRIEND_GAP = 3
 # Black ink around the hero title keeps it legible over busy game artwork.

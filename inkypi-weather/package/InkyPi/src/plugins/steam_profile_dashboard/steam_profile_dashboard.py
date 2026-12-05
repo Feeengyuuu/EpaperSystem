@@ -10,6 +10,7 @@ from plugins.base_plugin.render_provenance import (
     attach_source_provenance,
 )
 from plugins.context_cache import write_context
+from utils.atomic_file import atomic_write_bytes
 from utils.http_client import get_http_client, get_http_session
 from utils.safe_image import safe_open_image
 from utils.secret_redaction import redact_sensitive_text
@@ -196,6 +197,8 @@ class SteamProfileDashboard(BasePlugin):
                 else SourceProvenance.LIVE
             )
             return attach_source_provenance(image, provenance)
+        except TaskCancelled:
+            raise
         except Exception as e:
             safe_error = redact_sensitive_text(e)
             logger.error("Steam Profile Dashboard failed: %s", safe_error)
@@ -366,7 +369,10 @@ class SteamProfileDashboard(BasePlugin):
         )
 
         if force_refresh or not full_is_fresh:
-            data = self._fetch_dashboard_data(api_key, steam_id, settings)
+            data = self._fetch_dashboard_data(
+                api_key, steam_id, settings,
+                known_game_names=self._resolved_game_names(cached_data),
+            )
             data["_status_updated_at"] = now
             data["_full_updated_at"] = now
             data["refresh_mode"] = "full"
@@ -396,6 +402,8 @@ class SteamProfileDashboard(BasePlugin):
         if data.get("friends"):
             try:
                 data["api_calls"] += self._refresh_cached_friend_statuses(api_key, data)
+            except TaskCancelled:
+                raise
             except Exception as e:
                 logger.warning(
                     "Steam friend status refresh unavailable: %s",
@@ -418,6 +426,8 @@ class SteamProfileDashboard(BasePlugin):
                     )
                     data["api_calls"] += 1
                     data["recent_games"] = recent_data.get("response", {}).get("games", [])
+                except TaskCancelled:
+                    raise
                 except Exception as e:
                     logger.warning(
                         "Steam recent games refresh unavailable after game change: %s",
@@ -435,6 +445,8 @@ class SteamProfileDashboard(BasePlugin):
                 try:
                     data["app_details"] = self._fetch_store_appdetails(data["spotlight_game"].get("appid"), settings)
                     data["api_calls"] += 1
+                except TaskCancelled:
+                    raise
                 except Exception as e:
                     logger.warning(
                         "Steam app details refresh unavailable after game change: %s",
@@ -481,6 +493,8 @@ class SteamProfileDashboard(BasePlugin):
                 raise RuntimeError("未找到 Steam 个人资料。")
             profile = self._reconcile_community_presence(players[0], steam_id)
             return profile, 1, warnings
+        except TaskCancelled:
+            raise
         except Exception as e:
             warnings.append("实时状态不可用")
             public_error = RuntimeError(
@@ -488,7 +502,9 @@ class SteamProfileDashboard(BasePlugin):
             )
         raise public_error
 
-    def _fetch_dashboard_data(self, api_key, steam_id, settings):
+    def _fetch_dashboard_data(self, api_key, steam_id, settings, known_game_names=None):
+        """Everything a full refresh shows. known_game_names are store names already looked up
+        (appid -> record), so only games without one are asked for."""
         api_calls = 0
         warnings = []
 
@@ -497,6 +513,8 @@ class SteamProfileDashboard(BasePlugin):
             api_calls += 1
             try:
                 return self._steam_api(path, api_key, params)
+            except TaskCancelled:
+                raise
             except Exception as e:
                 message = f"{path.split('/')[-2]} 不可用"
                 logger.warning("%s: %s", message, redact_sensitive_text(e))
@@ -598,6 +616,8 @@ class SteamProfileDashboard(BasePlugin):
             "warnings": warnings,
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
+        if known_game_names:
+            data["localized_game_names"] = dict(known_game_names)
         data["api_calls"] += self._enrich_localized_game_names(data)
         return data
 
@@ -735,6 +755,8 @@ class SteamProfileDashboard(BasePlugin):
                 normalized_id,
             )
             return reconciled
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.warning(
                 "Steam Community presence cross-check unavailable: %s",
@@ -796,6 +818,8 @@ class SteamProfileDashboard(BasePlugin):
                 if entry.get("success") and isinstance(entry.get("data"), dict):
                     result[appid] = entry["data"]
             return result, 1
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.warning(
                 "Steam store appdetails unavailable for %s (%s): %s",
@@ -804,6 +828,19 @@ class SteamProfileDashboard(BasePlugin):
                 redact_sensitive_text(e),
             )
         return {}, 1
+
+    @staticmethod
+    def _resolved_game_names(cached_data):
+        """The saved game-name records the store answered in both languages. A record built from
+        a failed lookup is left out, so that game is asked for again."""
+        names = cached_data.get("localized_game_names") if isinstance(cached_data, dict) else None
+        if not isinstance(names, dict):
+            return {}
+        return {
+            appid: record for appid, record in names.items()
+            if isinstance(record, dict) and record.get("display")
+            and record.get("schinese") and record.get("english")
+        }
 
     def _enrich_localized_game_names(self, data):
         appids = self._visible_game_appids(data)
@@ -1037,6 +1074,8 @@ class SteamProfileDashboard(BasePlugin):
             )
             response.raise_for_status()
             return self._extract_badge_icon_records(response.text, badges)
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.warning(
                 "Steam badge icons unavailable: %s",
@@ -1584,14 +1623,19 @@ class SteamProfileDashboard(BasePlugin):
             return {}
 
     def _write_cache(self, cache_key, data):
-        with open(self._cache_path(cache_key), "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        # One compact line, published by rename so a reader never sees half a file.
+        atomic_write_bytes(
+            self._cache_path(cache_key),
+            json.dumps(data, separators=(",", ":")).encode("utf-8"),
+            mode=0o644,
+        )
 
     def _clone_data(self, data):
         return json.loads(json.dumps(data))
 
     def _json_safe(self, data):
-        clean = self._clone_data(data)
+        """The data as saved: a shallow copy without the two in-memory timestamps."""
+        clean = dict(data)
         clean.pop("_status_updated_at", None)
         clean.pop("_full_updated_at", None)
         return clean
