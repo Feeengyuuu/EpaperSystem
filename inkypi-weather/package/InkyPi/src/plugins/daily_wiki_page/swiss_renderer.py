@@ -83,6 +83,27 @@ DID_YOU_KNOW_PICTURE_BOX, DID_YOU_KNOW_PICTURE_GAP = (58, 68), 8
 NO_PHOTOGRAPH_HEIGHT = 44
 
 
+# How many text measurements one page keeps while it is laid out; past it the memo starts over.
+MEASUREMENT_MEMO_LIMIT = 20000
+
+
+def contained_size(source_size, box):
+    """The size ImageOps.contain gives a picture of ``source_size`` in ``box``, by its own
+    arithmetic and rounding, without resizing the picture."""
+    width, height = source_size
+    box_width, box_height = box
+    if height == 0:
+        return (box_width, 0)
+    if box_height == 0:
+        return (0, 0)
+    picture_ratio, box_ratio = width / height, box_width / box_height
+    if picture_ratio > box_ratio:
+        return (box_width, round(height / width * box_width))
+    if picture_ratio < box_ratio:
+        return (round(width / height * box_height), box_height)
+    return (box_width, box_height)
+
+
 class FlagMark(NamedTuple):
     """A flag run in an almanac entry: a flag key ("gb", "un") or a Commons picture's URL."""
 
@@ -280,6 +301,10 @@ class _Page:
         self.draw = ImageDraw.Draw(self.image)
         self.fonts = {}
         self.flags = {}
+        # Widths and glyph heights already measured for this page, by (font, text): fitting the
+        # history tries many sizes and thumbnail widths and wraps the same text in each.
+        self.widths = {}
+        self.glyph_heights = {}
         self.margin = self.px(18)
         self.rule_y = self.px(70)
         self.top = self.px(83)
@@ -338,13 +363,29 @@ class _Page:
                 self.audit["typography"]["fallback_reason"] = type(exc).__name__
         return self.fonts[key]
 
-    def width_of(self, text, font):
+    def measured_width(self, text, font):
         box = self.draw.textbbox((0, 0), text, font=font)
         return max(self.draw.textlength(text, font=font), box[2] - box[0])
 
+    def width_of(self, text, font):
+        """``text``'s width in ``font``, measured once for this page."""
+        key = (font, text)
+        width = self.widths.get(key)
+        if width is None:
+            if len(self.widths) >= MEASUREMENT_MEMO_LIMIT:
+                self.widths.clear()
+            width = self.widths[key] = self.measured_width(text, font)
+        return width
+
     def glyph_height(self, text, font):
-        box = self.draw.textbbox((0, 0), text or "Ag", font=font)
-        return box[3] - box[1]
+        key = (font, text or "Ag")
+        height = self.glyph_heights.get(key)
+        if height is None:
+            if len(self.glyph_heights) >= MEASUREMENT_MEMO_LIMIT:
+                self.glyph_heights.clear()
+            box = self.draw.textbbox((0, 0), key[1], font=font)
+            height = self.glyph_heights[key] = box[3] - box[1]
+        return height
 
     def line_height(self, text, font):
         sample = "国Ag" if re.search(r"[\u3400-\u9fff]", text) else "Ag"
@@ -1098,7 +1139,7 @@ class _Page:
             step = self.line_height(text, font)
             image_size = None
             if index == image_index:
-                image_size = ImageOps.contain(source, thumbnail_box, method=RESAMPLE).size
+                image_size = contained_size(source.size, thumbnail_box)
             def line_width(line_index, image_size=image_size, step=step):
                 if image_size and line_index * step < image_size[1]:
                     return full_width - image_size[0] - self.px(8)
@@ -1136,11 +1177,16 @@ def render_page(plugin, dimensions, payload, settings, now):
     if history_requested:
         history_image = plugin._download_image(payload["history_image_url"], (page.px(120), page.px(100)), settings)
     page.audit["media_available"] = {"daily_image": daily_image is not None, "history_image": history_image is not None}
-    page.header()
-    page.rail()
-    page.doodles()
-    page.photograph(daily_image)
-    page.history(history_image)
+    try:
+        page.header()
+        page.rail()
+        page.doodles()
+        page.photograph(daily_image)
+        page.history(history_image)
+    finally:
+        # The measurements belong to this page's layout only.
+        page.widths.clear()
+        page.glyph_heights.clear()
     page.audit["text_complete"] = page.audit["caption"]["complete"] and all(
         event["complete"] for event in page.audit["events"]
     )

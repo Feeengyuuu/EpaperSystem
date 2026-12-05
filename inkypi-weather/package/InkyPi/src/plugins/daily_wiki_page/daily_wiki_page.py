@@ -320,6 +320,8 @@ class DailyWikiPage(BasePlugin):
             payload.update({"date": date_key, "source_state": "live", "cache_key": cache_key})
             self._write_cache({"schema": CACHE_SCHEMA_VERSION, "cache_key": cache_key, "generated_at": now.isoformat(), "payload": payload})
             return payload
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("DailyWikiPage live fetch failed: %s", exc)
 
@@ -370,6 +372,8 @@ class DailyWikiPage(BasePlugin):
                 errors.append(f"{current_language}: EmptyArticle")
                 if current_language == language:
                     primary_failure_type = "EmptyArticle"
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 errors.append(f"{current_language}: {self._failure_summary(exc)}")
                 if current_language == language:
@@ -414,6 +418,8 @@ class DailyWikiPage(BasePlugin):
             try:
                 date_page = self._fetch_zh_date_page(now)
                 date_page_events, day_almanac = date_page["events"], date_page["almanac"]
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("DailyWikiPage zh-cn date-page history enrichment failed: %s", exc)
         on_this_day_items = self._on_this_day_items(feed, settings, date_page_events=date_page_events)
@@ -1094,6 +1100,8 @@ class DailyWikiPage(BasePlugin):
         ]
         try:
             payload = self._convert_payload_short_texts(payload)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("DailyWikiPage zh-cn short text conversion failed: %s", exc)
 
@@ -1116,6 +1124,8 @@ class DailyWikiPage(BasePlugin):
                 payload["page_url"] = "https://zh.wikipedia.org/zh-cn/" + quote(str(payload["title"]).replace(" ", "_"))
             elif page.get("fullurl"):
                 payload["page_url"] = str(page["fullurl"])
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("DailyWikiPage zh-cn enrichment failed: %s", exc)
             payload["title"] = self._to_simplified_cn(payload.get("title"))

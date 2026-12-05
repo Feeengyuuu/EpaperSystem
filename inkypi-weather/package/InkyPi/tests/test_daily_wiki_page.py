@@ -2151,3 +2151,32 @@ def test_generate_image_shows_did_you_know_and_its_failure_leaves_the_page_and_i
     themed = plugin.generate_image({**settings, "_theme_render_only": True, "_inkypi_theme": canonical_theme("night")},
                                    FakeDeviceConfig())
     assert [fact["answer"] for fact in themed.info["daily_wiki_layout"]["did_you_know"]["facts"]] == ["诺肯袋"]
+
+
+@pytest.mark.parametrize("stage", ["live payload", "feed", "zh date page", "zh short texts", "zh article page"])
+def test_a_cancelled_refresh_is_not_taken_for_a_failed_fetch(tmp_path, monkeypatch, stage):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin(tmp_path)
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("task was canceled")
+
+    now = datetime(2026, 10, 5, 9, 0, tzinfo=timezone.utc)
+    with pytest.raises(TaskCancelled):
+        if stage == "live payload":
+            monkeypatch.setattr(plugin, "_fetch_live_payload", cancelled)
+            plugin._daily_payload_unclassified({"language": "en"}, now)
+        elif stage == "feed":
+            monkeypatch.setattr(plugin, "_fetch_feed", cancelled)
+            plugin._fetch_live_payload(now, "en", "", {})
+        elif stage == "zh date page":
+            monkeypatch.setattr(plugin, "_fetch_zh_date_page", cancelled)
+            plugin._payload_from_feed(sample_feed(), "zh-cn", {}, now=now)
+        elif stage == "zh short texts":
+            monkeypatch.setattr(plugin, "_convert_payload_short_texts", cancelled)
+            plugin._apply_simplified_chinese_variant({"on_this_day": [], "most_read": []}, {})
+        else:
+            monkeypatch.setattr(plugin, "_convert_payload_short_texts", lambda payload: payload)
+            monkeypatch.setattr(plugin, "_fetch_zh_cn_page", cancelled)
+            plugin._apply_simplified_chinese_variant({"on_this_day": [], "most_read": []}, {})

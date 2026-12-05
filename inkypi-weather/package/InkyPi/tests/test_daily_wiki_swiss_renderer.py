@@ -1067,3 +1067,105 @@ def test_did_you_know_scales_with_the_page_and_never_breaks_it(plugin, payload, 
     assert image.size == dimensions and audit["caption"]["complete"]
     if "did_you_know" in audit:
         assert_inside(audit["did_you_know"]["bounds"], audit["regions"]["daily_image_column"]["bounds"])
+
+
+# --- Measurements kept while one page is laid out ------------------------------------------------
+
+def layout_cases(payload):
+    """Pages that take every path of the history fit: (payload, daily photograph size, history picture size)."""
+    crowded = {**payload, "on_this_day": [{**event, "text": event["text"] * 3} for event in payload["on_this_day"]]}
+    return {
+        "plain": (dict(payload), (320, 240), (320, 240)),
+        "long day": (october_tenth_payload(dict(payload)), (320, 240), (224, 300)),
+        "almanac": ({**payload, "almanac": ALMANAC}, (320, 240), (320, 100)),
+        "flags and facts": ({**payload, "almanac": PLACED_ALMANAC, "did_you_know": DYK}, (640, 320), (100, 320)),
+        "cut history": (crowded, (320, 240), (320, 240)),
+    }
+
+
+def lay_out(monkeypatch, plugin, case, mode, dimensions=(800, 480)):
+    case_payload, daily_size, history_size = case
+    solid_flags(monkeypatch, plugin)
+
+    def download(url, _target, _settings):
+        if url == HISTORY_URL:
+            return corner_marked_image(history_size)
+        if url == DYK_PICTURE_URL:
+            return Image.new("RGB", (116, 140), DYK_PICTURE_COLOUR)
+        return Image.new("RGB", daily_size, (80, 120, 160))
+
+    monkeypatch.setattr(plugin, "_download_image", download)
+    return plugin._render_page(dimensions, dict(case_payload), settings(mode), at_hour(10))
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("name", ["plain", "long day", "almanac", "flags and facts", "cut history"])
+@pytest.mark.parametrize("dimensions", [(800, 480), (640, 384)])
+def test_kept_measurements_draw_the_same_pixels_as_measuring_every_time(plugin, payload, monkeypatch, mode, name,
+                                                                         dimensions):
+    case = layout_cases(payload)[name]
+    kept = lay_out(monkeypatch, plugin, case, mode, dimensions)
+
+    def glyph_height(self, text, font):
+        box = self.draw.textbbox((0, 0), text or "Ag", font=font)
+        return box[3] - box[1]
+
+    # The page as it is laid out with nothing kept: every width and height measured each time it is
+    # asked for, and the history thumbnail's size taken from a real ImageOps.contain.
+    monkeypatch.setattr(swiss_renderer._Page, "width_of", swiss_renderer._Page.measured_width)
+    monkeypatch.setattr(swiss_renderer._Page, "glyph_height", glyph_height)
+    monkeypatch.setattr(swiss_renderer, "contained_size",
+                        lambda size, box: swiss_renderer.ImageOps.contain(Image.new("L", size), box).size)
+    measured = lay_out(monkeypatch, plugin, case, mode, dimensions)
+
+    assert kept.size == measured.size == dimensions
+    assert kept.tobytes() == measured.tobytes()
+    assert kept.info["daily_wiki_layout"] == measured.info["daily_wiki_layout"]
+
+
+def test_a_page_measures_each_text_once_however_often_the_fit_asks(plugin, payload, monkeypatch):
+    asked, measured = [], []
+    width_of, measured_width = swiss_renderer._Page.width_of, swiss_renderer._Page.measured_width
+    monkeypatch.setattr(swiss_renderer._Page, "width_of",
+                        lambda self, text, font: asked.append(text) or width_of(self, text, font))
+    monkeypatch.setattr(swiss_renderer._Page, "measured_width",
+                        lambda self, text, font: measured.append((font, text)) or measured_width(self, text, font))
+    pages = []
+    original = swiss_renderer._Page.__init__
+    monkeypatch.setattr(swiss_renderer._Page, "__init__",
+                        lambda self, *args: pages.append(self) or original(self, *args))
+
+    lay_out(monkeypatch, plugin, layout_cases(payload)["long day"], "day")
+
+    assert len(measured) == len(set(measured))  # no text is measured twice in one font
+    assert len(measured) * 2 < len(asked)
+    # Nothing measured outlives the page.
+    assert pages[0].widths == {} and pages[0].glyph_heights == {}
+
+
+def test_the_measurement_memo_starts_over_at_its_limit(plugin, payload, monkeypatch):
+    case = layout_cases(payload)["long day"]
+    whole = lay_out(monkeypatch, plugin, case, "day")
+    monkeypatch.setattr(swiss_renderer, "MEASUREMENT_MEMO_LIMIT", 7)
+    sizes = []
+    width_of = swiss_renderer._Page.width_of
+    monkeypatch.setattr(swiss_renderer._Page, "width_of",
+                        lambda self, text, font: (width_of(self, text, font), sizes.append(len(self.widths)))[0])
+
+    bounded = lay_out(monkeypatch, plugin, case, "day")
+
+    assert max(sizes) <= 7
+    assert bounded.tobytes() == whole.tobytes()
+
+
+def test_contained_size_is_the_size_image_ops_contain_gives():
+    boxes = [(92, 74), (76, 61), (64, 51), (115, 93), (58, 68), (1, 1), (7, 300), (300, 7)]
+    sizes = [(width, height) for width in range(1, 64) for height in range(1, 64)]
+    sizes += [(width, height) for width in (97, 224, 320, 640, 1023, 4000) for height in (1, 3, 100, 240, 300, 2999)]
+    sizes += [(5, 0)]
+    for box in boxes:
+        for size in sizes:
+            expected = swiss_renderer.ImageOps.contain(Image.new("L", size), box, method=Image.Resampling.NEAREST).size
+            assert swiss_renderer.contained_size(size, box) == expected, (size, box)
+    assert swiss_renderer.contained_size((10, 10), (5, 0)) == swiss_renderer.ImageOps.contain(
+        Image.new("L", (10, 10)), (5, 0)).size
