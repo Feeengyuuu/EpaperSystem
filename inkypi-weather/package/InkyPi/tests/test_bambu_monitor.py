@@ -1521,3 +1521,136 @@ def test_a_switched_off_printer_without_a_last_job_says_switched_off_since_when(
     notes = BambuMonitor._resting_notes(rendered)
     assert rendered["state"] == "OFFLINE" and rendered["source"] == "offline"
     assert notes[0] == "Switched off" and notes[1].startswith("SINCE ") and "ERR" not in notes[1]
+
+
+def test_a_printer_last_seen_off_is_probed_briefly_until_it_answers(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    settings = {**_connected_settings(), "timeoutSeconds": 6}
+    cache_file = plugin._cache_file(settings["host"], settings["serialNumber"])
+    plugin._write_cache(cache_file, {"fetched_at": 0, "status": _cached_status(), "offline_since": 1})
+    connects = []
+    answers = [OSError(113, "No route to host"), {"print": {"gcode_state": "IDLE"}}, {"print": {"gcode_state": "IDLE"}}]
+
+    def fetch_report(_host, _port, _serial, _code, timeout, _settings, connect_timeout=None):
+        connects.append((timeout, connect_timeout))
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(plugin, "_fetch_report", fetch_report)
+    monkeypatch.setattr(plugin, "_render_status", lambda _status, dimensions: Image.new("RGB", dimensions))
+
+    for _ in range(3):
+        plugin.generate_image(settings, _BambuDeviceConfig())
+
+    # Off, then switched on (found by the brief probe), then on.
+    assert connects == [(6, 2), (6, 2), (6, None)]
+    assert "offline_since" not in plugin._read_cache(cache_file)
+
+
+def test_the_brief_probe_covers_only_opening_the_connection(monkeypatch):
+    seen = {}
+
+    class Reached(Exception):
+        pass
+
+    class RawSocket:
+        def settimeout(self, seconds):
+            seen["exchange"] = seconds
+
+    class Context:
+        check_hostname = True
+        verify_mode = None
+
+        def wrap_socket(self, _sock, server_hostname=None):
+            raise Reached()
+
+    def connect(address, timeout=None):
+        seen["connect"] = (address, timeout)
+        return RawSocket()
+
+    monkeypatch.setattr(bambu_module.socket, "create_connection", connect)
+    monkeypatch.setattr(bambu_module.ssl, "create_default_context", lambda: Context())
+
+    with pytest.raises(Reached):
+        bambu_module.BambuMqttClient("192.0.2.55", 8883, "SERIAL", "secret", 6, 2).__enter__()
+    assert seen == {"connect": (("192.0.2.55", 8883), 2.0), "exchange": 6.0}
+
+    with pytest.raises(Reached):
+        bambu_module.BambuMqttClient("192.0.2.55", 8883, "SERIAL", "secret", 6).__enter__()
+    assert seen["connect"][1] == 6.0
+
+
+def test_status_cache_is_written_compactly_and_replaced_whole(tmp_path):
+    plugin = _plugin(tmp_path)
+    cache_file = Path(tmp_path) / "cache" / "printer.json"
+
+    plugin._write_cache(str(cache_file), {"fetched_at": 1, "status": {"file": "底座.3mf"}})
+
+    text = cache_file.read_text(encoding="ascii")
+    assert "\n" not in text and ": " not in text
+    assert plugin._read_cache(str(cache_file)) == {"fetched_at": 1, "status": {"file": "底座.3mf"}}
+
+    plugin._write_cache(str(cache_file), {"status": object()})
+
+    assert plugin._read_cache(str(cache_file))["fetched_at"] == 1
+    assert [path.name for path in cache_file.parent.iterdir()] == ["printer.json"]
+
+
+def test_a_captured_frame_is_decoded_once_for_the_check_and_the_page(tmp_path, monkeypatch):
+    frame = _jpeg_bytes((200, 30, 30))
+
+    class FakeCameraClient:
+        def __init__(self, *args):
+            pass
+
+        def capture_frame(self):
+            return frame
+
+    decodes = []
+    real_open = bambu_module.safe_open_image
+
+    def counting_open(source, **kwargs):
+        decodes.append(type(source).__name__)
+        return real_open(source, **kwargs)
+
+    monkeypatch.setattr(bambu_module, "BambuCameraClient", FakeCameraClient)
+    monkeypatch.setattr(bambu_module, "safe_open_image", counting_open)
+    plugin = _plugin(tmp_path)
+    status = {"serial": "SERIAL"}
+
+    plugin._attach_camera_frame(status, "192.0.2.10", 6000, "secret", 3)
+    drawn = plugin._load_camera_image(status)
+
+    assert decodes == ["bytes"]
+    with Image.open(BytesIO(frame)) as expected:
+        assert drawn.mode == "RGB" and drawn.tobytes() == expected.convert("RGB").tobytes()
+
+    # A later page (the printer off, the frame only on disk) reads the file through the safe opener.
+    again = plugin._load_camera_image(status)
+    assert decodes == ["bytes", "str"]
+    assert again.tobytes() == drawn.tobytes()
+
+
+def test_a_frame_on_disk_that_is_not_a_picture_is_not_drawn(tmp_path):
+    plugin = _plugin(tmp_path)
+    path = Path(plugin._camera_file("192.0.2.10", "SERIAL"))
+    path.write_bytes(b"not a picture")
+
+    assert plugin._load_camera_image({"camera_path": str(path)}) is None
+
+
+def test_a_failed_capture_does_not_draw_the_frame_decoded_before(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    stale = Path(plugin._camera_file("192.0.2.10", "SERIAL"))
+    stale.write_bytes(_jpeg_bytes((10, 200, 10)))
+    plugin._captured_frame = (str(stale), Image.new("RGB", (8, 6), (255, 0, 0)))
+    _failing_camera(monkeypatch)
+    status = {"serial": "SERIAL"}
+
+    plugin._attach_camera_frame(status, "192.0.2.10", 6000, "secret", 3)
+    drawn = plugin._load_camera_image(status)
+
+    assert status["camera_stale"] is True
+    assert drawn.getpixel((4, 3))[1] > 150

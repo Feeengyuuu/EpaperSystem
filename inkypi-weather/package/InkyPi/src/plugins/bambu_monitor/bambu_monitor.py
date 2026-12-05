@@ -5,6 +5,7 @@ from plugins.base_plugin.render_provenance import (
 )
 
 from PIL import Image, ImageDraw, ImageOps
+from utils.atomic_file import atomic_write_bytes
 from utils.cache_manager import CacheError, cache_namespace_for_directory
 from utils.content_fonts import content_font
 from utils.doodle_backdrop import paint_doodles
@@ -186,6 +187,10 @@ CAMERA_USERNAME = "bblp"
 JPEG_START = b"\xff\xd8\xff"
 JPEG_END = b"\xff\xd9"
 CAMERA_WAITING_FAILURES = 3
+CAMERA_FRAME_LIMITS = ImageLimits(max_bytes=4 * 1024 * 1024)
+# A printer last seen switched off is given this long to accept the connection; one that is on
+# answers on the local network at once, and the rest of the exchange keeps the configured timeout.
+OFFLINE_PROBE_CONNECT_SECONDS = 2
 CAMERA_FRAME_CENTERING = (0.5, 0.0)
 # A theme-only redraw repaints the status snapshot of the last successful fetch,
 # the same data the current image shows. cacheSeconds only spaces MQTT requests
@@ -344,16 +349,18 @@ def _read_packet(sock):
 
 
 class BambuMqttClient:
-    def __init__(self, host, port, serial, access_code, timeout):
+    def __init__(self, host, port, serial, access_code, timeout, connect_timeout=None):
         self.host = host
         self.port = int(port)
         self.serial = serial
         self.access_code = access_code
         self.timeout = float(timeout)
+        # Only the wait for the connection to open; everything after it uses ``timeout``.
+        self.connect_timeout = self.timeout if connect_timeout is None else min(self.timeout, float(connect_timeout))
         self.sock = None
 
     def __enter__(self):
-        raw_sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        raw_sock = socket.create_connection((self.host, self.port), timeout=self.connect_timeout)
         raw_sock.settimeout(self.timeout)
         context = ssl.create_default_context()
         context.check_hostname = False
@@ -580,7 +587,8 @@ class BambuMonitor(BasePlugin):
             )
 
         try:
-            report = self._fetch_report(host, port, serial, access_code, timeout, settings)
+            probe = OFFLINE_PROBE_CONNECT_SECONDS if (cached or {}).get("offline_since") else None
+            report = self._fetch_report(host, port, serial, access_code, timeout, settings, connect_timeout=probe)
             status = self._normalize_report(report, host, serial, settings)
             if camera_enabled:
                 self._attach_camera_frame(status, host, camera_port, access_code, camera_timeout)
@@ -696,21 +704,24 @@ class BambuMonitor(BasePlugin):
             SourceProvenance.LOCAL_FALLBACK,
         )
 
-    def _fetch_report(self, host, port, serial, access_code, timeout, settings):
-        with BambuMqttClient(host, port, serial, access_code, timeout) as client:
+    def _fetch_report(self, host, port, serial, access_code, timeout, settings, connect_timeout=None):
+        with BambuMqttClient(host, port, serial, access_code, timeout, connect_timeout) as client:
             client.subscribe_report()
             if self._bool_setting(settings, "requestFullUpdate", True):
                 client.request_full_update()
             return client.wait_for_report()
 
     def _attach_camera_frame(self, status, host, camera_port, access_code, timeout):
+        self._captured_frame = None
         try:
             frame = BambuCameraClient(host, camera_port, access_code, timeout).capture_frame()
             path = self._camera_file(host, status.get("serial") or "printer")
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            safe_open_image(frame, limits=ImageLimits(max_bytes=4 * 1024 * 1024))
+            decoded = safe_open_image(frame, limits=CAMERA_FRAME_LIMITS)
             with open(path, "wb") as f:
                 f.write(frame)
+            # The picture decoded to check the frame is the one this refresh draws.
+            self._captured_frame = (path, decoded)
             status["camera_path"] = path
             status["camera_updated_at"] = datetime.now().strftime("%H:%M")
             status["camera_stale"] = False
@@ -1582,8 +1593,8 @@ class BambuMonitor(BasePlugin):
     def _write_cache(self, path, data):
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=True, indent=2)
+            # One compact line, published by rename so a reader never sees half a file.
+            atomic_write_bytes(path, json.dumps(data, separators=(",", ":")).encode("ascii"), mode=0o644)
         except Exception as exc:
             logger.warning(f"Failed to write Bambu cache: {exc}")
 
@@ -1723,10 +1734,13 @@ class BambuMonitor(BasePlugin):
         if image:
             return image
         path = status.get("camera_path")
+        captured, self._captured_frame = getattr(self, "_captured_frame", None), None
+        if path and captured and captured[0] == path:
+            return captured[1].convert("RGB")
         if not path or not os.path.exists(path):
             return None
         try:
-            return Image.open(path).convert("RGB")
+            return safe_open_image(path, limits=CAMERA_FRAME_LIMITS).convert("RGB")
         except Exception as exc:
             logger.warning(f"Failed to load Bambu camera image: {exc}")
             return None
