@@ -92,12 +92,14 @@ def pytest_collection_finish(session):
 
 @pytest.fixture(autouse=True)
 def _presentation_banks_remember_no_decodes():
-    """The magazine, newspaper and Pixiv banks remember for the whole process which stored files
-    decoded: each test starts with nothing remembered."""
+    """The comic cover, magazine, newspaper and Pixiv banks remember for the whole process which
+    stored files decoded: each test starts with nothing remembered."""
+    from plugins.gcd_comic_covers import presentation_bank as gcd_bank
     from plugins.magazine_covers import presentation_bank as magazine_bank
     from plugins.newspaper import presentation_bank as newspaper_bank
     from plugins.pixiv_r18_ranking import presentation_bank as pixiv_bank
 
+    gcd_bank._DECODED_MEDIA.clear()
     magazine_bank._DECODED_MEDIA.clear()
     newspaper_bank._DECODED_MEDIA.clear()
     pixiv_bank._DECODED_MEDIA.clear()

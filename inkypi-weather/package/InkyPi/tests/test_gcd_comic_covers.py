@@ -875,6 +875,8 @@ def test_gcd_restart_reuses_exact_pending_selection(tmp_path, monkeypatch):
         decoded.append(record["media_key"])
         return original_load(bank, record)
     monkeypatch.setattr(bank_type, "load_media", counted_load)
+    # As in a process that has decoded nothing yet: the first display checks the whole bank.
+    sys.modules[bank_type.__module__]._DECODED_MEDIA.clear()
     request = _request("2" * 32)
     first_image = plugin.prepare_presentation(
         settings,
@@ -2655,3 +2657,154 @@ def test_a_gcd_card_tells_the_run_price_and_pages():
                   "price": "1.95 USD; 2.45 CAD"}) == "1988 年 · 共 3 期 · 定价 $1.95"
     assert facts({"series_began": "2024", "series_issues": "1", "price": "500 JPY"}) == "2024 年起 · 定价 ¥500"
     assert facts({"price": "[none]", "page_count": "0.000"}) == ""
+
+
+def _count_gcd_media_decodes(monkeypatch):
+    """Every decode of a stored cover by the bank from here on, as a growing list."""
+    from plugins.gcd_comic_covers import presentation_bank as bank_module
+
+    decodes = []
+    original = bank_module.safe_open_image
+
+    def counting(source, **kwargs):
+        decodes.append(len(source))
+        return original(source, **kwargs)
+
+    monkeypatch.setattr(bank_module, "safe_open_image", counting)
+    return decodes
+
+
+def test_gcd_refresh_and_display_decode_only_the_covers_they_draw(tmp_path, monkeypatch):
+    from plugins.gcd_comic_covers import presentation_bank as bank_module
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = _bound_settings(fit_mode="triptych")
+    _fill_presentation_bank(plugin, monkeypatch, settings)
+    banked = len(_state_json(plugin)["profiles"][next(iter(_state_json(plugin)["profiles"]))]["records"])
+    assert banked == 18
+    decodes = _count_gcd_media_decodes(monkeypatch)
+
+    # A refresh that downloads nothing decodes the three covers it draws.
+    plugin.generate_image(settings, DeviceConfig())
+    assert len(decodes) == 3
+
+    def display(request_id):
+        plugin.prepare_presentation(
+            settings,
+            DeviceConfig(),
+            request=_request(request_id),
+            resolved_theme_context=None,
+        )
+        return len(decodes)
+
+    # The first display after a commit also decodes the three covers it records as shown.
+    assert display("a" * 32) == 3 + 3 + 3
+    assert display("b" * 32) == 9 + 3
+    # A process that has decoded nothing yet checks every banked cover once.
+    bank_module._DECODED_MEDIA.clear()
+    assert display("c" * 32) == 12 + 18 + 3
+    assert display("d" * 32) == 12 + 18 + 3 + 3
+
+
+def test_gcd_bank_decodes_an_unchanged_cover_once_and_a_changed_one_again(tmp_path, monkeypatch):
+    from plugins.gcd_comic_covers import presentation_bank as bank_module
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = _bound_settings()
+    _hydrate_presentation_bank(plugin, monkeypatch, settings)
+    bank = plugin._presentation_bank(settings, DeviceConfig().get_resolution(), date(2026, 7, 12))
+    _document, profile = bank.load_warm()
+    record = next(record for record in profile["records"] if record.get("media_key"))
+    path = bank.media.path(record["media_key"], suffix=".png")
+    bank_module._DECODED_MEDIA.clear()
+    decodes = _count_gcd_media_decodes(monkeypatch)
+    marked_in_use = []
+    original_get_path = bank.media.get_path
+    monkeypatch.setattr(
+        bank.media,
+        "get_path",
+        lambda key, **kwargs: marked_in_use.append(key) or original_get_path(key, **kwargs),
+    )
+
+    bank.check_media(record)
+    bank.check_media(record)
+    bank.check_media(record)
+    assert len(decodes) == 1
+    # A remembered file is still counted as in use each time it is checked.
+    assert marked_in_use == [record["media_key"], record["media_key"]]
+
+    # Drawing always reads and decodes the file.
+    bank.load_media(record).close()
+    assert len(decodes) == 2
+
+    # A file given a new write time is decoded again, once.
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    os.utime(path, (two_days_ago, two_days_ago))
+    bank.check_media(record)
+    bank.check_media(record)
+    assert len(decodes) == 3
+
+    path.write_bytes(b"not-a-png")
+    with pytest.raises(RuntimeError, match="decode"):
+        bank.check_media(record)
+    with pytest.raises(RuntimeError, match="decode"):
+        bank.check_media(record)
+
+    path.unlink()
+    with pytest.raises(RuntimeError, match="missing|unavailable"):
+        bank.check_media(record)
+    assert bank_module._DECODED_MEDIA.get(path) is None
+
+
+def test_gcd_staged_gallery_resizes_each_cover_once_without_a_backdrop_copy(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = _bound_settings(fit_mode="triptych")
+    _hydrate_presentation_bank(plugin, monkeypatch, settings)
+    staged_requests = []
+
+    def record_stage(**kwargs):
+        staged_requests.append((kwargs["source_paths"], kwargs["target_sizes"]))
+        return None
+
+    monkeypatch.setattr(gcd_module, "prepare_local_bank_images", record_stage)
+
+    plugin.prepare_presentation(
+        settings,
+        DeviceConfig(),
+        request=_request("d" * 32),
+        resolved_theme_context=None,
+    )
+
+    (paths, sizes), = staged_requests
+    assert len(paths) == len(set(paths)) >= 3
+    assert all(size is not None for size in sizes)
+
+
+def test_gcd_refresh_lets_a_cancellation_through(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = _bound_settings()
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda _settings, _today: [_bank_candidate(1)])
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("cancelled")
+
+    monkeypatch.setattr(plugin, "_load_cover", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(settings, DeviceConfig())
+
+    # A protected cover whose file is gone is fetched again; a cancellation there is not
+    # reported as a failed recovery.
+    _hydrate_presentation_bank(plugin, monkeypatch, settings)
+    plugin.prepare_presentation(
+        settings,
+        DeviceConfig(),
+        request=_request("e" * 32),
+        resolved_theme_context=None,
+    )
+    for path in (tmp_path / "presentation-media").glob("*.png"):
+        path.unlink()
+    monkeypatch.setattr(plugin, "_download_cover_image", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(settings, DeviceConfig())

@@ -274,7 +274,7 @@ class GcdComicCovers(BasePlugin):
             if protected_record.get("render_kind") == "metadata":
                 continue
             try:
-                bank.load_media(protected_record)
+                bank.check_media(protected_record)
             except RuntimeError as media_error:
                 try:
                     recovered_image = self._download_cover_image(
@@ -284,6 +284,8 @@ class GcdComicCovers(BasePlugin):
                     )
                     bank.recover_media(profile, protected_record, recovered_image)
                     changed = True
+                except TaskCancelled:
+                    raise
                 except Exception as recovery_error:
                     raise RuntimeError(
                         "GCD protected cover exact recovery failed"
@@ -362,6 +364,8 @@ class GcdComicCovers(BasePlugin):
                         cover["image"],
                         render_kind="media",
                     )
+                except TaskCancelled:
+                    raise
                 except GcdCoverImageUnavailable as exc:
                     provider_had_error = True
                     logger.warning(
@@ -576,13 +580,7 @@ class GcdComicCovers(BasePlugin):
                 covers.append(cover)
             if len(covers) > 1:
                 if staged is not None:
-                    return self._compose_staged_triptych(
-                        staged[:-1],
-                        staged[-1],
-                        dimensions,
-                        settings,
-                        covers=covers,
-                    )
+                    return self._gallery_page(covers, dimensions, settings)
                 return self._compose_triptych_display_image(covers, dimensions, settings)
             cover = covers[0]
             if cover.get("render_kind") == "metadata":
@@ -617,8 +615,6 @@ class GcdComicCovers(BasePlugin):
             sizes = cover_gallery.art_sizes(min(len(records), TRIPTYCH_COVER_COUNT), dimensions,
                                             fact_rows=LABEL_FACT_ROWS)
             targets = [sizes[min(index, len(sizes) - 1)] for index in range(len(records))]
-            paths.append(paths[0])
-            targets.append(None)
         else:
             targets = [None]
         return prepare_local_bank_images(
@@ -628,11 +624,6 @@ class GcdComicCovers(BasePlugin):
             target_sizes=tuple(targets),
             expected_instance_uuid=expected_instance_uuid,
         )
-
-    def _compose_staged_triptych(self, fitted_images, backdrop, dimensions, settings, covers=None):
-        covers = [dict(cover or {}, image=image) for cover, image in zip(covers or [{}] * len(fitted_images),
-                                                                         fitted_images)]
-        return self._gallery_page(covers, dimensions, settings)
 
     def _gallery_page(self, covers, dimensions, settings):
         """The comic rack: each cover framed over its card (series and issue, date, publisher,

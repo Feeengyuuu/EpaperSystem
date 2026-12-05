@@ -50,6 +50,9 @@ MEDIA_BUDGET = CacheBudget(
     max_files=MEDIA_MAX_FILES,
     max_bytes=MEDIA_MAX_BYTES,
 )
+# Stored covers this process has decoded, shared by every bank built here; room for the files of
+# several media folders.
+_DECODED_MEDIA = kit.DecodedMediaMemo(4 * MEDIA_MAX_FILES)
 _PROFILE_KEYS = {
     "profile_fingerprint",
     "settings_fingerprint",
@@ -222,7 +225,7 @@ class GcdPresentationBank(kit.SelectionBookkeeping):
                         raise RuntimeError(
                             "GCD bank record has no renderable media"
                         )
-                    self.load_media(record)
+                    self.check_media(record)
             except RuntimeError:
                 if record["record_key"] in protected:
                     survivors.append(record)
@@ -245,7 +248,7 @@ class GcdPresentationBank(kit.SelectionBookkeeping):
             normalized_image = self._normalize_media_image(image)
             media_key = sha256(normalized["cover_url"].encode("utf-8")).hexdigest()
             output = BytesIO()
-            normalized_image.save(output, format="PNG", optimize=True)
+            normalized_image.save(output, format="PNG", compress_level=6)
             payload = output.getvalue()
             if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
                 raise RuntimeError("GCD cover media exceeds its object budget")
@@ -317,7 +320,7 @@ class GcdPresentationBank(kit.SelectionBookkeeping):
             raise RuntimeError("GCD protected cover media identity does not match its URL")
         normalized_image = self._normalize_media_image(image)
         output = BytesIO()
-        normalized_image.save(output, format="PNG", optimize=True)
+        normalized_image.save(output, format="PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("GCD recovered cover media exceeds its object budget")
@@ -528,12 +531,43 @@ class GcdPresentationBank(kit.SelectionBookkeeping):
         self.save(document)
         return records
 
+    def check_media(self, record):
+        """Raise RuntimeError unless the record is fresh and its stored cover decodes. A file this
+        process already decoded is read and decoded again only when its size or write time has
+        changed; it is still counted as in use, so the cache keeps it over files nothing reads."""
+        self._ensure_record_fresh(record)
+        media_key = record.get("media_key")
+        if _valid_hash(media_key):
+            target = self.media.path(media_key, suffix=".png")
+            decoded = _DECODED_MEDIA.get(target)
+            if decoded is not None and decoded == self._media_snapshot(target):
+                if self.media.get_path(media_key, suffix=".png") is not None:
+                    # Counting the file as in use may have given it the present time.
+                    current = self._media_snapshot(target)
+                    if current is not None and current[0] == decoded[0]:
+                        if current != decoded:
+                            _DECODED_MEDIA.put(target, current)
+                        return
+        self.load_media(record)
+
+    @staticmethod
+    def _media_snapshot(target):
+        """The size and write time of the media file, or None when it is not a regular file."""
+        try:
+            info = target.lstat()
+        except OSError:
+            return None
+        if target.is_symlink() or not stat.S_ISREG(info.st_mode):
+            return None
+        return info.st_size, info.st_mtime_ns
+
     def load_media(self, record):
         self._ensure_record_fresh(record)
         media_key = record.get("media_key")
         if not _valid_hash(media_key):
             raise RuntimeError("GCD cover media key is invalid")
         target = self.media.path(media_key, suffix=".png")
+        _DECODED_MEDIA.drop(target)
         try:
             file_info = target.lstat()
         except OSError as exc:
@@ -548,7 +582,12 @@ class GcdPresentationBank(kit.SelectionBookkeeping):
         try:
             source = safe_open_image(payload, limits=MEDIA_IMAGE_LIMITS)
             self._validate_media_dimensions(source.size)
-            return self._normalize_media_image(source)
+            normalized = self._normalize_media_image(source)
+            # Reading the file may have given it the present time: the snapshot is taken after.
+            after = self._media_snapshot(target)
+            if after is not None and after[0] == len(payload):
+                _DECODED_MEDIA.put(target, after)
+            return normalized
         except ImageLimitError as exc:
             raise RuntimeError(
                 "GCD cover media dimensions or safety limits were exceeded"
