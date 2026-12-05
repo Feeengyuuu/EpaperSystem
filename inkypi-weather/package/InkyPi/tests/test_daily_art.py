@@ -2446,3 +2446,29 @@ def test_bank_artwork_is_stored_at_the_default_png_effort(tmp_path, monkeypatch)
     assert saved == [{"format": "PNG", "compress_level": 6}] * 2
     with bank.load_media(record) as stored:
         assert (stored.size, stored.convert("RGB").tobytes()) == ((40, 60), artwork.tobytes())
+
+
+def test_a_cancelled_refresh_is_not_counted_as_a_failed_candidate(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin(tmp_path)
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("task was canceled")
+
+    # A museum's object page, asked for while the candidates are gathered.
+    monkeypatch.setattr(plugin, "_met_search_page", lambda _term, _offset: (3, [1, 2, 3]))
+    monkeypatch.setattr(plugin, "_get_json", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin._fetch_met_candidates("landscape", 2, random.Random(1))
+
+    # A candidate's picture, downloaded for a preview and for the page itself.
+    monkeypatch.setattr(plugin, "_download_image_preview", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin._select_downloaded_artworks([art_candidate(0)], (800, 480), {})
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda _settings, _device, _now: [art_candidate(0)])
+    monkeypatch.setattr(plugin, "_now_for_device", lambda _device: datetime(2026, 7, 12, 9, 30))
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(bound_settings(), FakeDeviceConfig())
+    with pytest.raises(TaskCancelled):
+        plugin._generate_bucketed_image(bound_settings(), FakeDeviceConfig())

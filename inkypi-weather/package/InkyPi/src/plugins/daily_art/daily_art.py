@@ -295,6 +295,8 @@ class DailyArt(BasePlugin):
 
                 if landscape_fallback is None:
                     landscape_fallback = (candidate, source_image)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 errors.append(f"{candidate.artwork_id}: {exc}")
                 logger.warning("DailyArt candidate failed for %s: %s", candidate.artwork_id, exc)
@@ -439,6 +441,8 @@ class DailyArt(BasePlugin):
                     if source_image is None:
                         continue
                     record = bank.ingest(profile, asdict(candidate), source_image)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     provider_had_error = True
                     logger.warning("DailyArt bank candidate failed for %s: %s", candidate.artwork_id, exc)
@@ -728,6 +732,8 @@ class DailyArt(BasePlugin):
                                 return gallery, "gallery", errors
                         elif landscape is None:
                             landscape = (candidate, image)
+                    except TaskCancelled:
+                        raise
                     except Exception as exc:
                         errors.append(f"{candidate.artwork_id}: {exc}")
             finally:
@@ -993,6 +999,8 @@ class DailyArt(BasePlugin):
                     highlight="1" if detail.get("isHighlight") is True else "",
                     note=_tag_terms(detail.get("tags")),
                 ))
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.debug("Met object %s skipped: %s", object_id, exc)
         return candidates
