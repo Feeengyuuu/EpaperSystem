@@ -3425,3 +3425,67 @@ def test_only_a_few_new_article_pages_are_read_for_story_pictures_a_refresh(monk
     asked.clear()
     plugin._story_pictures(columns, {})
     assert len(asked) == 8
+
+
+def _cancelled(*_args, **_kwargs):
+    from runtime.refresh_contracts import TaskCancelled
+
+    raise TaskCancelled("task was canceled")
+
+
+@pytest.mark.parametrize("stage", ["feed", "chart", "quote worker", "summary backend", "summary", "brief"])
+def test_a_cancelled_refresh_is_not_taken_for_a_failed_source(monkeypatch, tmp_path, stage):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_cache_dir", lambda create=True: tmp_path)
+    now = datetime(2026, 11, 8, 9, 0)
+    with pytest.raises(TaskCancelled):
+        if stage == "feed":
+            monkeypatch.setattr(news_sources, "get_http_client", _cancelled)
+            plugin._fetch_items("DW|https://rss.dw.com/rdf/rss-en-all", 6)
+        elif stage == "chart":
+            monkeypatch.setattr(news_market, "get_http_client", _cancelled)
+            plugin._yahoo_chart("^GSPC", "5d", "1d")
+        elif stage == "quote worker":
+            monkeypatch.setattr(plugin, "_fetch_market_quote", _cancelled)
+            monkeypatch.setattr(plugin, "_fetch_macro_snapshot", lambda *args, **kwargs: {}, raising=False)
+            plugin._fetch_market_snapshot(now, _ThemeDeviceConfig())
+        elif stage == "summary backend":
+            monkeypatch.setattr(plugin, "_summarize_with_openai", _cancelled)
+            plugin._summarize_with_ai("key", "", "gpt-5-mini", {}, [], {}, now)
+        elif stage == "summary":
+            monkeypatch.setattr(plugin, "_fetch_items", lambda *args, **kwargs: [{"title": "t", "source": "s"}])
+            monkeypatch.setattr(plugin, "_load_recent_news_titles", lambda _now: [])
+            for name in ("_drop_stale_items", "_rank_news_items", "_drop_recently_shown_items", "_diversify_news_items"):
+                monkeypatch.setattr(plugin, name, lambda items, *args, **kwargs: items)
+            monkeypatch.setattr(plugin, "_fetch_market_snapshot", lambda *args, **kwargs: {})
+            monkeypatch.setattr(plugin, "_summarize_with_ai", _cancelled)
+            monkeypatch.setattr(plugin, "_allow_api_call", lambda *args, **kwargs: True)
+            plugin._get_brief({"forceRefresh": "true"}, _KeyedDeviceConfig(), now)
+        else:
+            monkeypatch.setattr(plugin, "_get_brief", _cancelled)
+            plugin.generate_image({}, _ThemeDeviceConfig())
+
+
+class _KeyedDeviceConfig(_ThemeDeviceConfig):
+    def load_env_key(self, key):
+        return "test-key" if key == "OPEN_AI_SECRET" else None
+
+
+def test_the_kept_article_pictures_are_replaced_whole(tmp_path, monkeypatch):
+    link = "https://www.dw.com/en/story/a-1"
+    http = _PageHttp('<meta property="og:image" content="https://static.dw.com/image/1_6.jpg">')
+    cache = tmp_path / "kept" / "articles.json"
+    context = SimpleNamespace(remaining_seconds=lambda: 10.0)
+    written = []
+    real = news_pictures.atomic_write_json
+    monkeypatch.setattr(news_pictures, "atomic_write_json",
+                        lambda path, payload: written.append(Path(path)) or real(path, payload))
+
+    assert REAL_ARTICLE_PICTURE(link, cache, http=http, context=context, cached_only=False)
+
+    # Written beside the file and moved into place: a reader never sees half of it.
+    assert written == [cache]
+    assert json.loads(cache.read_text(encoding="utf-8"))[link]["picture"] == "https://static.dw.com/image/1_6.jpg"
+    assert [path.name for path in cache.parent.iterdir()] == ["articles.json"]

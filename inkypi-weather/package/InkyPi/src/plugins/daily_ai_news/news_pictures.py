@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from runtime.refresh_contracts import TaskCancelled
+from utils.atomic_file import atomic_write_json
 
 from .news_sources import lead_image_url
 
@@ -118,8 +119,8 @@ def article_picture(link, cache_path, *, http, context, cached_only, now=None):
         kept.pop(next(iter(kept)))
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
-    except OSError as exc:
+        atomic_write_json(path, kept)
+    except (OSError, ValueError) as exc:
         logger.warning("Failed to keep the lead's article picture: %s", exc)
     return picture
 

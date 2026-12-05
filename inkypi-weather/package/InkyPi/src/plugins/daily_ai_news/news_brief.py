@@ -9,6 +9,7 @@ import re
 from datetime import datetime
 from typing import Any
 
+from runtime.refresh_contracts import TaskCancelled
 from utils import claude_http
 from utils.openai_http import OpenAI
 
@@ -323,6 +324,8 @@ class NewsBriefMixin:
                                    else f"{backend['provider']}:{backend['model']}")
                 brief["_used_ai"] = True
                 return brief
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 refused = backend["provider"] == "openai" and model_unavailable(exc)
                 reason = self._ai_error_reason(exc)

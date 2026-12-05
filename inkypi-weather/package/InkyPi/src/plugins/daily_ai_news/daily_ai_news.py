@@ -131,6 +131,8 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
 
         try:
             brief = self._get_brief(settings, device_config, now)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             if common._enabled(settings.get("_theme_render_only")):
                 raise
@@ -320,6 +322,8 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
                 try:
                     brief = self._summarize_with_ai(openai_key, groq_key, model, settings, items, market_snapshot, now,
                                                     recent_titles, claude_key=claude_key)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.warning("AI summary failed; using RSS fallback: %s", exc)
                     if stale_matches_current_settings or (stale and rss_needs_translation):

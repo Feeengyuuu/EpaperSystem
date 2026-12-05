@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import pytz
 
+from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_client
 from utils.massive_market_data import (
     MassiveMarketData,
@@ -107,6 +108,8 @@ class NewsMarketMixin:
             for group, symbol, future in quote_futures:
                 try:
                     row = future.result()
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "Market quote worker failed for %s: %s",
@@ -119,6 +122,8 @@ class NewsMarketMixin:
             if macro_future is not None:
                 try:
                     snapshot["macro"] = macro_future.result()
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.warning(
                         "Market macro worker failed: %s",
@@ -192,6 +197,8 @@ class NewsMarketMixin:
                 headers={"User-Agent": "InkyPi Daily AI News/1.0"},
             )
             return resp.data["chart"]["result"][0]
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("Market quote fetch failed for %s (%s): %s", symbol, interval, exc)
             return None

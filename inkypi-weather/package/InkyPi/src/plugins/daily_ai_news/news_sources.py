@@ -13,6 +13,7 @@ from typing import Any
 import feedparser
 import pytz
 
+from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_client
 
 from . import news_common as common
@@ -309,6 +310,8 @@ class NewsSourcesMixin:
                     max_bytes=4 * 1024 * 1024,
                 )
                 feed = feedparser.parse(resp.data)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("RSS fetch failed for %s: %s", url, exc)
                 continue
