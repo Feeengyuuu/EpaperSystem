@@ -602,6 +602,9 @@ def weekly_totals(days):
 
 
 def _game_info(game_id, context):
+    """(The game's name, release year and cover, whether that answer is settled). A cover lookup
+    that could not reach its source leaves the answer unsettled when no other lookup found a
+    cover: the game is shown without one now and asked about again, not kept as coverless."""
     payload = _get_json("GET", f"{SPEEDRUN_GAMES_URL}/{game_id}", context, max_bytes=256 * 1024)
     game = (payload or {}).get("data") or {}
     info = {"id": game_id, "name": _clean(((game.get("names") or {}).get("international")), 50),
@@ -610,15 +613,19 @@ def _game_info(game_id, context):
     # speedrun.com keeps its own artwork behind a bot challenge. Try the Wikipedia infobox
     # box art, then the Steam store capsule, with and without a trailing "(… Version)".
     plain = re.sub(r"\s*\([^)]*\)\s*$", "", info["name"]).strip()
+    settled = True
     for name in dict.fromkeys(filter(None, (info["name"], plain))):
         for lookup in (wikipedia_cover, steam_cover):
             try:
                 info["cover"] = lookup(name, context)
-            except (HttpClientError, ValueError, KeyError, TypeError):
+            except HttpClientError:
+                info["cover"] = None
+                settled = False
+            except (ValueError, KeyError, TypeError):
                 info["cover"] = None
             if info["cover"]:
-                return info
-    return info
+                return info, True
+    return info, settled
 
 
 def steam_appid_from_url(url):
@@ -658,14 +665,14 @@ def _name_words(name):
 
 def fetch_steam_icons(games, context):
     """{"icons": {game name: its small Steam icon URL}} for the (name, appid or None) games; a
-    game Steam does not sell is left out."""
+    game Steam does not sell is left out. A search that cannot reach Steam fails the whole
+    lookup, so the icons kept from the last one stay instead of a week without that game's."""
     appids = {}
     for name, appid in games:
         try:
             appid = int(appid) if appid else steam_appid(name, context)
-        except TaskCancelled:
-            raise
-        except Exception:  # noqa: BLE001 - a game that cannot be found just has no icon
+        except (ValueError, KeyError, TypeError, AttributeError):
+            # An answer that cannot be read as a match: the game just has no icon.
             appid = None
         if appid:
             appids[name] = appid
@@ -720,8 +727,13 @@ def fetch_speedrun_week(previous, now, context):
     totals = weekly_totals(days)
     known = previous.get("games") or {}
     top = []
+    unsettled = set()
     for game_id, count in sorted(totals.items(), key=lambda item: -item[1])[:TOP_GAMES]:
-        info = known.get(game_id) or _game_info(game_id, context)
+        info = known.get(game_id)
+        if not info:
+            info, settled = _game_info(game_id, context)
+            if not settled:
+                unsettled.add(game_id)
         latest = _get_json("GET", SPEEDRUN_RUNS_URL, context, max_bytes=1024 * 1024, params={
             "game": game_id, "status": "verified", "orderby": "verify-date", "direction": "desc",
             "max": 5, "embed": "category.variables,level,players"})
@@ -729,7 +741,8 @@ def fetch_speedrun_week(previous, now, context):
         top.append({**info, "week_runs": count, "runs": runs[:3]})
     records = _world_records(top, previous.get("records"), context)
     games = {game_id: info for game_id, info in known.items() if game_id in totals}
-    games.update({item["id"]: {key: item[key] for key in ("id", "name", "released", "cover")} for item in top})
+    games.update({item["id"]: {key: item[key] for key in ("id", "name", "released", "cover")}
+                  for item in top if item["id"] not in unsettled})
     return {"days": days, "last_verified": newest.isoformat() if newest else None,
             "since": since.isoformat(), "games": dict(list(games.items())[:12]), "top": top,
             "total": sum(totals.values()), "records": records}

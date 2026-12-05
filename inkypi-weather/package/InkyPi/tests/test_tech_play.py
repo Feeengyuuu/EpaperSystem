@@ -694,3 +694,76 @@ def test_a_cache_only_refresh_reads_the_weekly_run_counts_once(monkeypatch, tmp_
 
     assert payload["speedrun"]["state"] == "unavailable"
     assert reads["speedrun-week"] == 1 and set(reads.values()) == {1}
+
+
+def test_an_icon_search_that_cannot_reach_steam_fails_the_lookup_so_the_kept_icons_stay(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    def down(method, url, context, **kwargs):
+        if kwargs["params"].get("term") == "Busy Game":
+            raise HttpStatusError("GET", url, 429)
+        return {"items": []}
+
+    monkeypatch.setattr(sources, "_get_json", down)
+    with pytest.raises(HttpStatusError):
+        sources.fetch_steam_icons([("Quiet Game", None), ("Busy Game", None)], None)
+
+    def cancelled(*args, **kwargs):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(sources, "_get_json", cancelled)
+    with pytest.raises(TaskCancelled):
+        sources.fetch_steam_icons([("Quiet Game", None)], None)
+    # An answer that cannot be read as a match still only leaves that game without an icon.
+    monkeypatch.setattr(sources, "_get_json", lambda method, url, context, **kwargs: (
+        {"items": [{"name": "Odd Game", "type": "app"}]} if "term" in kwargs["params"] else {"response": {}}))
+    assert sources.fetch_steam_icons([("Odd Game", None)], None) == {"icons": {}}
+
+
+def test_a_game_whose_cover_lookup_could_not_reach_its_source_is_asked_about_again(monkeypatch):
+    asked = []
+    reachable = [False]
+
+    def get_json(method, url, context, **kwargs):
+        if url == sources.SPEEDRUN_RUNS_URL and "game" not in kwargs["params"]:
+            return {"data": [_feed_run("g", 1), _feed_run("h", 2)]}
+        if url.startswith(sources.SPEEDRUN_GAMES_URL):
+            asked.append(url.rsplit("/", 1)[1])
+            return {"data": {"names": {"international": "Game " + asked[-1]}}}
+        return {"data": []}
+
+    def wikipedia(name, context):
+        if name == "Game g" and not reachable[0]:
+            raise sources.HttpClientError("timed out")
+        return None
+
+    monkeypatch.setattr(sources, "_get_json", get_json)
+    monkeypatch.setattr(sources, "wikipedia_cover", wikipedia)
+    monkeypatch.setattr(sources, "steam_cover", lambda name, context: (
+        "https://shared.akamai.steamstatic.com/g.jpg" if name == "Game g" and reachable[0] else None))
+
+    first = sources.fetch_speedrun_week({}, NOW, _context())
+
+    # Both are shown; only the game with a settled answer (no cover anywhere) is kept.
+    assert {game["id"]: game["cover"] for game in first["top"]} == {"g": None, "h": None}
+    assert set(first["games"]) == {"h"} and sources.valid_speedrun_week(first)
+    asked.clear()
+    reachable[0] = True
+    second = sources.fetch_speedrun_week(first, NOW + timedelta(minutes=30), _context())
+    assert asked == ["g"]
+    assert second["games"]["g"]["cover"] == "https://shared.akamai.steamstatic.com/g.jpg"
+    asked.clear()
+    sources.fetch_speedrun_week(second, NOW + timedelta(minutes=60), _context())
+    assert asked == []
+
+
+def test_a_cover_found_by_the_second_lookup_settles_the_game_despite_the_first_failing(monkeypatch):
+    monkeypatch.setattr(sources, "_get_json", lambda *a, **k: {"data": {"names": {"international": "Game"}}})
+
+    def wikipedia(name, context):
+        raise sources.HttpClientError("timed out")
+
+    monkeypatch.setattr(sources, "wikipedia_cover", wikipedia)
+    monkeypatch.setattr(sources, "steam_cover", lambda name, context: "https://shared.akamai.steamstatic.com/c.jpg")
+    info, settled = sources._game_info("g", _context())
+    assert settled and info["cover"].endswith("/c.jpg")
