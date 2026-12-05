@@ -649,3 +649,63 @@ def test_ten_minute_turns_hold_until_the_boundary_and_continue_across_midnight()
     midnight = datetime(2026, 11, 12, 0, 0, tzinfo=sources.PACIFIC)
     assert [_slots(payload, midnight + timedelta(minutes=minute))[-1] for minute in (-10, 0, 10)] == [
         "zhwiki", "tieba", "shared"]
+
+
+def _zhwiki_feed(title):
+    return {"mostread": {"date": "2026-10-28Z", "articles": [{"title": title, "views": 9, "namespace": {"id": 0}}]}}
+
+
+def test_wikipedias_most_read_is_kept_for_the_day_once_todays_feed_has_it(monkeypatch, tmp_path):
+    from plugins.cn_hot_search import cn_hot_search as module
+    from runtime.refresh_contracts import TaskContext
+    import time
+
+    monkeypatch.setenv("CN_HOT_SEARCH_CACHE_DIR", str(tmp_path))
+    rows = {"rows": [{"rank": 1, "title": "话题", "heat": 1, "image": None}]}
+    monkeypatch.setattr(sources, "FETCHERS", {platform: (lambda ctx: rows) for platform in sources.PLATFORMS})
+    monkeypatch.setattr(sources, "fetch_baidu_boards", lambda ctx: {"boards": {}})
+    monkeypatch.setattr(sources, "EXTRA_FETCHERS", {"zhwiki": sources.fetch_zhwiki})
+    # NOW is 12:30 on the 29th in Beijing; that day's feed has no list yet.
+    feeds = {"2026/10/28": _zhwiki_feed("前天")}
+    asked = []
+
+    def get(url, _context, **_kwargs):
+        asked.append(url[-10:])
+        return feeds.get(url[-10:], {"tfa": {}})
+
+    monkeypatch.setattr(sources, "_get", get)
+    plugin = module.CnHotSearch({"id": "cn_hot_search"})
+
+    def zhwiki(now, **settings):
+        asked.clear()
+        payload = plugin._payload(settings, now, allow_network=True,
+                                  context=TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30))
+        return payload["extras"]["zhwiki"][0]["title"], list(asked)
+
+    assert zhwiki(NOW) == ("前天", ["2026/10/29", "2026/10/28"])
+    assert zhwiki(NOW + timedelta(minutes=30)) == ("前天", [])
+    # An hour on, only the day after the kept one is asked; it still has no list.
+    assert zhwiki(NOW + timedelta(hours=2)) == ("前天", ["2026/10/29"])
+    feeds["2026/10/29"] = _zhwiki_feed("昨天")
+    assert zhwiki(NOW + timedelta(hours=4)) == ("昨天", ["2026/10/29"])
+    # Today's list is in hand: nothing is asked for the rest of the Beijing day.
+    assert zhwiki(NOW + timedelta(hours=6)) == ("昨天", [])
+    assert zhwiki(NOW + timedelta(hours=11)) == ("昨天", [])
+    assert zhwiki(NOW + timedelta(hours=12)) == ("昨天", ["2026/10/30"])
+    # A forced refresh asks whatever is kept.
+    assert zhwiki(NOW + timedelta(hours=12, minutes=5), forceRefresh=True) == ("昨天", ["2026/10/30", "2026/10/29"])
+
+
+def test_wikipedias_most_read_without_a_kept_reading_tries_three_days(monkeypatch):
+    asked = []
+    monkeypatch.setattr(sources, "_get", lambda url, context, **kwargs: asked.append(url[-10:]) or {})
+
+    with pytest.raises(ValueError):
+        sources.fetch_zhwiki(None, NOW)
+
+    assert asked == ["2026/10/29", "2026/10/28", "2026/10/27"]
+    # A reading kept from before the feed's day was recorded is asked for like none at all.
+    asked.clear()
+    with pytest.raises(ValueError):
+        sources.fetch_zhwiki(None, NOW, {"rows": [{"title": "旧"}]})
+    assert len(asked) == 3

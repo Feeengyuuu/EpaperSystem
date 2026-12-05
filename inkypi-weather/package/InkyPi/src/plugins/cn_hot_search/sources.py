@@ -434,13 +434,29 @@ def normalize_zhwiki(feed):
     return _rows(rows, "zhwiki")
 
 
-def fetch_zhwiki(context, now=None):
-    # The most-read block comes a day late, and not in every day's feed.
+def zhwiki_feed_day(now=None, days_back=0):
+    return f"{local_now(now).astimezone(BEIJING) - timedelta(days=days_back):%Y-%m-%d}"
+
+
+def zhwiki_is_todays(data, now=None):
+    """Whether a kept most-read reading came from today's feed: nothing newer is published today."""
+    return valid_rows(data) and data.get("feed_day") == zhwiki_feed_day(now)
+
+
+def fetch_zhwiki(context, now=None, kept=None):
+    """The most-read list from the newest daily feed that has one, with the feed's day
+    (``feed_day``). The block comes a day late, and not in every day's feed. ``kept`` is the
+    reading already in hand: only the days after its feed are asked for, and it is returned as it
+    is when none of them has a list yet."""
     day = local_now(now).astimezone(BEIJING)
+    held = kept.get("feed_day") if valid_rows(kept) else None
     for back in (0, 1, 2):
+        feed_day = zhwiki_feed_day(now, back)
+        if held == feed_day:
+            return kept
         feed = _get(ZHWIKI_FEED_URL.format(day=day - timedelta(days=back)), context, max_bytes=1024 * 1024)
         if ((feed or {}).get("mostread") or {}).get("articles"):
-            return normalize_zhwiki(feed)
+            return {**normalize_zhwiki(feed), "feed_day": feed_day}
     raise ValueError("Chinese Wikipedia listed no most-read articles")
 
 

@@ -15,7 +15,7 @@ from hashlib import sha1
 from plugins.ai_papers import translate
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import LIVE, Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import FRESH_CACHE, LIVE, Source, SourceBook, combined_provenance
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
@@ -168,13 +168,36 @@ class CnHotSearch(BasePlugin):
         # provenance.
         extras = {}
         for name, fetch in sources.EXTRA_FETCHERS.items():
-            result = book.load(Source(name, {"board": "hot"}, fetch, fresh_seconds=EXTRA_FRESH_SECONDS,
-                                      usable_seconds=USABLE_SECONDS, validate=sources.valid_rows, timeout_seconds=12),
-                               now, allow_network=allow_network, context=context, force=force)
+            if fetch is sources.fetch_zhwiki:
+                result = self._load_zhwiki(book, now, allow_network=allow_network, context=context, force=force)
+            else:
+                result = book.load(Source(name, {"board": "hot"}, fetch, fresh_seconds=EXTRA_FRESH_SECONDS,
+                                          usable_seconds=USABLE_SECONDS, validate=sources.valid_rows,
+                                          timeout_seconds=12),
+                                   now, allow_network=allow_network, context=context, force=force)
             extras[name] = (result.get("data") or {}).get("rows") or []
         return {**results, "lists": lists, "topics": sources.cross_topics(lists), "history": history,
                 "boards": (boards.get("data") or {}).get("boards") or {}, "extras": extras,
                 "provenance": combined_provenance(results.values())}
+
+    @staticmethod
+    def _load_zhwiki(book, now, *, allow_network, context, force):
+        """Chinese Wikipedia's most-read list, which changes once a day: a reading from today's
+        feed is kept until the date changes. Before that the feed is asked again every hour, and
+        only for the days after the reading already kept."""
+        def spec(fresh, kept=None):
+            return Source("zhwiki", {"board": "hot"}, lambda ctx: sources.fetch_zhwiki(ctx, now, kept),
+                          fresh_seconds=fresh, usable_seconds=USABLE_SECONDS, validate=sources.valid_rows,
+                          timeout_seconds=12)
+
+        kept = None
+        if allow_network and not force:
+            reading = book.load(spec(USABLE_SECONDS), now, allow_network=False, context=context)
+            kept = reading.get("data") or None
+            if reading.get("state") == FRESH_CACHE and sources.zhwiki_is_todays(kept, now):
+                return reading
+        return book.load(spec(EXTRA_FRESH_SECONDS, kept), now, allow_network=allow_network, context=context,
+                         force=force)
 
     @staticmethod
     def _openai_key(device_config):
