@@ -69,13 +69,14 @@ def _cover_session(monkeypatch, calls):
     monkeypatch.setattr(live_radar_module, "get_http_session", lambda: FakeSession())
 
 
-def test_every_cover_follows_the_snapshot_setting_whether_or_not_its_card_is_live():
+def test_a_cover_is_reused_for_hours_unless_its_card_is_live():
     seconds = LiveRadar._cover_cache_seconds
-    for status in ("live", "offline", "replay", "error"):
-        assert seconds({"status": status}, 60) == 60
+    assert seconds({"status": "live"}, 60) == 60
+    for status in ("offline", "replay", "error"):
+        assert seconds({"status": status}, 60) == live_radar_module.IDLE_COVER_CACHE_SECONDS
 
 
-def test_refreshes_five_minutes_apart_download_every_cover_again(monkeypatch, tmp_path):
+def test_refreshes_five_minutes_apart_download_only_the_live_cover_again(monkeypatch, tmp_path):
     plugin = _plugin(tmp_path)
     calls = []
     _cover_session(monkeypatch, calls)
@@ -95,11 +96,16 @@ def test_refreshes_five_minutes_apart_download_every_cover_again(monkeypatch, tm
             cover.close()
 
     refresh()
-    for _ in range(3):
+    assert len(calls) == 3
+    for _ in range(12):
         now[0] += 300
         refresh()
-    for card in cards:
-        assert calls.count(card["cover"]) == 4
+    assert calls.count("https://example.test/live.jpg") == 13
+    assert calls.count("https://example.test/offline.jpg") == 1
+    assert calls.count("https://example.test/replay.jpg") == 1
+    now[0] += live_radar_module.IDLE_COVER_CACHE_SECONDS
+    refresh()
+    assert calls.count("https://example.test/offline.jpg") == 2
 
 
 def test_a_long_kept_cover_outlives_a_failed_fetch_by_ten_minutes(monkeypatch, tmp_path):

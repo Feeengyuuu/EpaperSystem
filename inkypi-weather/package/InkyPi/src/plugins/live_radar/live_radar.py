@@ -115,7 +115,8 @@ BATCH_FAILURE_COOLDOWN_SECONDS = 5 * 60
 COVER_MAX_BYTES = 5 * 1024 * 1024
 COVER_MAX_SIZE = (960, 540)
 COVER_RETRY_SECONDS = 60
-# Cover files no card names any more are removed after this long.
+# A live stream's snapshot follows the snapshot setting; the picture of a room that is
+# not live (its last frame, its static cover, a replay) is kept this long.
 IDLE_COVER_CACHE_SECONDS = 6 * 3600
 COVER_STALE_SECONDS = 10 * 60
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
@@ -3917,9 +3918,11 @@ class LiveRadar(BasePlugin):
 
     @staticmethod
     def _cover_cache_seconds(card, snapshot_cache_seconds):
-        """How long a card's cover is reused: the snapshot setting, live or not, so every
-        refresh shows the newest picture the platform has for the room."""
-        return max(30, int(snapshot_cache_seconds or 90))
+        """How long this card's cover is reused: the snapshot setting while it is live."""
+        seconds = max(30, int(snapshot_cache_seconds or 90))
+        if card.get("status") == "live":
+            return seconds
+        return max(seconds, IDLE_COVER_CACHE_SECONDS)
 
     def _load_cover_source(self, url, cache_seconds):
         url = str(url or "").strip()
