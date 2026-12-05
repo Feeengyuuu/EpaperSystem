@@ -932,7 +932,7 @@ def test_live_wall_fits_every_game_label_in_its_box(count, colors, boxes):
 
 
 def test_live_wall_decorates_empty_slots_with_league_art(monkeypatch):
-    games, now = _wall_games(5)
+    games, now = _wall_games(6)
     placeholders = []
     original = SportsDashboard._draw_wall_placeholder
 
@@ -943,9 +943,23 @@ def test_live_wall_decorates_empty_slots_with_league_art(monkeypatch):
     monkeypatch.setattr(SportsDashboard, "_draw_wall_placeholder", spy)
     _render(lambda plugin, image, draw: plugin._draw_lower_live_wall(image, draw, (0, 0, 555, 267), games, now))
 
-    # A featured game plus four cards leave two of six card slots empty.
-    assert len(placeholders) == 2
+    # A featured game plus five cards leave one of six card slots empty.
+    assert len(placeholders) == 1
     assert set(placeholders) <= {game["sport"] for game in games}
+
+
+def test_four_small_wall_cards_fill_a_two_by_two_grid(monkeypatch):
+    games, now = _wall_games(4)
+    games = [{**game, "tier": "C"} for game in games]
+    tiles, placeholders = [], []
+    original = SportsDashboard._draw_wall_tile
+    monkeypatch.setattr(SportsDashboard, "_draw_wall_tile",
+                        lambda self, image, draw, box, game, now: (tiles.append(box), original(self, image, draw, box, game, now))[1])
+    monkeypatch.setattr(SportsDashboard, "_draw_wall_placeholder", lambda *args, **_kwargs: placeholders.append(args))
+    _render(lambda plugin, image, draw: plugin._draw_lower_live_wall(image, draw, (0, 0, 555, 267), games, now))
+
+    assert len(tiles) == 4 and not placeholders
+    assert len({box[0] for box in tiles}) == 2 and len({box[1] for box in tiles}) == 2
 
 
 def test_the_featured_wall_game_stands_in_its_sports_ground(monkeypatch):
@@ -963,7 +977,8 @@ def test_the_featured_wall_game_stands_in_its_sports_ground(monkeypatch):
     image, _draw = _render(lambda plugin, image, draw: plugin._draw_lower_live_wall(image, draw, (0, 0, 555, 267), games, now))
 
     # The MLB game on top of the board takes the ballpark, inside its card's outline and stripe.
-    assert games[0]["sport"] == "MLB" and [kind for _box, kind in painted] == ["baseball"]
+    # (the four smaller cards under it stand in their own sports' grounds).
+    assert games[0]["sport"] == "MLB" and painted[0][1] == "baseball" and len(painted) == 5
     x1, y1, x2, y2 = painted[0][0]
     assert 12 + 9 <= x1 and x2 <= 543 and lower_wall_render.WALL_HEADER_HEIGHT <= y1
     assert y2 <= lower_wall_render.WALL_HEADER_HEIGHT + lower_wall_render.WALL_FEATURE_HEIGHT
@@ -1017,38 +1032,18 @@ def test_wall_cards_carry_each_teams_colour(boxes):
     assert max(plugin._wall_team_colour({"team_a_color": "f4f4f4"}, "a", (0, 0, 0))) < 205
 
     image = Image.new("RGB", (200, 90), (255, 255, 255))
-    colours = plugin._draw_wall_team_colours(ImageDraw.Draw(image), (0, 0, 199, 89), event, (0, 0, 0), 20,
-                                             [(22, 53), (57, 87)])
-    assert colours == ((200, 16, 46), (29, 66, 138))
+    plugin._draw_wall_colour_band(ImageDraw.Draw(image), (0, 0, 199, 89), event, (0, 0, 0), 20)
     assert image.getpixel((20, 8)) == (200, 16, 46)   # band, away side
     assert image.getpixel((180, 8)) == (29, 66, 138)  # band, home side
-    assert image.getpixel((4, 30)) == (200, 16, 46)   # edge beside the away row
-    assert image.getpixel((4, 70)) == (29, 66, 138)   # edge beside the home row
-    # One unbroken edge: the away colour runs on from the band to its row's end, the home one after.
-    assert image.getpixel((4, 21)) == (200, 16, 46)
-    assert image.getpixel((4, 55)) == (29, 66, 138)
-    # Each colour bends into its stripe: the away one between the rows, the home one along the foot.
-    assert image.getpixel((10, 52)) == (200, 16, 46)
-    assert image.getpixel((10, 86)) == (29, 66, 138)
-    assert image.getpixel((12, 70)) == (255, 255, 255)
+    # The band ends at its foot: the card below it is left alone.
+    assert image.getpixel((20, 40)) == (255, 255, 255) and image.getpixel((180, 40)) == (255, 255, 255)
 
 
-def test_wall_marks_the_leaders_score_with_an_ink_box(boxes):
-    plugin = _plugin()
+def test_wall_names_the_side_ahead(boxes):
     assert SportsDashboard._wall_leader({"wins_a": "61", "wins_b": 53}) == "a"
     assert SportsDashboard._wall_leader({"wins_a": 2, "wins_b": 3}) == "b"
     assert SportsDashboard._wall_leader({"wins_a": 67, "wins_b": 67}) is None
     assert SportsDashboard._wall_leader({"wins_a": None, "wins_b": 0}) is None
-
-    image = Image.new("RGB", (120, 30), DAY_COLORS["panel"])
-    draw = ImageDraw.Draw(image)
-    font = plugin._font(17, True)
-    left = plugin._draw_wall_score(draw, (60, 2, 110, 28), "61", font, True)
-    assert left < 110 - plugin._text_width(draw, "61", font)
-    assert image.getpixel((left + 1, 15)) == tuple(DAY_COLORS["text"])
-    trailing = Image.new("RGB", (120, 30), DAY_COLORS["panel"])
-    plugin._draw_wall_score(ImageDraw.Draw(trailing), (60, 2, 110, 28), "53", font, False)
-    assert tuple(DAY_COLORS["panel"]) == trailing.getpixel((70, 4))
 
 
 def _ticker_game(code_a, code_b, hours, **overrides):

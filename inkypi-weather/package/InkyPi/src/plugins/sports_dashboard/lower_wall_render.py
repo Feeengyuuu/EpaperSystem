@@ -1,12 +1,13 @@
 """Live score wall: every game in play across the lower-panel leagues at once.
 
-One to three games get a card each, side by side: the two teams face each other
-with large logos, the score between them and the clock under it, as on the
-featured match card above the wall. Four or more become a two-column board of
-scoreboard rows; when the best game is a final or a playoff game it keeps a
-full-width strip on top. Rows reuse each sport's ScorebugSpec, so clocks, team
-names and logos match the league panels. A card's top band carries the two
-teams' colours; the side ahead reads emerald and the side behind crimson.
+One to three games get a card each, side by side; four to six (after a featured
+final or playoff game, which keeps a full-width strip on top) get a smaller card
+each, two or three across. On every card the two teams face each other with
+large logos and the score between them, the card stands in its sport's ground
+under a band of the two teams' colours, and the side ahead reads emerald, the
+side behind crimson. More games than that become a two-column board of
+scoreboard rows. Rows reuse each sport's ScorebugSpec, so clocks, team names
+and logos match the league panels.
 Text stays in pure ink on the six-ink panel.
 """
 
@@ -41,10 +42,6 @@ WALL_CONTROL_ROOM_MIN_WIDTH = 170
 # Up to six remaining games get a small card each (three per row); more use rows.
 WALL_TILE_LIMIT = 6
 WALL_TILE_COLUMNS = 3
-# The card's left edge carries the two teams' colours in a bar this wide; each colour bends
-# into its team's stripe through a fillet of this radius.
-WALL_SLAB_WIDTH = 9
-WALL_JOINT_RADIUS = 5
 # A card's broadcast networks show as their logos this tall along its foot.
 WALL_TV_LOGO_HEIGHT = 14
 # The series line's team logo, beside its full name.
@@ -208,15 +205,7 @@ class LowerWallRenderMixin:
             kind = SPORT_BACKDROP_KINDS.get(str(sport or "").upper())
             if kind:
                 paint_card_backdrop(image, card_backdrop_box(x1, y1 + 28, x2, y2), kind, COLORS["panel"])
-            # The game's two colours cut diagonally across the top band.
-            band_bottom = y1 + 28
-            middle = (x1 + 9 + x2) // 2
-            lean = max(4, (band_bottom - y1) // 2)
-            away, home = self._wall_team_colours(event, accent)
-            draw.polygon([(x1 + 9, y1 + 2), (middle + lean, y1 + 2), (middle - lean, band_bottom), (x1 + 9, band_bottom)], fill=away)
-            draw.polygon([(middle + lean, y1 + 2), (x2 - 2, y1 + 2), (x2 - 2, band_bottom), (middle - lean, band_bottom)], fill=home)
-            draw.rounded_rectangle((x1, y1, x2, y2), radius=5, outline=COLORS["border"], width=2)
-            draw.line((x1 + 9, band_bottom + 1, x2 - 2, band_bottom + 1), fill=COLORS["border"], width=1)
+            self._draw_wall_colour_band(draw, (x1, y1, x2, y2), event, accent, y1 + 28)
         # The league's logo is the card's title: bare on the card's colours, at its left edge.
         self._draw_sport_logo(image, draw, sport, inner_x1, y1 + 4, 40, 24, align="left")
         context_left = inner_x2
@@ -254,26 +243,27 @@ class LowerWallRenderMixin:
             # The networks' own logos, centred; a network without one keeps its name in type.
             self._draw_kit_broadcast_logos(image, draw, (inner_x1, y2 - 21, inner_x2, y2 - 5), footer, WALL_TV_LOGO_HEIGHT)
 
-    def _draw_wall_face_off(self, image, draw, box, event, spec, now):
+    def _draw_wall_face_off(self, image, draw, box, event, spec, now, clock=True):
         """The two teams facing each other, as on the featured match card above the wall: each
         side's logo as large as the card allows with its name beneath, the score between them
-        (the side ahead in emerald, the side behind in crimson) and the clock under the score."""
+        (the side ahead in emerald, the side behind in crimson) and, unless the caller shows it
+        elsewhere (``clock=False``), the clock under the score."""
         x1, y1, x2, y2 = [int(value) for value in box]
         width, height = x2 - x1, y2 - y1
         centre_w = max(62, min(170, int(width * 0.36)))
         side_w = (width - centre_w) // 2
-        name_h = 18
-        logo = max(24, min(WALL_FACE_OFF_LOGO_MAX, side_w - 6, height - name_h - 2))
+        name_h = 18 if height >= 80 else 14
+        logo = max(18, min(WALL_FACE_OFF_LOGO_MAX, side_w - 6, height - name_h - 2))
         logo_top = y1 + max(0, (height - name_h - logo) // 2)
         for side, left in (("a", x1), ("b", x2 - side_w)):
             fallback = spec.hook("logo_fallback", event, side, default=event.get(f"team_{side}_code"))
             self._draw_team_logo(image, draw, event.get(f"team_{side}_logo"), left + (side_w - logo) // 2, logo_top, logo, fallback)
-            name, name_font = self._kit_team_name(draw, spec, event, side, side_w, 13, True, min_size=8)
+            name, name_font = self._kit_team_name(draw, spec, event, side, side_w, 13 if name_h >= 18 else 11, True, min_size=8)
             self._draw_text_in_box(draw, (left, logo_top + logo + 2, left + side_w, logo_top + logo + 2 + name_h), name,
                                    name_font, COLORS["text"], align="center")
         centre_x1, centre_x2 = x1 + side_w, x2 - side_w
         middle = (centre_x1 + centre_x2) // 2
-        clock_h = 18
+        clock_h = 18 if clock else 0
         score_h = max(24, min(44 if centre_w < 140 else 62, height - clock_h - 6))
         score_top = y1 + max(0, (height - score_h - clock_h - 2) // 2)
         leader = self._wall_leader(event)
@@ -296,6 +286,8 @@ class LowerWallRenderMixin:
                                score_font, inks["a"], align="right")
         self._draw_text_in_box(draw, (middle + dash_w // 2 + 4, score_top, centre_x2, score_top + score_h), fitted["b"][0],
                                score_font, inks["b"])
+        if not clock:
+            return
         clock = self._wall_clock_label(event, now, spec)
         clock, clock_font = self._fit_text_ellipsis(draw, clock, centre_x2 - centre_x1 - 12, 12, bold=True, min_size=8)
         clock_w = self._text_width(draw, clock, clock_font)
@@ -455,11 +447,12 @@ class LowerWallRenderMixin:
         return drawn
 
     def _draw_wall_tiles(self, image, draw, box, games, now, sports=()):
-        """Small cards, three per row, empty slots decorated; returns how many games were drawn."""
+        """Small cards, two or three per row, an empty slot decorated; returns how many games were drawn."""
         x1, y1, x2, y2 = box
         if not games:
             return 0
-        columns = min(WALL_TILE_COLUMNS, max(2, len(games)))
+        # Four games fill a two-by-two grid; five or six go three across.
+        columns = 2 if len(games) == 4 else min(WALL_TILE_COLUMNS, max(2, len(games)))
         rows = -(-len(games) // columns)
         width = (x2 - x1 - WALL_COLUMN_GAP * (columns - 1)) // columns
         height = (y2 - y1 - 6 * (rows - 1)) // rows
@@ -550,11 +543,12 @@ class LowerWallRenderMixin:
         accent = COLORS[spec.accent] if spec else self._hub_sport_accent(sport)
         self._draw_hub_card_shell(draw, x1, y1, x2, y2, accent)
         inner_x1, inner_x2 = x1 + 16, x2 - 7
-        line_h = max(16, (y2 - y1 - 24) // 2)
-        rows = [(y1 + 21 + index * line_h, y1 + 19 + (index + 1) * line_h) for index in range(2)]
-        colours = (None, None)
         if spec is not None:
-            colours = self._draw_wall_team_colours(draw, (x1, y1, x2, y2), event, accent, y1 + 20, rows)
+            # The game stands in its sport's ground under a band of the two teams' colours.
+            kind = SPORT_BACKDROP_KINDS.get(str(sport or "").upper())
+            if kind:
+                paint_card_backdrop(image, card_backdrop_box(x1, y1 + 18, x2, y2), kind, COLORS["panel"])
+            self._draw_wall_colour_band(draw, (x1, y1, x2, y2), event, accent, y1 + 18)
         self._draw_sport_logo(image, draw, sport, x1 + 14, y1 + 4, 26, 14, align="left")
         if spec is None:
             leader = (list(event.get("leaderboard") or []) or [{}])[0]
@@ -574,28 +568,8 @@ class LowerWallRenderMixin:
         venue_box = (x1 + WALL_TILE_VENUE_LEFT, y1 + 3, clock_left - 6, y1 + 18)
         if self._draw_wall_venue_chip(image, draw, venue_box, event) is None:
             self._draw_wall_venue_name(image, draw, venue_box, event)
-        leader = self._wall_leader(event)
-        # The away stripe divides the rows; the home one runs along the card's bottom edge.
-        for (top, bottom), side, colour, foot in zip(rows, ("a", "b"), colours, (None, y2 - 2)):
-            self._draw_wall_tile_team(image, draw, (inner_x1, top, inner_x2, bottom), event, side, spec, colour, leader == side,
-                                      foot)
-
-    def _draw_wall_tile_team(self, image, draw, box, event, side, spec, colour=None, leads=False, foot=None):
-        x1, y1, x2, y2 = box
-        logo = min(18, y2 - y1)
-        fallback = spec.hook("logo_fallback", event, side, default=event.get(f"team_{side}_code"))
-        self._draw_team_logo(image, draw, event.get(f"team_{side}_logo"), x1, y1 + (y2 - y1 - logo) // 2, logo, fallback)
-        score = event.get(f"wins_{side}")
-        # The score's size follows the row, so the leader's ink box still holds it.
-        size = max(11, min(17, y2 - y1 - 6))
-        score_text, score_font = self._fit_score(draw, "-" if score is None else str(score), 34, size, bold=True,
-                                                min_size=9, sport=spec.sport, max_height=y2 - y1 - 2)
-        score_left = self._draw_wall_score(draw, (x2 - 44, y1 + 1, x2, y2 - 1), score_text, score_font, leads)
-        name_x = x1 + logo + 5
-        name, name_font = self._kit_team_name(draw, spec, event, side, score_left - 6 - name_x, 12, True, min_size=8)
-        self._draw_text_in_box(draw, (name_x, y1, score_left - 6, y2), name, name_font, COLORS["text"])
-        if colour is not None:
-            self._draw_wall_stripe(draw, x1 - 7, score_left - 6, y2 if foot is None else foot, colour)
+        # The teams face each other as on the larger cards; the clock stays on the band.
+        self._draw_wall_face_off(image, draw, (inner_x1, y1 + 22, inner_x2, y2 - 3), event, spec, now, clock=False)
 
     @sport_panel(game="game")
     def _draw_wall_row(self, image, draw, box, game, now, last):
@@ -665,61 +639,21 @@ class LowerWallRenderMixin:
 
     # Team colours ---------------------------------------------------------------
 
-    def _draw_wall_team_colours(self, draw, box, event, accent, split_y, rows):
-        """A game's own colours on its card: a band across the top cut diagonally between
-        the away and home colours, and the card's left edge in one unbroken bar of the same two
-        colours, the away one flowing on from the band down to the end of its row (``rows``:
-        (top, bottom) for a, then b) and turning through a rounded joint into the stripe that
-        divides the two rows, the home one running on to the card's foot and turning there into a
-        stripe along its bottom edge. Returns the two colours."""
+    def _draw_wall_colour_band(self, draw, box, event, accent, band_bottom):
+        """A game's own colours across the top of its card (``box``) down to ``band_bottom``, cut
+        diagonally between the away and home colours, with the card's outline redrawn over it."""
         x1, y1, x2, y2 = [int(value) for value in box]
-        colours = self._wall_team_colours(event, accent)
-        band_bottom = split_y - 2
+        away, home = self._wall_team_colours(event, accent)
         middle = (x1 + 9 + x2) // 2
         lean = max(4, (band_bottom - y1) // 2)
-        draw.polygon([(x1 + 9, y1 + 2), (middle + lean, y1 + 2), (middle - lean, band_bottom), (x1 + 9, band_bottom)], fill=colours[0])
-        draw.polygon([(middle + lean, y1 + 2), (x2 - 2, y1 + 2), (x2 - 2, band_bottom), (middle - lean, band_bottom)], fill=colours[1])
-        first_end = min(int(rows[0][1]), y2 - 2)
-        spans = ((y1 + 1, first_end), (first_end + 1, y2 - 1))
-        edge = x1 + WALL_SLAB_WIDTH - 1
-        for (top, bottom), colour in zip(spans, colours):
-            draw.rectangle((x1 + 1, top, edge, bottom), fill=colour)
-        # Each bar bends through a fillet into its team's stripe (drawn with the row): the away
-        # one under its row, the home one along the card's bottom edge.
-        joint = WALL_JOINT_RADIUS
-        for foot, colour in ((first_end, colours[0]), (y2 - 2, colours[1])):
-            draw.pieslice((edge - joint, foot - 2 * joint, edge + joint, foot), 0, 90, fill=colour)
-            draw.rectangle((edge, foot - joint, edge + joint, foot), fill=colour)
-            draw.pieslice((edge + 1, foot - 2 * joint - 1, edge + 2 * joint + 1, foot - 1), 90, 180, fill=COLORS["panel"])
+        draw.polygon([(x1 + 9, y1 + 2), (middle + lean, y1 + 2), (middle - lean, band_bottom), (x1 + 9, band_bottom)], fill=away)
+        draw.polygon([(middle + lean, y1 + 2), (x2 - 2, y1 + 2), (x2 - 2, band_bottom), (middle - lean, band_bottom)], fill=home)
         draw.rounded_rectangle((x1, y1, x2, y2), radius=5, outline=COLORS["border"], width=2)
         draw.line((x1 + 9, band_bottom + 1, x2 - 2, band_bottom + 1), fill=COLORS["border"], width=1)
-        return colours
-
-    @staticmethod
-    def _draw_wall_stripe(draw, left, right, foot, colour):
-        """A team's stripe ending on ``foot``: three pixels thick where it leaves the edge bar,
-        tapering to a hairline at the score, like a speed stroke."""
-        if right - left < 6:
-            return
-        draw.polygon([(left, foot - 2), (right, foot), (left, foot)], fill=colour)
-        draw.line((left, foot, right, foot), fill=colour, width=1)
 
     def _wall_team_colours(self, event, accent):
         return (self._wall_team_colour(event, "a", accent),
                 self._wall_team_colour(event, "b", self._blend(accent, COLORS["border"], 0.6)))
-
-    def _draw_wall_score(self, draw, box, text, font, leads):
-        """A team's score, right-aligned in ``box``: the leader's in a solid ink box with
-        paper-coloured digits, as a broadcast scorebug marks who is ahead. Returns its left edge."""
-        x1, y1, x2, y2 = box
-        width = self._text_width(draw, text, font)
-        if not leads:
-            self._draw_text_in_box(draw, (x2 - width, y1, x2, y2), text, font, COLORS["text"], align="right")
-            return x2 - width
-        pad = 4
-        draw.rounded_rectangle((x2 - width - 2 * pad, y1 + 1, x2, y2 - 1), radius=4, fill=COLORS["text"])
-        self._draw_text_in_box(draw, (x2 - width - pad, y1, x2 - pad, y2), text, font, COLORS["paper_text"], align="right")
-        return x2 - width - 2 * pad
 
     @staticmethod
     def _wall_leader(event):
