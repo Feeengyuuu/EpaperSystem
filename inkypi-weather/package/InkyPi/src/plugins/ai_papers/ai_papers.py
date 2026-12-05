@@ -17,10 +17,11 @@ from runtime.long_task_executor import (
 from runtime.refresh_contracts import TaskCancelled, TaskContext
 from utils.app_utils import coerce_bool, get_available_font_names
 from utils.cache_manager import CacheBudget
-from utils.http_client import get_http_client
+from utils.http_client import HttpStatusError, get_http_client
 from utils.remote_thumbnails import load_thumbnails
 
 from . import render, sources, translate
+from .misses import Misses, WatchedDownloads, is_gone, page_key
 
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,8 @@ FRESH_SECONDS = 60 * 60
 USABLE_SECONDS = 3 * 86400
 # A paper's arXiv figure does not change.
 FIGURE_SECONDS = 30 * 86400
+# A page that named no figure is read again after two days (an HTML version may still be filling in).
+EMPTY_FIGURE_SECONDS = 2 * 86400
 # The models citing the lead paper grow over its first days: a reading stands for six hours.
 REPOS_FRESH_SECONDS = 6 * 3600
 REPOS_USABLE_SECONDS = 3 * 86400
@@ -76,7 +79,33 @@ class AiPapers(BasePlugin):
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def _payload(self, settings, now, *, allow_network, context):
+    def _misses(self, now):
+        """What the last day's refreshes found missing or unusable (misses.py)."""
+        return Misses(self._cache_root() / "misses.json", now)
+
+    def _figure(self, book, paper_id, now, *, allow_network, context, misses):
+        """The paper's arXiv figure addresses, kept by ``book``. A page that does not exist is not
+        asked for again for a day; one that named no figure stays fresh for EMPTY_FIGURE_SECONDS."""
+
+        def fetch(child):
+            try:
+                return sources.fetch_arxiv_figure(paper_id, child)
+            except HttpStatusError as error:
+                if misses is not None and is_gone(error):
+                    misses.remember(page_key(paper_id))
+                raise
+
+        def source(fresh_seconds):
+            return Source("figure", {"id": paper_id}, fetch, fresh_seconds=fresh_seconds,
+                          usable_seconds=FIGURE_SECONDS, validate=sources.valid_figure, timeout_seconds=10)
+
+        kept = book.read(source(FIGURE_SECONDS))
+        empty = kept is not None and not kept["data"]["urls"]
+        ask = allow_network and not (misses is not None and misses.blocked(page_key(paper_id)))
+        return book.load(source(EMPTY_FIGURE_SECONDS if empty else FIGURE_SECONDS), now, allow_network=ask,
+                         context=context, kept=kept)
+
+    def _payload(self, settings, now, *, allow_network, context, misses=None):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=512 * 1024,
                           checkpoint=_checkpoint)
@@ -98,11 +127,8 @@ class AiPapers(BasePlugin):
         for paper in papers[:PICTURED]:
             if paper.get("image"):
                 continue
-            figure = book.load(Source("figure", {"id": paper["id"]},
-                                      lambda ctx, paper_id=paper["id"]: sources.fetch_arxiv_figure(paper_id, ctx),
-                                      fresh_seconds=FIGURE_SECONDS, usable_seconds=FIGURE_SECONDS,
-                                      validate=sources.valid_figure, timeout_seconds=10),
-                               now, allow_network=allow_network, context=context)
+            figure = self._figure(book, paper["id"], now, allow_network=allow_network, context=context,
+                                  misses=misses)
             paper["figures"] = (figure.get("data") or {}).get("urls") or []
         if papers:
             # The lead's model on the Hub: the one request the page makes about it.
@@ -139,20 +165,27 @@ class AiPapers(BasePlugin):
             return ""
         return str(load("OPEN_AI_SECRET") or load("OPENAI_API_KEY") or "").strip()
 
-    def _images(self, payload, *, allow_network, context):
+    def _images(self, payload, *, allow_network, context, misses=None):
         """The papers' figures (each paper's first that loads) and their organisations' avatars
-        (their logos on the Hub)."""
+        (their logos on the Hub). With ``misses`` a picture whose address has nothing, or that
+        downloaded but could not be used, is not downloaded again for a day."""
         papers = payload["papers"]
         common = {"cached_only": not allow_network, "http": get_http_client(), "context": context,
                   "safe_url": sources.safe_image_url, "user_agent": sources.USER_AGENT}
+        watched = WatchedDownloads(common["http"])
         stills = {}
         for paper in papers[:PICTURED]:
             for url in render.picture_urls(paper):
+                if misses is not None and misses.blocked(url):
+                    continue
+                watched.downloaded = watched.refused = False
                 found = load_thumbnails([url], self._cache_subdir("stills"), size=STILL_PIXELS,
-                                        max_bytes=STILL_MAX_BYTES, **common)
+                                        max_bytes=STILL_MAX_BYTES, **{**common, "http": watched})
                 if found:
                     stills.update(found)
                     break
+                if misses is not None and (watched.refused or watched.downloaded):
+                    misses.remember(url)
         avatars = load_thumbnails([paper["org_avatar"] for paper in papers if paper.get("org_avatar")],
                                   self._cache_subdir("avatars"), size=AVATAR_PIXELS, keep_alpha=True, **common)
         return {**stills, **avatars}
@@ -171,8 +204,10 @@ class AiPapers(BasePlugin):
                               parent.clock)
         now = sources.local_now()
         _checkpoint(context)
-        payload = self._payload(settings, now, allow_network=not cache_only, context=context)
-        images = self._images(payload, allow_network=not cache_only, context=context)
+        # A redraw from what is kept asks for nothing, so it does not read the kept misses either.
+        misses = None if cache_only else self._misses(now)
+        payload = self._payload(settings, now, allow_network=not cache_only, context=context, misses=misses)
+        images = self._images(payload, allow_network=not cache_only, context=context, misses=misses)
         payload["chinese"] = self._translations(payload["papers"], device_config, allow_network=not cache_only,
                                                 context=context, settings=settings)
         _checkpoint(context)

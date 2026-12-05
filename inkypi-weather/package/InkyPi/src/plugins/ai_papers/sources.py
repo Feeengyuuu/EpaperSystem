@@ -10,6 +10,7 @@ arXiv's HTML version. Every fetcher returns a small normalised dict.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlsplit
@@ -18,6 +19,7 @@ from zoneinfo import ZoneInfo
 from utils.http_client import HttpStatusError, get_http_client
 
 
+logger = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
 USER_AGENT = "InkyPi AIPapers/1.0 (personal e-paper display)"
 REQUEST_TIMEOUT = (3, 12)
@@ -209,7 +211,10 @@ def fetch_arxiv_figure(paper_id, context):
         "GET", page, context=context, timeout=REQUEST_TIMEOUT, max_bytes=ARXIV_MAX_BYTES,
         headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
     context.raise_if_cancelled()
-    return {"urls": arxiv_figures(response.data, page)}
+    urls = arxiv_figures(response.data, page)
+    if not urls:
+        logger.info("arXiv HTML page of %s names no figure", paper_id)
+    return {"urls": urls}
 
 
 def valid_figure(data):

@@ -382,3 +382,163 @@ def test_github_marks_keep_the_star_count_and_link_labels_with_text_fallback(mon
     render._standing(canvas, paper, 12, 500, (20, 40))
     render._links(canvas, paper, 500, 60)
     assert {"24 GitHub 星", "有代码", "项目页"} <= set(texts)
+
+
+def _status_error(status):
+    from utils.http_client import HttpStatusError
+
+    return HttpStatusError("GET", "https://arxiv.org/html/2610.00001v1", status)
+
+
+def _one_paper_day(monkeypatch, tmp_path):
+    monkeypatch.setenv("AI_PAPERS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_day", lambda day, context: {
+        "day": day, "papers": [sources.normalize_paper(_raw("2610.00001", "Paper", 10), day)]})
+    monkeypatch.setattr(sources, "fetch_repos", lambda paper_id, context: {
+        "models": 0, "datasets": 0, "spaces": 0, "model": None})
+
+
+def test_a_paper_without_an_html_version_is_not_asked_for_again_for_a_day(monkeypatch, tmp_path):
+    from datetime import timedelta
+
+    from plugins.ai_papers.ai_papers import AiPapers
+
+    _one_paper_day(monkeypatch, tmp_path)
+    asked, errors = [], [_status_error(503), _status_error(404)]
+
+    def fetch_arxiv_figure(paper_id, context):
+        asked.append(paper_id)
+        raise errors.pop(0) if errors else _status_error(404)
+
+    monkeypatch.setattr(sources, "fetch_arxiv_figure", fetch_arxiv_figure)
+    plugin = AiPapers({"id": "ai_papers"})
+
+    def refresh(now):
+        return plugin._payload({}, now, allow_network=True, context=_context(), misses=plugin._misses(now))
+
+    refresh(NOW)                         # a server error: asked again at the next refresh
+    refresh(NOW + timedelta(hours=1))    # no such page: kept
+    payload = refresh(NOW + timedelta(hours=2))
+    refresh(NOW + timedelta(hours=24))
+    assert asked == ["2610.00001"] * 2
+    assert payload["papers"][0]["figures"] == []
+
+    refresh(NOW + timedelta(hours=26))   # a day after the 404 it is asked again
+    assert asked == ["2610.00001"] * 3
+    assert list(json.loads((tmp_path / "misses.json").read_text(encoding="utf-8"))) == ["page:2610.00001"]
+
+
+def test_a_page_without_figures_is_logged_and_read_again_after_two_days(monkeypatch, tmp_path, caplog):
+    from datetime import timedelta
+
+    from plugins.ai_papers.ai_papers import AiPapers
+
+    _one_paper_day(monkeypatch, tmp_path)
+    pages = ["<html><p>no figure here</p></html>",
+             '<figure class="ltx_figure"><img src="2610.00001v1/x1.png" class="ltx_graphics"></figure>']
+    asked = []
+
+    class Http:
+        def request_text_head(self, _method, url, **_kwargs):
+            asked.append(url)
+            return SimpleNamespace(data=pages[min(len(asked), len(pages)) - 1])
+
+    monkeypatch.setattr(sources, "get_http_client", Http)
+    plugin = AiPapers({"id": "ai_papers"})
+
+    def figures(now):
+        return plugin._payload({}, now, allow_network=True, context=_context())["papers"][0]["figures"]
+
+    with caplog.at_level("INFO", logger=sources.logger.name):
+        assert figures(NOW) == []
+        assert figures(NOW + timedelta(days=1)) == []
+    assert len(asked) == 1
+    assert [record.getMessage() for record in caplog.records if "names no figure" in record.getMessage()] == [
+        "arXiv HTML page of 2610.00001 names no figure"]
+
+    found = figures(NOW + timedelta(days=2, hours=1))
+    assert len(asked) == 2 and found == ["https://arxiv.org/html/2610.00001v1/x1.png"]
+    # A page's figures do not change: they are kept for thirty days.
+    assert figures(NOW + timedelta(days=20)) == found and len(asked) == 2
+
+
+def test_a_picture_that_cannot_be_used_is_not_downloaded_again_for_a_day(monkeypatch, tmp_path):
+    from datetime import timedelta
+
+    from plugins.ai_papers import ai_papers
+    from plugins.ai_papers.misses import Misses
+    from utils.http_client import ResponseTooLarge
+
+    good = BytesIO()
+    Image.new("RGB", (64, 64), (10, 120, 200)).save(good, format="PNG")
+    figures = [f"https://arxiv.org/html/2610.00001v1/x{index}.png" for index in (1, 2, 3, 4, 5)]
+    replies = {figures[0]: ResponseTooLarge(8), figures[1]: _status_error(404), figures[2]: b"not a picture",
+               figures[3]: _status_error(503), figures[4]: OSError("timed out")}
+    calls = []
+
+    class Http:
+        def request_bytes(self, _method, url, **_kwargs):
+            calls.append(url)
+            reply = replies[url]
+            if isinstance(reply, Exception):
+                raise reply
+            return SimpleNamespace(data=reply)
+
+    def subdir(name):
+        (tmp_path / name).mkdir(exist_ok=True)
+        return tmp_path / name
+
+    monkeypatch.setattr(ai_papers, "get_http_client", Http)
+    payload = {"papers": [{"id": "2610.00001", "image": None, "figures": figures, "org_avatar": None}]}
+
+    def refresh(now):
+        return ai_papers.AiPapers._images(SimpleNamespace(_cache_subdir=subdir), payload, allow_network=True,
+                                          context=_context(), misses=Misses(tmp_path / "misses.json", now))
+
+    assert refresh(NOW) == {}
+    assert calls == figures
+    # Too large, gone and not a picture are kept; the server error and the timeout are asked again.
+    assert set(json.loads((tmp_path / "misses.json").read_text(encoding="utf-8"))) == set(figures[:3])
+    del calls[:]
+    replies[figures[4]] = good.getvalue()
+    images = refresh(NOW + timedelta(hours=1))
+    assert calls == figures[3:] and list(images) == [figures[4]]
+
+    # A day later the refused ones may be tried again.
+    del calls[:]
+    refresh(NOW + timedelta(hours=25))
+    assert calls == figures[:4]
+
+
+def test_the_kept_misses_stay_bounded_and_drop_what_has_passed(monkeypatch, tmp_path):
+    from datetime import timedelta
+
+    from plugins.ai_papers import misses
+
+    path = tmp_path / "misses.json"
+    path.write_text("[1, 2", encoding="utf-8")
+    kept = misses.Misses(path, NOW)
+    assert not kept.blocked("page:2610.00001")
+    monkeypatch.setattr(misses, "MAX_ENTRIES", 3)
+    for index in range(5):
+        kept.remember(f"page:2610.0000{index}")
+    assert len(json.loads(path.read_text(encoding="utf-8"))) == 3
+
+    assert misses.Misses(path, NOW + timedelta(hours=23)).blocked("page:2610.00004")
+    assert misses.Misses(path, NOW + timedelta(hours=25)).retry_at == {}
+    # A time further ahead than one wait can set (a clock that ran ahead) is not believed.
+    assert misses.Misses(path, NOW - timedelta(days=3)).retry_at == {}
+
+
+def test_a_redraw_from_what_is_kept_does_not_read_the_misses(monkeypatch, tmp_path):
+    from plugins.ai_papers import ai_papers
+
+    monkeypatch.setenv("AI_PAPERS_CACHE_DIR", str(tmp_path))
+    plugin = ai_papers.AiPapers({"id": "ai_papers"})
+    monkeypatch.setattr(plugin, "_misses", lambda now: pytest.fail("a redraw asked for the kept misses"))
+    monkeypatch.setattr(plugin, "get_dimensions", lambda _device: (800, 480))
+
+    image = plugin.generate_image({"_theme_render_only": True, "_inkypi_theme": {"mode": "day"}},
+                                  SimpleNamespace(load_env_key=lambda _key: None))
+
+    assert image.size == (800, 480)
