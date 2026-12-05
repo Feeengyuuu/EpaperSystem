@@ -727,7 +727,8 @@ def test_a_refresh_asks_for_the_spare_portrait_only_where_the_listed_one_did_not
     payload, images = plugin._refresh({}, now, allow_network=True,
                                       context=TaskContext.never_cancelled(deadline_monotonic=10 ** 9))
 
-    assert asked == [[here, gone], [spare]] and set(images) == {here, spare}
+    # The photographs first (none here), then the small pictures, then the spare portrait.
+    assert asked == [[], [here, gone], [spare]] and set(images) == {here, spare}
     # The station's place is worked out for the moment of the drawing from the kept elements.
     assert abs(payload["iss"]["data"]["lat"] - -25.614) < 0.3 and payload["iss"]["data"]["time"] == now.isoformat()
 

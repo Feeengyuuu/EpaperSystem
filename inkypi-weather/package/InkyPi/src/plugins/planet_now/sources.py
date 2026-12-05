@@ -193,7 +193,7 @@ def _bytes(url, context, *, max_bytes=2 * 1024 * 1024):
 
 def encode_jpeg(image, quality=86):
     out = io.BytesIO()
-    image.convert("RGB").save(out, format="JPEG", quality=quality, optimize=True)
+    image.convert("RGB").save(out, format="JPEG", quality=quality)
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
@@ -467,13 +467,29 @@ def parse_most_read(feed, limit=5):
     return {"date": str(((feed or {}).get("mostread") or {}).get("date") or "")[:10], "articles": rows}
 
 
-def fetch_wiki(now, context):
-    # The most-read block appears a day or so late, and not in every day's feed.
+def wiki_feed_day(now, days_back=0):
+    return f"{now - timedelta(days=days_back):%Y-%m-%d}"
+
+
+def wiki_is_todays(data, now):
+    """Whether a kept most-read reading came from today's feed: nothing newer is published today."""
+    return valid_wiki(data) and data.get("feed_day") == wiki_feed_day(now)
+
+
+def fetch_wiki(now, context, kept=None):
+    """The most-read list from the newest daily feed that has one, with the feed's day
+    (``feed_day``). The block appears a day or so late, and not in every day's feed. ``kept`` is
+    the reading already in hand: only the days after its feed are asked for, and it is returned
+    as it is when none of them has a list yet."""
+    held = kept.get("feed_day") if valid_wiki(kept) else None
     for days in (0, 1, 2, 3):
+        day = wiki_feed_day(now, days)
+        if held == day:
+            return kept
         feed = _json(WIKI_FEED_URL.format(date=now - timedelta(days=days)), context, max_bytes=1024 * 1024)
         parsed = parse_most_read(feed)
         if parsed["articles"]:
-            return parsed
+            return {**parsed, "feed_day": day}
     raise ValueError("Wikipedia listed no most-read articles")
 
 
@@ -607,8 +623,8 @@ def mars_album(payload, first=None):
                   and row.get("sample_type") == "Full" and (row.get("image_files") or {}).get("medium")
                   and int(row.get("sol") or 0) >= first["sol"] - MARS_RECENT_SOLS]
     mosaics = mosaic_sequences(candidates)
-    ranked = sorted(((scenic_rank(row, mosaics), row) for row in candidates
-                     if scenic_rank(row, mosaics) is not None), key=lambda item: item[0])
+    ranked = sorted(((rank, row) for rank, row in ((scenic_rank(row, mosaics), row) for row in candidates)
+                     if rank is not None), key=lambda item: item[0])
     result, seen_views = [first], set()
     for _rank, row in ranked:
         chosen = pick_mars({"images": [row]})

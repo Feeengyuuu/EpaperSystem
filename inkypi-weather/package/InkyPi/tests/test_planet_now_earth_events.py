@@ -366,3 +366,98 @@ def test_earth_thumbnail_propagates_actual_parent_stop(monkeypatch, tmp_path, st
         plugin._refresh({}, NOW, allow_network=True, context=parent)
 
     assert len(session.calls) == 1 and response.closed
+
+
+def _most_read(title):
+    return {"mostread": {"date": "2026-11-10Z", "articles": [{"title": title, "normalizedtitle": title, "views": 5}]}}
+
+
+def test_wikipedias_list_is_kept_for_the_day_once_todays_feed_has_it(monkeypatch, tmp_path):
+    feeds = {"2026/11/11": _most_read("Eleventh")}
+    asked = []
+
+    def feed(url, _context, **_kwargs):
+        asked.append(url[-10:])
+        return feeds.get(url[-10:], {"tfa": {}})
+
+    plugin = _plugin(monkeypatch, tmp_path, {"_json": feed})
+
+    def wiki(now):
+        asked.clear()
+        reading = plugin._refresh({}, now, allow_network=True, context=_context())[0]["wiki"]
+        return reading["data"]["articles"][0]["title"], [day for day in asked if day.startswith("2026/11/")]
+
+    assert wiki(NOW) == ("Eleventh", ["2026/11/11"])
+    # Later the same day (past the six hours a reading otherwise lasts) nothing is asked.
+    assert wiki(NOW + timedelta(hours=7)) == ("Eleventh", [])
+    assert wiki(NOW + timedelta(hours=11)) == ("Eleventh", [])
+    # The next day's feed has no list yet: only that day is asked, not the day already kept.
+    assert wiki(NOW + timedelta(hours=12)) == ("Eleventh", ["2026/11/12"])
+    assert wiki(NOW + timedelta(hours=13)) == ("Eleventh", [])
+    feeds["2026/11/12"] = _most_read("Twelfth")
+    assert wiki(NOW + timedelta(hours=19)) == ("Twelfth", ["2026/11/12"])
+    assert wiki(NOW + timedelta(hours=26)) == ("Twelfth", [])
+    # A forced refresh asks whatever is kept.
+    asked.clear()
+    plugin._refresh({"forceRefresh": True}, NOW + timedelta(hours=27), allow_network=True, context=_context())
+    assert "2026/11/12" in asked
+
+
+def test_wikipedias_list_falls_back_to_earlier_days_when_nothing_is_kept(monkeypatch):
+    asked = []
+
+    def feed(url, _context, **_kwargs):
+        asked.append(url[-10:])
+        return _most_read("Ninth") if url.endswith("2026/11/09") else {}
+
+    monkeypatch.setattr(sources, "_json", feed)
+
+    reading = sources.fetch_wiki(NOW, None)
+
+    assert asked == ["2026/11/11", "2026/11/10", "2026/11/09"]
+    assert reading["feed_day"] == "2026-11-09" and not sources.wiki_is_todays(reading, NOW)
+    # A reading kept from before the feed's day was recorded is asked for like none at all.
+    asked.clear()
+    assert sources.fetch_wiki(NOW, None, {"date": "2026-11-08", "articles": [{"title": "Old"}]}) == reading
+    assert len(asked) == 3
+
+
+def test_small_pictures_are_kept_small_and_photographs_at_the_photo_size(monkeypatch, tmp_path):
+    photos = [{"sol": 1, "camera": "桅杆相机", "taken_utc": "2026-10-21T05:00:00", "image": "https://mars.nasa.gov/1.jpg"}]
+    crew = [{"name": "A", "image": "https://upload.wikimedia.org/a.jpg", "portrait": "https://upload.wikimedia.org/b.jpg"}]
+    feeds = {"mars": {**photos[0], "photos": photos},
+             "trends": {"items": [{"title": "t", "picture": "https://encrypted-tbn0.gstatic.com/images?q=a"}]},
+             "wiki": {"articles": [{"title": "w", "thumbnail": "https://upload.wikimedia.org/w.jpg"}]},
+             "people": {"stations": [{"station": "iss", "crew": crew}]}}
+    book = SimpleNamespace(load=lambda source, *_a, **_kw: {"data": feeds.get(source.name, {})})
+    plugin = PlanetNow({"id": "planet_now"})
+    monkeypatch.setattr(plugin, "_book", lambda: book)
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kw: tmp_path)
+    monkeypatch.setattr(planet_now, "combined_provenance", lambda _: {})
+    asked = []
+    monkeypatch.setattr(planet_now, "load_thumbnails",
+                        lambda urls, *_a, **kw: asked.append(([url for url in urls if url], kw.get("size"))) or {})
+
+    plugin._refresh({}, NOW, allow_network=False, context=None)
+
+    assert asked == [
+        (["https://mars.nasa.gov/1.jpg"], None),
+        (["https://encrypted-tbn0.gstatic.com/images?q=a", "https://upload.wikimedia.org/w.jpg",
+          "https://upload.wikimedia.org/a.jpg"], planet_now.SMALL_PICTURE),
+        (["https://upload.wikimedia.org/b.jpg"], planet_now.SMALL_PICTURE),
+    ]
+    # Three times the largest size any of them is drawn at, on the shorter side.
+    assert min(planet_now.SMALL_PICTURE) >= 3 * 24
+
+
+def test_mars_album_ranks_each_candidate_once(monkeypatch):
+    rows = [{"sol": 10, "sample_type": "Full", "imageid": f"NLF_{n}", "image_files": {"medium": f"https://mars.nasa.gov/{n}.jpg"},
+             "camera": {"instrument": "NAVCAM_LEFT"}} for n in range(4)]
+    ranked = []
+    real = sources.scenic_rank
+    monkeypatch.setattr(sources, "scenic_rank", lambda row, mosaics=frozenset(): ranked.append(row["imageid"]) or real(row, mosaics))
+    first = {"sol": 10, "image": "https://mars.nasa.gov/first.jpg"}
+
+    sources.mars_album({"images": rows}, first)
+
+    assert sorted(ranked) == sorted(row["imageid"] for row in rows)

@@ -6,7 +6,7 @@ import logging
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import FRESH_CACHE, Source, SourceBook, combined_provenance
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
@@ -31,6 +31,9 @@ MINUTE, HOUR, DAY = 60, 3600, 86400
 MARS_REFRESH = 2 * HOUR
 # The crew wall has room for this many portraits.
 CREW_PORTRAITS = 12
+# The search pictures, the Wikipedia thumbnail and the crew portraits are drawn 22 to 24 px
+# square: they are kept about three times that on the shorter side instead of at the photo size.
+SMALL_PICTURE = (128, 96)
 # The page counts as live from its three main feeds; the rest (rain, Earth, Wikipedia, Apple,
 # Mars, the ISS, the crews in orbit) only fill in, so one of them lagging does not mark the page stale.
 CORE_FEEDS = ("grid", "goes", "trends")
@@ -81,6 +84,23 @@ class PlanetNow(BasePlugin):
         directory = self.cache_dir(env_var="PLANET_NOW_CACHE_DIR", leaf="sources", create=True, strip=True)
         return SourceBook(directory, CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=256 * 1024, checkpoint=_checkpoint)
 
+    @staticmethod
+    def _load_wiki(book, now, *, allow_network, context, force):
+        """Wikipedia's most-read list, which changes once a day: a reading from today's feed is
+        kept until the date changes. Before that the feed is asked again every six hours, and only
+        for the days after the reading already kept."""
+        def spec(fresh, kept=None):
+            return Source("wiki", {"v": 1}, lambda ctx: sources.fetch_wiki(now, ctx, kept), fresh_seconds=fresh,
+                          usable_seconds=4 * DAY, validate=sources.valid_wiki, timeout_seconds=12)
+
+        kept = None
+        if allow_network and not force:
+            reading = book.load(spec(DAY), now, allow_network=False, context=context)
+            kept = reading.get("data") or None
+            if reading.get("state") == FRESH_CACHE and sources.wiki_is_todays(kept, now):
+                return reading
+        return book.load(spec(6 * HOUR, kept), now, allow_network=allow_network, context=context, force=force)
+
     def _refresh(self, settings, now, *, allow_network, context):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = self._book()
@@ -99,7 +119,7 @@ class PlanetNow(BasePlugin):
             "rain": load("rain", sources.fetch_rain, 10 * MINUTE, 3 * HOUR, sources.valid_rain),
             "epic": load("epic", sources.fetch_epic, 6 * HOUR, 4 * DAY, sources.valid_epic),
             "trends": load("trends", sources.fetch_trends, HOUR, DAY, sources.valid_trends),
-            "wiki": load("wiki", lambda ctx: sources.fetch_wiki(now, ctx), 6 * HOUR, 4 * DAY, sources.valid_wiki),
+            "wiki": self._load_wiki(book, now, allow_network=allow_network, context=context, force=force),
             "apple": load("apple", sources.fetch_apple, 12 * HOUR, 4 * DAY, sources.valid_apple),
             "mars": load("mars", sources.fetch_mars, MARS_REFRESH, 4 * DAY, sources.valid_mars, timeout=18),
             # The ISS's orbit, not its position: CelesTrak renews the elements a few times a day and
@@ -126,32 +146,38 @@ class PlanetNow(BasePlugin):
                                    timeout=18, upgrade=True)
         trends = (payload["trends"]["data"] or {}).get("items") or []
         wiki = (payload["wiki"]["data"] or {}).get("articles") or []
-        urls = [item.get("picture") for item in trends[:5]]
-        urls += [wiki[0].get("thumbnail")] if wiki else []
+        small = [item.get("picture") for item in trends[:5]]
+        small += [wiki[0].get("thumbnail")] if wiki else []
         mars = payload["mars"]["data"] or {}
         photos = mars.get("photos")
         photos = photos if isinstance(photos, list) and photos else [mars]
-        urls += [photo.get("image") for photo in photos[:3] if isinstance(photo, dict)]
+        urls = [photo.get("image") for photo in photos[:3] if isinstance(photo, dict)]
         crew = [person for station in (payload["people"]["data"] or {}).get("stations") or []
                 for person in station.get("crew") or []][:CREW_PORTRAITS]
-        urls += [person.get("image") for person in crew]
+        small += [person.get("image") for person in crew]
         earth_photo = (payload["earth_photo"]["data"] or {}).get("image")
         directory = self.cache_dir(env_var="PLANET_NOW_CACHE_DIR", leaf="pictures", create=True, strip=True)
         images = load_thumbnails(urls, directory, http=get_http_client(), context=context, cached_only=not allow_network,
                                  safe_url=sources.safe_image_url, user_agent=sources.USER_AGENT)
+
+        def add_small(wanted):
+            try:
+                images.update(load_thumbnails(wanted, directory, http=get_http_client(), context=context,
+                                              cached_only=not allow_network, safe_url=sources.safe_image_url,
+                                              user_agent=sources.USER_AGENT, size=SMALL_PICTURE))
+            except TaskCancelled:
+                for picture in images.values():
+                    picture.close()
+                raise
+
+        if any(small):
+            add_small(small)
         # A crew member whose listed picture did not come (a deleted Commons file) is shown by their
         # Wikipedia article's.
         spare = [person["portrait"] for person in crew
                  if person.get("portrait") and sources.safe_image_url(person.get("image")) not in images]
         if spare:
-            try:
-                images.update(load_thumbnails(spare, directory, http=get_http_client(), context=context,
-                                              cached_only=not allow_network, safe_url=sources.safe_image_url,
-                                              user_agent=sources.USER_AGENT))
-            except TaskCancelled:
-                for picture in images.values():
-                    picture.close()
-                raise
+            add_small(spare)
         if earth_photo and earth_photo not in images:
             try:
                 # Keep this optional request separate so its timeout cannot close the main pictures.
