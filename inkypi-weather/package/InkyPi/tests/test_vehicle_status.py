@@ -2902,3 +2902,46 @@ def test_vehicle_strip_is_one_grid_of_labels_over_values(tmp_path, monkeypatch):
     for start, end in zip(starts, starts[1:] + [vehicle_module.PAGE_RIGHT + 1]):
         assert _visible_color_bbox(image, (start, rule_y + 5, end - 8, rule_y + 16), colors["ink"]) is not None
         assert _visible_color_bbox(image, (start, rule_y + 18, end - 8, rule_y + 31), colors["ink"]) is not None
+
+
+def test_a_cancelled_refresh_is_not_drawn_as_a_bridge_failure(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
+
+    for error in (TaskCancelled("task was canceled"), TaskDeadlineExceeded("task deadline expired")):
+        client = FakeHttpClient(error=error)
+        monkeypatch.setattr(vehicle_module, "get_http_client", lambda client=client: client)
+        with pytest.raises(TaskCancelled):
+            _plugin(tmp_path).generate_image({"cacheSeconds": 0}, DeviceConfig())
+
+
+@pytest.mark.parametrize("stage", ["geocode_error", "map_error"])
+def test_a_refresh_cancelled_during_the_map_lookup_stays_cancelled(tmp_path, monkeypatch, stage):
+    from runtime.refresh_contracts import TaskCancelled
+
+    now = datetime.fromisoformat("2026-08-08T20:00:00+00:00").timestamp()
+    monkeypatch.setattr(vehicle_module.time, "time", lambda: now)
+    client = LocationHttpClient(_summary_v3(), _map_png(), **{stage: TaskCancelled("task was canceled")})
+    monkeypatch.setattr(vehicle_module, "get_http_client", lambda: client)
+    with pytest.raises(TaskCancelled):
+        _plugin(tmp_path).generate_image(
+            {"cacheSeconds": 0}, DeviceConfig(env={"GOOGLE_MAPS_API_KEY": "google-maps-test-secret"}))
+
+
+def test_reading_the_kept_map_counts_as_using_it(tmp_path, monkeypatch):
+    now = datetime.fromisoformat("2026-08-08T20:00:00+00:00").timestamp()
+    monkeypatch.setattr(vehicle_module.time, "time", lambda: now)
+    plugin = _plugin(tmp_path)
+    device = DeviceConfig(env={"GOOGLE_MAPS_API_KEY": "google-maps-test-secret"})
+    client = LocationHttpClient(_summary_v3(), _map_png())
+    monkeypatch.setattr(vehicle_module, "get_http_client", lambda: client)
+    plugin.generate_image({"cacheSeconds": 0}, device)
+    path = plugin._location_presentation_file()
+    kept = path.read_bytes()
+    # The map is written once per place and read at every refresh: on a card mounted noatime only
+    # the read's own mark keeps it from being the cache's least recently used file.
+    os.utime(path, (now - 3 * 86400, now - 3 * 86400))
+
+    plugin.generate_image({"cacheSeconds": 0}, device)
+
+    assert path.read_bytes() == kept
+    assert abs(path.stat().st_mtime - now) < 5

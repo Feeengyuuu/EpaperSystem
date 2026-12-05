@@ -26,10 +26,12 @@ from plugins.base_plugin.render_provenance import (
     SourceProvenance,
     attach_source_provenance,
 )
+from runtime.refresh_contracts import TaskCancelled
 from security.ssrf import get_ssrf_policy
 from utils.app_utils import get_font
 from utils.content_fonts import content_font
 from utils.atomic_file import atomic_write_json
+from utils.cache_manager import touch_in_use
 from utils.http_client import HttpStatusError, get_http_client
 from utils.local_wordmark import load_source_logo
 from utils.safe_image import ImageLimits, safe_open_image
@@ -1002,6 +1004,8 @@ class VehicleStatus(BasePlugin):
                         )
                 if not _summary_within_max_stale(summary):
                     raise SummaryContractError("bridge summary is too stale")
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 _log_bridge_failure(exc, has_cache=bool(cached))
                 if cached_is_usable:
@@ -1358,6 +1362,8 @@ class VehicleStatus(BasePlugin):
                 max_bytes=LOCATION_MAP_MAX_BYTES,
             )
             address = _google_formatted_address(geocode_result.data)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             _log_google_failure("geocode", exc)
             return None
@@ -1384,6 +1390,8 @@ class VehicleStatus(BasePlugin):
                 max_bytes=LOCATION_MAP_MAX_BYTES,
             )
             map_image, map_png_base64 = _validated_location_map(map_result.data)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             _log_google_failure("static_map", exc)
             return None
@@ -1422,6 +1430,8 @@ class VehicleStatus(BasePlugin):
         try:
             if not path.is_file() or path.stat().st_size > LOCATION_PRESENTATION_MAX_BYTES:
                 return None
+            # The download cache drops its least recently used files by file time: a read counts as a use.
+            touch_in_use(path)
             payload = json.loads(path.read_text(encoding="utf-8"))
             if type(payload) is not dict or set(payload) != {
                 "version",
