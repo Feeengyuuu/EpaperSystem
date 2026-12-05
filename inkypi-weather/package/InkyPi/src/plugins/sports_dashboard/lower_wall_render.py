@@ -6,7 +6,7 @@ featured match card above the wall. Four or more become a two-column board of
 scoreboard rows; when the best game is a final or a playoff game it keeps a
 full-width strip on top. Rows reuse each sport's ScorebugSpec, so clocks, team
 names and logos match the league panels. A card's top band carries the two
-teams' colours and the leader's score is set in an ink box.
+teams' colours; the side ahead reads emerald and the side behind crimson.
 Text stays in pure ink on the six-ink panel.
 """
 
@@ -14,7 +14,7 @@ from .card_backdrops import SPORT_BACKDROP_KINDS, card_backdrop_box, paint_card_
 from PIL import ImageStat
 
 from .common import *
-from .scorebug_kit import KIT_NOTE_MARK_GAP, _kit_luminance
+from .scorebug_kit import KIT_NOTE_MARK_GAP, _kit_luminance, _kit_result_ink
 
 from .sport_type import sport_panel
 
@@ -257,7 +257,7 @@ class LowerWallRenderMixin:
     def _draw_wall_face_off(self, image, draw, box, event, spec, now):
         """The two teams facing each other, as on the featured match card above the wall: each
         side's logo as large as the card allows with its name beneath, the score between them
-        (the leader's in an ink box) and the clock under the score."""
+        (the side ahead in emerald, the side behind in crimson) and the clock under the score."""
         x1, y1, x2, y2 = [int(value) for value in box]
         width, height = x2 - x1, y2 - y1
         centre_w = max(62, min(170, int(width * 0.36)))
@@ -289,10 +289,13 @@ class LowerWallRenderMixin:
         score_font = min((font for _text, font in fitted.values()), key=lambda font: getattr(font, "size", 0))
         self._draw_text_in_box(draw, (middle - dash_w // 2, score_top, middle + dash_w // 2 + 1, score_top + score_h), "-",
                                dash_font, COLORS["text"], align="center")
-        self._draw_wall_score(draw, (centre_x1, score_top, middle - dash_w // 2 - 4, score_top + score_h), fitted["a"][0],
-                              score_font, leader == "a")
-        self._draw_wall_score_left(draw, (middle + dash_w // 2 + 4, score_top, centre_x2, score_top + score_h), fitted["b"][0],
-                                   score_font, leader == "b")
+        # The side ahead reads emerald and the side behind crimson; level scores stay in ink.
+        inks = {side: COLORS["text"] if leader is None else _kit_result_ink("win" if leader == side else "loss")
+                for side in ("a", "b")}
+        self._draw_text_in_box(draw, (centre_x1, score_top, middle - dash_w // 2 - 4, score_top + score_h), fitted["a"][0],
+                               score_font, inks["a"], align="right")
+        self._draw_text_in_box(draw, (middle + dash_w // 2 + 4, score_top, centre_x2, score_top + score_h), fitted["b"][0],
+                               score_font, inks["b"])
         clock = self._wall_clock_label(event, now, spec)
         clock, clock_font = self._fit_text_ellipsis(draw, clock, centre_x2 - centre_x1 - 12, 12, bold=True, min_size=8)
         clock_w = self._text_width(draw, clock, clock_font)
@@ -302,17 +305,6 @@ class LowerWallRenderMixin:
                        width=1)
         self._draw_text_in_box(draw, (mark_left + 10, clock_top, mark_left + 10 + clock_w + 2, clock_top + clock_h), clock,
                                clock_font, COLORS["text"])
-
-    def _draw_wall_score_left(self, draw, box, text, font, leads):
-        """As ``_draw_wall_score``, left-aligned in ``box``."""
-        x1, y1, _x2, y2 = box
-        width = self._text_width(draw, text, font)
-        if not leads:
-            self._draw_text_in_box(draw, (x1, y1, x1 + width, y2), text, font, COLORS["text"])
-            return
-        pad = 4
-        draw.rounded_rectangle((x1, y1 + 1, x1 + width + 2 * pad, y2 - 1), radius=4, fill=COLORS["text"])
-        self._draw_text_in_box(draw, (x1 + pad, y1, x1 + pad + width, y2), text, font, COLORS["paper_text"])
 
     def _draw_wall_venue_chip(self, image, draw, box, event, align="left"):
         """The game's venue as its official logo set straight on the card's top band (no chip), at

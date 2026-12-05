@@ -64,6 +64,13 @@ NOTE_MARKS = {
     "NBA": {None: (("nba cup", "nba/nba_cup.png"),),
             2026: (("mexico city game", "nba/2026_mexico_city_game.png"),)},
     "NHL": {2026: (("global series", "nhl/2026_global_series.png"),)},
+    # A conference's championship game ("ACC Championship", "Big Ten Championship Game") wears the
+    # conference's own logo; the space after a short name keeps it a whole word.
+    "NCAA": {None: (("big ten ", "ncaa/conf_big_ten.png"), ("big 12 ", "ncaa/conf_big_12.png"),
+                    ("mountain west ", "ncaa/conf_mountain_west.png"), ("sun belt ", "ncaa/conf_sun_belt.png"),
+                    ("conference usa ", "ncaa/conf_conference_usa.png"), ("c-usa ", "ncaa/conf_conference_usa.png"),
+                    ("cusa ", "ncaa/conf_conference_usa.png"), ("american ", "ncaa/conf_american.png"),
+                    ("acc ", "ncaa/conf_acc.png"), ("sec ", "ncaa/conf_sec.png"), ("mac ", "ncaa/conf_mac.png"))},
     "NFL": {2026: tuple((f"{city} game", f"nfl/2026_{slug}_game.png") for city, slug in (
         ("london", "london"), ("madrid", "madrid"), ("melbourne", "melbourne"), ("mexico city", "mexico_city"),
         ("munich", "munich"), ("paris", "paris"), ("rio", "rio")))},

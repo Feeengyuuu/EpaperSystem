@@ -2043,3 +2043,46 @@ def test_a_wall_card_stands_in_its_sports_ground(monkeypatch):
     assert [kind for _box, kind in painted] == [wall.SPORT_BACKDROP_KINDS[game["sport"]] for game in games]
     # Each scene starts under its card's colour band and stays inside the card.
     assert all(box[1] > wall.WALL_HEADER_HEIGHT + 28 for box, _kind in painted)
+
+
+@pytest.mark.parametrize("note, logo", [
+    ("ACC Championship", "conf_acc.png"), ("MAC Championship", "conf_mac.png"), ("SEC Championship", "conf_sec.png"),
+    ("Big Ten Championship Game", "conf_big_ten.png"), ("Big 12 Championship", "conf_big_12.png"),
+    ("Mountain West Championship", "conf_mountain_west.png"), ("Sun Belt Championship", "conf_sun_belt.png"),
+    ("American Championship", "conf_american.png"), ("Conference USA Championship", "conf_conference_usa.png"),
+])
+def test_a_conference_championship_note_is_the_conferences_logo(note, logo):
+    path, stage = SportsDashboard._sport_note_mark("NCAA", {"headline": note})
+
+    assert path.endswith(logo) and stage == "决赛"
+    assert SportsDashboard._sport_note_mark("NCAA", {"headline": "Week 14"}) is None
+    assert SportsDashboard._sport_note_mark("NFL", {"headline": note}) is None
+
+
+def test_a_wall_cards_scores_read_emerald_ahead_and_crimson_behind(boxes):
+    from plugins.sports_dashboard.scorebug_kit import KIT_RESULT_INKS
+
+    games, now = _wall_games(2)
+    games[0]["event"].update(wins_a=10, wins_b=7)
+    games[1]["event"].update(wins_a=7, wins_b=7)
+    plugin = _plugin()
+    plugin._draw_team_logo = lambda *_args, **_kwargs: None
+    inked = []
+    real = plugin._draw_text_in_box
+
+    def recording(draw, box, text, font, fill, *args, **kwargs):
+        inked.append((str(text), tuple(fill[:3])))
+        return real(draw, box, text, font, fill, *args, **kwargs)
+
+    plugin._draw_text_in_box = recording
+    token = _ACTIVE_COLORS.set(DAY_COLORS)
+    try:
+        image = Image.new("RGB", (556, 268), COLORS["paper"])
+        plugin._draw_lower_live_wall(image, ImageDraw.Draw(image), (0, 0, 555, 267), games, now)
+        ink = tuple(COLORS["text"][:3])
+    finally:
+        _ACTIVE_COLORS.reset(token)
+
+    assert ("10", KIT_RESULT_INKS["win"][0]) in inked and ("7", KIT_RESULT_INKS["loss"][0]) in inked
+    # The level game's two sevens stay in ink.
+    assert inked.count(("7", ink)) == 2

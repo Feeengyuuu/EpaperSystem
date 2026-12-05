@@ -758,6 +758,87 @@
         210
       ],
       "processing": "the matchup lockup's centre shield only: the side banners and both teams' marks removed from the SVG, rendered and cropped"
+    },
+    "ncaa/conf_acc.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/1.png",
+      "source_sha256": "45b99ce357f95b806c17a36f65426999428a20d131dd260cf9ee73f31132ce54",
+      "runtime_sha256": "d64c627b4a125c390daa7a65c563c9bcd656e802af8a54ac4e6b510f327a54d6",
+      "runtime_dimensions": [
+        160,
+        46
+      ]
+    },
+    "ncaa/conf_big_12.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/4.png",
+      "source_sha256": "5a8dd7e0b8cfdb65c55e650a6e8c669905fdf2c634ff6c591907abee465be48a",
+      "runtime_sha256": "bd085f17ccef62be24a530f30824e31035ebaf998d5ae591380f9e7a81dac8e2",
+      "runtime_dimensions": [
+        81,
+        48
+      ]
+    },
+    "ncaa/conf_big_ten.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/5.png",
+      "source_sha256": "4c134007f405aaa5c2174616876d09d2dfa51635938fa31def5321147201e5f6",
+      "runtime_sha256": "112b7240666f4cf20e6b6d5364edd8e5bc2c78e382d6b68a7fcff69f17c7788e",
+      "runtime_dimensions": [
+        126,
+        48
+      ]
+    },
+    "ncaa/conf_sec.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/8.png",
+      "source_sha256": "ba1334b4900a0bf44dc7f7bf309b14991d580ee0077a37691227557ddbf22808",
+      "runtime_sha256": "9e9af12d7af1f63b798875d7f68d29516ab2c46b1db4b82516023fa2acb13510",
+      "runtime_dimensions": [
+        48,
+        48
+      ]
+    },
+    "ncaa/conf_conference_usa.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/12.png",
+      "source_sha256": "ee8c016527a42fcb816b4ceb73210981c92fbfd08c1348a69da4a56265b05061",
+      "runtime_sha256": "f523b5a9122ed47b3c10db1e8ce056b75537a63b74e726088823f5adb0e141b6",
+      "runtime_dimensions": [
+        160,
+        35
+      ]
+    },
+    "ncaa/conf_mac.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/15.png",
+      "source_sha256": "092e4437c3c3e0bacffba4b3f535dff21b930f769f87abf6333a3133248151cd",
+      "runtime_sha256": "aec3d0404c26fe325dbf57bd49a4170e1c2f6429dcc45a5bf94c76280c12c238",
+      "runtime_dimensions": [
+        52,
+        48
+      ]
+    },
+    "ncaa/conf_mountain_west.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/17.png",
+      "source_sha256": "81d3634556e4d6f80362fc37ea7402d8ce4aa153befe9fe2e8009ec4b74f6971",
+      "runtime_sha256": "d067af781ba1f3c2d33b725e9655f7fa2db310a409b62ba688b32733bbb85648",
+      "runtime_dimensions": [
+        46,
+        48
+      ]
+    },
+    "ncaa/conf_sun_belt.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/37.png",
+      "source_sha256": "3639eb7bddf922e4247b5e3700519ced98cb8d733dabcb9d43406f3e53518bf9",
+      "runtime_sha256": "86ccb58571420f9a42f94b02a15a88cea00505c4a7b02c382e39275143bd6033",
+      "runtime_dimensions": [
+        99,
+        48
+      ]
+    },
+    "ncaa/conf_american.png": {
+      "source_url": "https://a.espncdn.com/i/teamlogos/ncaa_conf/500/151.png",
+      "source_sha256": "5279d966f21112cd80e4d33b0865545032cedde7910c3c101b0b7daf4a0fe4b6",
+      "runtime_sha256": "f8b2ab47c3e1a79be3563a725c332fbeb4793d873c4c455b2ec1e8c7fac7a2ad",
+      "runtime_dimensions": [
+        44,
+        48
+      ]
     }
   }
 }
