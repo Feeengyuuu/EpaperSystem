@@ -90,7 +90,7 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
                 original.thumbnail(size, Image.Resampling.LANCZOS)
                 thumb = original.convert(mode)
             output = BytesIO()
-            thumb.save(output, format="PNG", optimize=True)
+            thumb.save(output, format="PNG", compress_level=6)
             context.raise_if_cancelled()
             namespace = namespace or cache_namespace_for_directory(directory, budget)
             namespace.put_bytes(path.name, output.getvalue())

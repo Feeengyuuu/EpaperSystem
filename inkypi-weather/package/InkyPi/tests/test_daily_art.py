@@ -2414,3 +2414,35 @@ def test_labels_keep_one_fact_row_when_no_work_has_badges_or_a_note(tmp_path, mo
     plugin._render_artwork(Image.new("RGB", (640, 300), (80, 120, 160)), art_candidate(0), (800, 480), {})
 
     assert rows == [1]
+
+
+def test_bank_artwork_is_stored_at_the_default_png_effort(tmp_path, monkeypatch):
+    from plugins.daily_art.presentation_bank import DailyArtPresentationBank
+
+    bank = DailyArtPresentationBank(
+        tmp_path / "presentation-state.json",
+        tmp_path / "presentation-media",
+        fingerprint="a" * 64,
+        base_fingerprint="b" * 64,
+        profile_settings_key="c" * 64,
+        instance_uuid="instance",
+        date_key="2026-07-12",
+    )
+    saved = []
+    real_save = Image.Image.save
+
+    def recording_save(image, target, *args, **kwargs):
+        saved.append(kwargs)
+        return real_save(image, target, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", recording_save)
+    document, profile = bank.load_for_data()
+    artwork = Image.linear_gradient("L").resize((40, 60)).convert("RGB")
+    record = bank.ingest(profile, art_candidate(1).__dict__, artwork)
+    bank.save(document)
+    bank.media.path(record["media_key"], suffix=".png").unlink()
+    bank.recover_media(profile, record, artwork)
+
+    assert saved == [{"format": "PNG", "compress_level": 6}] * 2
+    with bank.load_media(record) as stored:
+        assert (stored.size, stored.convert("RGB").tobytes()) == ((40, 60), artwork.tobytes())

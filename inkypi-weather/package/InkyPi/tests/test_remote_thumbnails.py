@@ -132,3 +132,26 @@ def test_a_picture_address_is_still_read_as_a_picture_when_svgs_are_drawn(tmp_pa
     images = load_thumbnails([url], tmp_path, size=(64, 64), svg_side=64, **_asking(_Pages({url: _png((9, 8, 7))})))
 
     assert images[url].getpixel((5, 5)) == (9, 8, 7, 255)
+
+
+def test_a_thumbnail_is_stored_at_the_default_png_effort_and_reads_back_the_same(tmp_path, monkeypatch):
+    saved = []
+    real_save = Image.Image.save
+
+    def recording_save(image, target, *args, **kwargs):
+        saved.append(kwargs)
+        return real_save(image, target, *args, **kwargs)
+
+    budget = CacheBudget(max_age_seconds=86400, max_files=4, max_bytes=1024 * 1024)
+    common = {"http": _Http(), "context": TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30),
+              "safe_url": lambda url: url, "user_agent": "test", "budget": budget}
+    url = "https://example.test/one.png"
+    monkeypatch.setattr(Image.Image, "save", recording_save)
+
+    fetched = load_thumbnails([url], tmp_path, cached_only=False, **common)[url]
+    monkeypatch.undo()
+    cached = load_thumbnails([url], tmp_path, cached_only=True, **common)[url]
+
+    # The fake server draws its own picture first; the stored thumbnail is the last save.
+    assert saved == [{"format": "PNG"}, {"format": "PNG", "compress_level": 6}]
+    assert (cached.mode, cached.size, cached.tobytes()) == (fetched.mode, fetched.size, fetched.tobytes())
