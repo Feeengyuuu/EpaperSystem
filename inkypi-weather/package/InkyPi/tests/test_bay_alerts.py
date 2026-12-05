@@ -863,3 +863,32 @@ def test_the_header_names_californias_flu_activity_and_its_direction(monkeypatch
     drawn.clear()
     render_page((800, 480), {**_payload(), **_extras()}, {"_inkypi_theme": {"mode": mode}}, NOW)
     assert not any(str(text).startswith("流感样病例") for text in drawn)
+
+
+def test_packaged_map_files_are_parsed_once_and_drawing_leaves_them_unchanged(monkeypatch):
+    import copy
+
+    from plugins.bay_alerts import map_view
+
+    map_view.read_overlay.cache_clear()
+    map_view.read_manifest.cache_clear()
+    parses = []
+    loads = map_view.json.loads
+    monkeypatch.setattr(map_view.json, "loads", lambda text: parses.append(1) or loads(text))
+
+    zones = map_view.read_overlay(map_view.ZONES)
+    faults = map_view.read_overlay(map_view.FAULTS)
+    manifest = map_view.read_manifest(map_view.BAY_MAP)
+    before = copy.deepcopy((zones, faults, manifest))
+    assert len(parses) == 3
+
+    assert map_view.nearest_fault(37.56, -122.40) is not None
+    assert map_view.nearest_fault(37.78, -122.17) is not None
+    assert map_view.read_overlay(map_view.ZONES) is zones and map_view.read_manifest(map_view.BAY_MAP) is manifest
+    assert len(parses) == 3
+    assert (zones, faults, manifest) == before
+    # A missing or invalid file is not remembered as an answer.
+    with pytest.raises(OSError):
+        map_view.read_overlay("no-such-overlay")
+    with pytest.raises(OSError):
+        map_view.read_overlay("no-such-overlay")

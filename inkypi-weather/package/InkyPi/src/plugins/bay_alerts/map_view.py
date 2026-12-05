@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import math
 from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter
@@ -85,7 +86,10 @@ FAULT_LABELS = (
 EDGE_MARKERS_MAX = 4
 
 
+@lru_cache(maxsize=8)
 def read_manifest(name):
+    """A map's manifest from assets/, read once: the files ship with the code and do not change.
+    Callers share the result and must not change it."""
     path = ASSETS / f"{name}.json"
     if path.stat().st_size > 8192:
         raise ValueError("map manifest exceeds its size bound")
@@ -99,8 +103,10 @@ def read_manifest(name):
     return manifest
 
 
+@lru_cache(maxsize=4)
 def read_overlay(name):
-    """A bounded JSON overlay (alert zones or fault traces) from assets/."""
+    """A bounded JSON overlay (alert zones or fault traces) from assets/, read once: the files
+    ship with the code and do not change. Callers share the result and must not change it."""
     path = ASSETS / f"{name}.json"
     if path.stat().st_size > _OVERLAY_BYTES:
         raise ValueError("map overlay exceeds its size bound")
