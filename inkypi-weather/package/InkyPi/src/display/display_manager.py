@@ -145,9 +145,9 @@ class DisplayManager:
 
         if image is None:
             raise ValueError("No image provided.")
-        prepared = image.copy()
+        # Every orientation returns a new image, so the source stays untouched.
         prepared = change_orientation(
-            prepared,
+            image,
             self.device_config.get_config("orientation"),
         )
         prepared = resize_image(

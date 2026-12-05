@@ -50,10 +50,13 @@ def resize_image(image, desired_size, image_settings=()):
         if not keep_width:
             y_offset = (img_height - new_height) // 2
 
-    # Step 2: Crop the image
-    image = image.crop((x_offset, y_offset, x_offset + new_width, y_offset + new_height))
+    # Step 2: Crop the image, unless the crop box is the whole image
+    crop_box = (x_offset, y_offset, x_offset + new_width, y_offset + new_height)
+    if crop_box != (0, 0, img_width, img_height):
+        image = image.crop(crop_box)
 
-    # Step 3: Resize to the exact desired dimensions (if necessary)
+    # Step 3: Resize to the exact desired dimensions. Pillow returns a plain
+    # copy when the size already matches, so the result is always a new image.
     return image.resize((desired_width, desired_height), Image.LANCZOS)
 
 def apply_image_enhancement(img, image_settings=None):
@@ -64,17 +67,25 @@ def apply_image_enhancement(img, image_settings=None):
         img = img.convert('RGB')
         
 
-    # Apply Brightness
-    img = ImageEnhance.Brightness(img).enhance(image_settings.get("brightness", 1.0))
+    # A Pillow enhancer at factor 1.0 returns the same pixels, and the first
+    # one drops the image metadata. Each neutral factor therefore skips its
+    # enhancer (and the grayscale, mean or blur pass it would prepare), and a
+    # neutral brightness only makes the metadata-free copy.
+    brightness = image_settings.get("brightness", 1.0)
+    if brightness == 1.0:
+        img = img.copy()
+        img.info = {}
+    else:
+        img = ImageEnhance.Brightness(img).enhance(brightness)
 
-    # Apply Contrast
-    img = ImageEnhance.Contrast(img).enhance(image_settings.get("contrast", 1.0))
-
-    # Apply Saturation (Color)
-    img = ImageEnhance.Color(img).enhance(image_settings.get("saturation", 1.0))
-
-    # Apply Sharpness
-    img = ImageEnhance.Sharpness(img).enhance(image_settings.get("sharpness", 1.0))
+    for enhancer, setting in (
+        (ImageEnhance.Contrast, "contrast"),
+        (ImageEnhance.Color, "saturation"),
+        (ImageEnhance.Sharpness, "sharpness"),
+    ):
+        factor = image_settings.get(setting, 1.0)
+        if factor != 1.0:
+            img = enhancer(img).enhance(factor)
 
     return img
 

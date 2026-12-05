@@ -177,3 +177,131 @@ def test_hardware_initialization_failure_creates_degraded_manager(tmp_path, monk
     assert isinstance(manager.initialization_error, OSError)
     with pytest.raises(DisplayUnavailableError, match="display HAT unavailable"):
         manager.display.display_image(Image.new("RGB", (8, 6), "white"))
+
+
+def _plain_prepare(image, orientation, inverted, resolution, fit_settings, enhancements):
+    """Run every pipeline step through Pillow with no step left out."""
+
+    from PIL import ImageEnhance
+
+    prepared = image.copy().rotate({"horizontal": 0, "vertical": 90}[orientation], expand=1)
+    width, height = prepared.size
+    wanted_width, wanted_height = resolution
+    wanted_ratio = wanted_width / wanted_height
+    left = top = 0
+    crop_width, crop_height = width, height
+    if width / height > wanted_ratio:
+        crop_width = int(height * wanted_ratio)
+        if "keep-width" not in fit_settings:
+            left = (width - crop_width) // 2
+    else:
+        crop_height = int(width / wanted_ratio)
+        if "keep-width" not in fit_settings:
+            top = (height - crop_height) // 2
+    prepared = prepared.crop((left, top, left + crop_width, top + crop_height))
+    prepared = prepared.resize((wanted_width, wanted_height), Image.LANCZOS)
+    if inverted:
+        prepared = prepared.rotate(180)
+    if prepared.mode not in ("RGB", "L"):
+        prepared = prepared.convert("RGB")
+    prepared = ImageEnhance.Brightness(prepared).enhance(enhancements.get("brightness", 1.0))
+    prepared = ImageEnhance.Contrast(prepared).enhance(enhancements.get("contrast", 1.0))
+    prepared = ImageEnhance.Color(prepared).enhance(enhancements.get("saturation", 1.0))
+    return ImageEnhance.Sharpness(prepared).enhance(enhancements.get("sharpness", 1.0))
+
+
+def _noise_image(mode, size, seed):
+    import random
+
+    bands = len(Image.new(mode if mode != "P" else "RGB", (1, 1)).getbands())
+    data = random.Random(seed).randbytes(size[0] * size[1] * bands)
+    image = Image.frombytes(mode if mode != "P" else "RGB", size, data)
+    if mode == "P":
+        image = image.quantize(16)
+    image.info["inkypi_theme_mode"] = "night"
+    image.info["dpi"] = (72, 72)
+    return image
+
+
+_NEUTRAL = {"brightness": 1.0, "contrast": 1.0, "saturation": 1.0, "sharpness": 1.0}
+
+
+@pytest.mark.parametrize("mode", ["RGB", "L", "RGBA", "P"])
+@pytest.mark.parametrize("size", [(8, 6), (6, 8), (16, 12), (19, 7), (5, 11), (800, 480)])
+@pytest.mark.parametrize(
+    ("orientation", "inverted", "fit_settings"),
+    [
+        ("horizontal", False, ()),
+        ("vertical", False, ()),
+        ("horizontal", True, ("keep-width",)),
+        ("vertical", True, ("keep-width",)),
+    ],
+)
+@pytest.mark.parametrize(
+    "enhancements",
+    [
+        {},
+        _NEUTRAL,
+        {"brightness": 1, "contrast": 1, "saturation": 1, "sharpness": 1},
+        {**_NEUTRAL, "brightness": 1.2},
+        {**_NEUTRAL, "contrast": 0.8},
+        {**_NEUTRAL, "saturation": 1.5},
+        {**_NEUTRAL, "sharpness": 2.0},
+        {"brightness": 0.9, "contrast": 1.1, "saturation": 0.0, "sharpness": 0.5},
+    ],
+)
+def test_prepare_image_matches_the_plain_pillow_pipeline_exactly(
+    tmp_path,
+    mode,
+    size,
+    orientation,
+    inverted,
+    fit_settings,
+    enhancements,
+):
+    manager = _manager(tmp_path)
+    resolution = (800, 480) if size == (800, 480) else (8, 6)
+    manager.device_config.get_resolution = lambda: resolution
+    manager.device_config.values.update(
+        orientation=orientation,
+        inverted_image=inverted,
+        image_settings=dict(enhancements),
+    )
+    source = _noise_image(mode, size, seed=len(mode) * 1000 + size[0] * 31 + size[1])
+    source_bytes, source_info = source.tobytes(), dict(source.info)
+
+    prepared = manager.prepare_image(source, image_settings=fit_settings)
+    expected = _plain_prepare(
+        source, orientation, inverted, resolution, fit_settings, enhancements,
+    )
+
+    assert prepared is not source
+    assert (prepared.mode, prepared.size) == (expected.mode, expected.size)
+    assert prepared.tobytes() == expected.tobytes()
+    assert prepared.info == expected.info == {}
+    assert (source.tobytes(), source.info) == (source_bytes, source_info)
+
+
+def test_neutral_enhancement_settings_run_no_enhancer(tmp_path, monkeypatch):
+    from utils import image_utils
+
+    def unexpected(_image):
+        raise AssertionError("a neutral factor must not build an enhancer")
+
+    for name in ("Brightness", "Contrast", "Color", "Sharpness"):
+        monkeypatch.setattr(image_utils.ImageEnhance, name, unexpected)
+    manager = _manager(tmp_path)
+    source = _noise_image("RGB", (8, 6), seed=7)
+
+    prepared = manager.prepare_image(source)
+
+    assert prepared is not source
+    assert prepared.tobytes() == source.tobytes()
+
+
+def test_prepare_image_keeps_rejecting_an_unknown_orientation(tmp_path):
+    manager = _manager(tmp_path)
+    manager.device_config.values["orientation"] = "diagonal"
+
+    with pytest.raises(UnboundLocalError):
+        manager.prepare_image(Image.new("RGB", (8, 6), "red"))
