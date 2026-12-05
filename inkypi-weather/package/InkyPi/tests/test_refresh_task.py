@@ -22889,3 +22889,34 @@ def test_burst_liveness_windows_are_mutually_exclusive(monkeypatch, window_owner
         )
         assert task._sports_liveness_window is None
         assert task._ticketmaster_liveness_window is None
+
+
+def test_a_playlist_cache_refresh_does_not_hash_its_image(monkeypatch):
+    (
+        task,
+        device_config,
+        _playlist,
+        instance,
+        _plugin,
+        command,
+        _current_dt,
+    ) = _weather_effective_runtime(
+        "cache-refresh-skips-image-hash",
+        monkeypatch,
+        _canonical_runtime_theme("night"),
+    )
+    hashed = []
+    monkeypatch.setattr(
+        refresh_task_module,
+        "compute_image_hash",
+        lambda image: hashed.append(image) or "hash",
+    )
+    shown_before = device_config.get_refresh_info().to_dict()
+
+    result = task._execute_command(command)
+
+    assert command.kind is CommandKind.CACHE_REFRESH
+    assert result is not None
+    assert Path(task._snapshot_cache_path(instance, "night")).exists()
+    assert hashed == []
+    assert device_config.get_refresh_info().to_dict() == shown_before

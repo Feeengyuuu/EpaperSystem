@@ -7236,35 +7236,36 @@ class RefreshTask:
                         theme_mode,
                     )
 
-            image_hash = compute_image_hash(image)
-            latest_refresh = self.device_config.get_refresh_info()
-            refresh_info = {
-                "refresh_type": "Playlist",
-                "playlist": resolved_snapshot.playlist_name,
-                "plugin_id": instance.plugin_id,
-                "plugin_instance": instance.name,
-                "refresh_time": current_dt.isoformat(),
-                "image_hash": image_hash,
-            }
-            if (
-                (
-                    command.source is CommandSource.LIVE
-                    or command.payload.get("theme_render_only") is True
-                    or command.payload.get("preserve_rotation_anchor") is True
-                )
-                and latest_refresh.refresh_time
-                and not self._display_target_changed(latest_refresh, refresh_info)
-            ):
-                # RefreshInfo.refresh_time is the playlist rotation anchor.
-                # Same-target live updates have their own instance success and
-                # display-manifest timestamps, so they must not move it.
-                refresh_info["refresh_time"] = latest_refresh.refresh_time
-            refresh_record = RefreshInfo(**refresh_info)
             theme_context = command.payload.get("theme_context")
             thawed_theme_context = thaw_payload(theme_context) if theme_context else None
             display_commit = None
             display_was_invoked = False
+            # Only a display command compares and records the image hash.
             if command.kind is CommandKind.DISPLAY:
+                image_hash = compute_image_hash(image)
+                latest_refresh = self.device_config.get_refresh_info()
+                refresh_info = {
+                    "refresh_type": "Playlist",
+                    "playlist": resolved_snapshot.playlist_name,
+                    "plugin_id": instance.plugin_id,
+                    "plugin_instance": instance.name,
+                    "refresh_time": current_dt.isoformat(),
+                    "image_hash": image_hash,
+                }
+                if (
+                    (
+                        command.source is CommandSource.LIVE
+                        or command.payload.get("theme_render_only") is True
+                        or command.payload.get("preserve_rotation_anchor") is True
+                    )
+                    and latest_refresh.refresh_time
+                    and not self._display_target_changed(latest_refresh, refresh_info)
+                ):
+                    # RefreshInfo.refresh_time is the playlist rotation anchor.
+                    # Same-target live updates have their own instance success and
+                    # display-manifest timestamps, so they must not move it.
+                    refresh_info["refresh_time"] = latest_refresh.refresh_time
+                refresh_record = RefreshInfo(**refresh_info)
                 self._require_fresh_selection(command, context)
                 if (
                     self._force_hardware_write_requested(command)
