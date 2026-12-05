@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from runtime.refresh_contracts import TaskContext, TaskDeadlineExceeded
+from utils.cache_manager import touch_in_use
 from utils.http_client import HttpClientError, get_http_client
 
 
@@ -65,6 +66,8 @@ def fetch_filings(symbol, context):
 
 def _read(path):
     try:
+        # The download cache drops its least recently used files by file time: a read counts as a use.
+        touch_in_use(path)
         record = json.loads(Path(path).read_text(encoding="utf-8"))
         return datetime.fromisoformat(record["fetched_at"]), record["data"]
     except (OSError, ValueError, KeyError, TypeError):

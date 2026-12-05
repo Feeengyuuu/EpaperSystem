@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from runtime.refresh_contracts import TaskContext, TaskDeadlineExceeded
+from utils.cache_manager import touch_in_use
 from utils.http_client import HttpClientError
 
 from . import fundamentals
@@ -108,6 +109,8 @@ def _read(path):
     try:
         if path.is_symlink() or path.stat().st_size > 4096:
             return None
+        # The download cache drops its least recently used files by file time: a read counts as a use.
+        touch_in_use(path)
         record = json.loads(path.read_text(encoding="utf-8"))
         asked = datetime.fromisoformat(str(record["fetched_at"]))
         read = datetime.fromisoformat(str(record.get("read_at") or record["fetched_at"]))

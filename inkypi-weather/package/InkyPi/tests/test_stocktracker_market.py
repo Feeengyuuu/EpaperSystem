@@ -201,3 +201,31 @@ def test_the_holdings_table_has_its_place_on_every_display_turn(monkeypatch):
     image = plugin._create_dashboard(_stock_data(), (800, 480), theme_context={"mode": "day"},
                                      updated_at=datetime(2026, 11, 11, 13))
     assert image.size == (800, 480) and drawn == [1]
+
+
+def test_reading_a_kept_stock_reading_counts_as_using_it(tmp_path):
+    import os
+
+    from plugins.stocktracker import fundamentals, sec_filings
+
+    # Each is fetched every few days but read at every refresh; on a card mounted noatime only the
+    # read's own mark keeps it from being the cache's least recently used file.
+    kept = (
+        (fundamentals, {"week52_high": 10.0}),
+        (sec_filings, [{"form": "8-K"}]),
+        (market_signals, {"short_percent": 1.5}),
+    )
+    for module, data in kept:
+        path = tmp_path / f"{module.__name__}.json"
+        module._write(path, NOW, data)
+        before = path.read_bytes()
+        old = time.time() - 3 * 86400
+        os.utime(path, (old, old))
+
+        assert module._read(path) is not None, module.__name__
+
+        assert time.time() - path.stat().st_mtime < 60, module.__name__
+        assert path.read_bytes() == before
+        # A file used within the day is left alone: a read costs the card no write.
+        marked = path.stat().st_mtime_ns
+        assert module._read(path) is not None and path.stat().st_mtime_ns == marked
