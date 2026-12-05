@@ -8728,12 +8728,13 @@ class RefreshTask:
             )
         )
 
-    def _update_active_theme_info(self, theme_context, current_dt):
+    def _changed_active_theme_info(self, theme_context, current_dt):
+        """Return the theme status to store, or None when the stored one is current."""
         if not isinstance(theme_context, Mapping) or theme_context.get("mode") not in {
             "day",
             "night",
         }:
-            return False
+            return None
         info = self._theme_status_info(theme_context, current_dt)
         previous = self._get_config_value("active_theme_info", None)
         if (
@@ -8742,17 +8743,28 @@ class RefreshTask:
             and isinstance(previous, Mapping)
             and set(previous) == set(info)
         ):
-            return False
-        self._set_config_value("active_theme_info", info)
-        return True
+            return None
+        return info
+
+    def _update_active_theme_info(self, theme_context, current_dt):
+        info = self._changed_active_theme_info(theme_context, current_dt)
+        if info is not None:
+            self._set_config_value("active_theme_info", info)
+        return info is not None
 
     def _persist_active_theme(self, theme_context, current_dt):
         mode = theme_context.get("mode")
         if not mode:
             return
-        self._update_active_theme_info(theme_context, current_dt)
-        self._set_config_value("active_theme", mode)
-        self._set_config_value("active_theme_refresh_failure", None)
+        info = self._changed_active_theme_info(theme_context, current_dt)
+        updates = {} if info is None else {"active_theme_info": info}
+        updates.update(active_theme=mode, active_theme_refresh_failure=None)
+        # A config with a multi-value update stores all of them in one commit.
+        if hasattr(self.device_config, "update_config"):
+            self.device_config.update_config(updates)
+        else:
+            for key, value in updates.items():
+                self._set_config_value(key, value)
 
     def _mark_theme_refresh_failed(self, theme_context, current_dt, error):
         mode = (theme_context or {}).get("mode")

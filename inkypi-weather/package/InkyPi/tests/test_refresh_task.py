@@ -22954,3 +22954,89 @@ def test_a_skipped_memory_maintenance_reads_the_process_memory_once(monkeypatch,
     assert len(skipped) == 1
     assert "skip_reason: interval" in skipped[0]
     assert "process_rss_mb: 180.0 | process_hwm_mb: None | command_peak_mb: 151.0" in skipped[0]
+
+
+class BatchingDeviceConfig(FakeDeviceConfig):
+    def __init__(self, plugin_image_dir):
+        super().__init__(plugin_image_dir)
+        self.commits = []
+
+    def update_value(self, key, value, write=False):
+        self.commits.append({key: value})
+        super().update_value(key, value, write)
+
+    def update_config(self, config):
+        self.commits.append(dict(config))
+        self.config.update(config)
+
+
+def test_persisting_the_active_theme_is_one_config_commit():
+    device_config = BatchingDeviceConfig(make_test_dir("theme-persist-one-commit"))
+    device_config.config["active_theme"] = "night"
+    device_config.config["active_theme_refresh_failure"] = {"mode": "day"}
+    task = RefreshTask(device_config, display_manager=None)
+    current_dt = datetime(2026, 5, 26, 7, 5, tzinfo=timezone.utc)
+    theme_context = {
+        "mode": "day",
+        "source": "weather",
+        "reason": "sunrise/sunset",
+        "date": "2026-05-26",
+        "sunrise": "2026-05-26T05:50:00-07:00",
+        "sunset": "2026-05-26T20:15:00-07:00",
+    }
+
+    task._persist_active_theme(theme_context, current_dt)
+
+    assert len(device_config.commits) == 1
+    assert list(device_config.commits[0]) == [
+        "active_theme_info",
+        "active_theme",
+        "active_theme_refresh_failure",
+    ]
+    info = device_config.config["active_theme_info"]
+    assert info == task._theme_status_info(theme_context, current_dt)
+    assert device_config.config["active_theme"] == "day"
+    assert device_config.config["active_theme_refresh_failure"] is None
+
+    # An unchanged status is left out of the next commit, and a context without a mode
+    # commits nothing.
+    task._persist_active_theme(theme_context, current_dt)
+    task._persist_active_theme({"source": "weather"}, current_dt)
+
+    assert device_config.commits[1:] == [
+        {"active_theme": "day", "active_theme_refresh_failure": None},
+    ]
+    assert device_config.config["active_theme_info"] == info
+
+
+def test_persisting_the_active_theme_stores_the_same_values_one_key_at_a_time():
+    current_dt = datetime(2026, 5, 26, 7, 5, tzinfo=timezone.utc)
+    theme_context = {"mode": "night", "source": "weather", "date": "2026-05-26"}
+    stored = []
+    for config_class in (FakeDeviceConfig, BatchingDeviceConfig):
+        device_config = config_class(make_test_dir("theme-persist-same-values"))
+        task = RefreshTask(device_config, display_manager=None)
+        task._persist_active_theme(theme_context, current_dt)
+        stored.append(list(device_config.config.items()))
+
+    assert stored[0] == stored[1]
+    assert [key for key, _value in stored[0]][-3:] == [
+        "active_theme_info",
+        "active_theme",
+        "active_theme_refresh_failure",
+    ]
+
+
+def test_updating_only_the_theme_status_reports_whether_it_changed():
+    device_config = BatchingDeviceConfig(make_test_dir("theme-info-only"))
+    task = RefreshTask(device_config, display_manager=None)
+    current_dt = datetime(2026, 5, 26, 7, 5, tzinfo=timezone.utc)
+    theme_context = {"mode": "day", "source": "weather", "date": "2026-05-26"}
+
+    assert task._update_active_theme_info(theme_context, current_dt) is True
+    assert task._update_active_theme_info(theme_context, current_dt) is False
+    assert task._update_active_theme_info({"mode": "sepia"}, current_dt) is False
+
+    assert device_config.commits == [
+        {"active_theme_info": task._theme_status_info(theme_context, current_dt)},
+    ]
