@@ -2009,3 +2009,23 @@ def test_a_row_too_full_for_its_venue_keeps_the_names(monkeypatch):
     assert plugin._draw_kit_row_live_venue(ImageDraw.Draw(image), image, (20, 0, 90, 25), event, spec, "a", "") is None
     wide = Image.new("RGB", (400, 26), (255, 255, 255))
     assert plugin._draw_kit_row_live_venue(ImageDraw.Draw(wide), wide, (20, 0, 380, 25), event, spec, "a", "") is not None
+
+
+@pytest.mark.parametrize("count, least", [(1, 80), (2, 60), (3, 36)])
+def test_a_wall_of_few_games_faces_the_teams_off_with_large_logos(count, least):
+    games, now = _wall_games(count)
+    plugin = _plugin()
+    logos = []
+    plugin._draw_team_logo = lambda _image, _draw, _url, x, y, size, _fallback: logos.append((x, y, size))
+    token = _ACTIVE_COLORS.set(DAY_COLORS)
+    try:
+        image = Image.new("RGB", (556, 268), COLORS["paper"])
+        plugin._draw_lower_live_wall(image, ImageDraw.Draw(image), (0, 0, 555, 267), games, now)
+    finally:
+        _ACTIVE_COLORS.reset(token)
+
+    faces = [logo for logo in logos if logo[2] >= least]
+    assert len(faces) == 2 * count
+    for away, home in zip(faces[0::2], faces[1::2]):
+        # The two logos share a line, the away one on the left, with the score between them.
+        assert away[1] == home[1] and home[0] - (away[0] + away[2]) >= 60
