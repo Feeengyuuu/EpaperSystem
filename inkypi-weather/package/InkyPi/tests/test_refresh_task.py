@@ -22920,3 +22920,37 @@ def test_a_playlist_cache_refresh_does_not_hash_its_image(monkeypatch):
     assert Path(task._snapshot_cache_path(instance, "night")).exists()
     assert hashed == []
     assert device_config.get_refresh_info().to_dict() == shown_before
+
+
+def test_a_skipped_memory_maintenance_reads_the_process_memory_once(monkeypatch, caplog):
+    task = RefreshTask(FakeDeviceConfig(make_test_dir("memory-skip-one-read")), display_manager=None)
+    monkeypatch.setattr("refresh_task.gc.collect", lambda: 0)
+    monkeypatch.setattr(task, "_malloc_trim", lambda: True)
+    monkeypatch.setattr(task, "_read_memory_stats",
+                        lambda: {"available_mb": 120.0, "memory_percent": 70.0, "swap_percent": 10.0})
+    readings = []
+
+    def read_process_memory():
+        readings.append(True)
+        return {"rss_mb": 180.04, "hwm_mb": None, "command_peak_mb": 150.0 + len(readings)}
+
+    monkeypatch.setattr(task, "_read_process_memory_stats", read_process_memory)
+    command = SimpleNamespace(plugin_id="lol_info", source=None, intent=None)
+    assert task._run_memory_maintenance("first", force=True) is not None
+    readings.clear()
+
+    with caplog.at_level(logging.INFO, logger="refresh_task"):
+        assert task._run_memory_maintenance("refresh-command-finally", command=command) is None
+        assert len(readings) == 1
+        # Without a command there is nothing to check or log, so nothing is read.
+        assert task._run_memory_maintenance("idle") is None
+        assert len(readings) == 1
+
+    skipped = [
+        record.getMessage()
+        for record in caplog.records
+        if "Memory maintenance skipped for command." in record.getMessage()
+    ]
+    assert len(skipped) == 1
+    assert "skip_reason: interval" in skipped[0]
+    assert "process_rss_mb: 180.0 | process_hwm_mb: None | command_peak_mb: 151.0" in skipped[0]

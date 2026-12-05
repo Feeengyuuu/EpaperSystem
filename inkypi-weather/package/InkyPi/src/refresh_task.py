@@ -8974,10 +8974,17 @@ class RefreshTask:
         peak = process_memory.get("command_peak_mb")
         return None if peak is None else round(peak, 1)
 
-    def _log_skipped_command_memory_maintenance(self, reason, command, skip_reason):
+    @staticmethod
+    def _rounded_mb(value):
+        return None if value is None else round(value, 1)
+
+    def _log_skipped_command_memory_maintenance(
+        self, reason, command, skip_reason, process_memory=None,
+    ):
         if command is None:
             return
-        process_memory = self._read_process_memory_stats()
+        if process_memory is None:
+            process_memory = self._read_process_memory_stats()
         source = getattr(command, "source", None)
         intent = getattr(command, "intent", None)
         logger.info(
@@ -8989,16 +8996,8 @@ class RefreshTask:
             getattr(command, "plugin_id", None),
             getattr(source, "value", source),
             getattr(intent, "value", intent),
-            (
-                None
-                if process_memory["rss_mb"] is None
-                else round(process_memory["rss_mb"], 1)
-            ),
-            (
-                None
-                if process_memory["hwm_mb"] is None
-                else round(process_memory["hwm_mb"], 1)
-            ),
+            self._rounded_mb(process_memory["rss_mb"]),
+            self._rounded_mb(process_memory["hwm_mb"]),
             self._command_peak_field(process_memory),
         )
 
@@ -9020,16 +9019,15 @@ class RefreshTask:
             not force
             and self._last_memory_maintenance_monotonic
             and now - self._last_memory_maintenance_monotonic < interval_seconds
-            # A command that grew the process past the heavy mark is trimmed at once.
-            and not (command is not None and (self._read_process_memory_stats().get("command_peak_mb")
-                                              or 0) >= HEAVY_COMMAND_PEAK_MB)
         ):
-            self._log_skipped_command_memory_maintenance(
-                reason,
-                command,
-                "interval",
-            )
-            return None
+            # One reading serves both the heavy-command check and the skip log.
+            process_memory = None if command is None else self._read_process_memory_stats()
+            # A command that grew the process past the heavy mark is trimmed at once.
+            if command is None or (process_memory.get("command_peak_mb") or 0) < HEAVY_COMMAND_PEAK_MB:
+                self._log_skipped_command_memory_maintenance(
+                    reason, command, "interval", process_memory,
+                )
+                return None
         self._last_memory_maintenance_monotonic = now
 
         before = self._read_memory_stats()
@@ -9053,16 +9051,8 @@ class RefreshTask:
             getattr(command, "plugin_id", None),
             getattr(source, "value", source),
             getattr(intent, "value", intent),
-            (
-                None
-                if process_memory["rss_mb"] is None
-                else round(process_memory["rss_mb"], 1)
-            ),
-            (
-                None
-                if process_memory["hwm_mb"] is None
-                else round(process_memory["hwm_mb"], 1)
-            ),
+            self._rounded_mb(process_memory["rss_mb"]),
+            self._rounded_mb(process_memory["hwm_mb"]),
             collected_objects,
             malloc_trimmed,
             None if before is None else round(before.get("available_mb", 0.0), 1),
