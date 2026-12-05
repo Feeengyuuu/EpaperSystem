@@ -54,6 +54,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskContext
 from security.ssrf import get_ssrf_policy
 from utils.app_utils import get_base_ui_font
 from utils.http_client import get_http_client
+from utils.safe_image import ImageLimits, safe_open_image
 
 logger = logging.getLogger(__name__)
 
@@ -238,6 +239,15 @@ HISTORICAL_CATALOG_PAGE_SIZE = 40
 MAX_PROVIDER_REDIRECTS = 4
 MAX_HTML_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
+# An oversized download is opened for downsampling within the bounds its header was checked against.
+DOWNSAMPLE_SOURCE_LIMITS = ImageLimits(
+    max_bytes=MAX_IMAGE_BYTES,
+    max_width=8192,
+    max_height=8192,
+    max_pixels=32_000_000,
+)
+# Folder under the plugin's cache for a download while it is being decoded.
+DOWNLOAD_SCRATCH_DIR = "downloads"
 
 _PERSISTENT_WRITES_ENABLED = ContextVar(
     "magazine_covers_persistent_writes_enabled",
@@ -461,6 +471,8 @@ class MagazineCovers(BasePlugin):
                     source_covers.append((source, cover))
                     if len(source_covers) >= TRIPTYCH_COVER_COUNT:
                         break
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     logger.warning("Magazine cover failed for %s: %s", source["name"], exc)
                     errors.append(f"{source['name']}: {exc}")
@@ -483,6 +495,8 @@ class MagazineCovers(BasePlugin):
                 cover = self._load_cover(source, dimensions)
                 image = self._fit_cover(cover["image"], dimensions, settings, source)
                 return self._mark_provenance(image, "live")
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("Magazine cover failed for %s: %s", source["name"], exc)
                 errors.append(f"{source['name']}: {exc}")
@@ -519,7 +533,7 @@ class MagazineCovers(BasePlugin):
         for protected in bank.protected_records(profile):
             self._raise_if_data_cancelled()
             try:
-                bank.load_media(protected, now=now)
+                bank.check_media(protected, now=now)
             except RuntimeError as media_error:
                 try:
                     if self._remaining_data_time(data_deadline) <= 0:
@@ -1011,15 +1025,12 @@ class MagazineCovers(BasePlugin):
             if staged is not None:
                 staged_images = staged
                 if selection.get("layout") == "triptych" and len(selected) >= 2:
-                    fitted = staged[:-1]
-                    backdrop = staged[-1]
                     try:
-                        return self._compose_staged_triptych(
-                            fitted,
-                            backdrop,
+                        return self._gallery_page(
+                            staged,
+                            [record for record, _image in selected],
                             dimensions,
                             settings,
-                            records=[record for record, _image in selected],
                         )
                     finally:
                         for staged_image in staged_images:
@@ -1074,8 +1085,6 @@ class MagazineCovers(BasePlugin):
             sizes = cover_gallery.art_sizes(min(len(records), TRIPTYCH_COVER_COUNT), dimensions,
                                             fact_rows=LABEL_FACT_ROWS)
             targets = [sizes[min(index, len(sizes) - 1)] for index in range(len(records))]
-            paths.append(paths[0])
-            targets.append(None)
         else:
             targets = [None]
             paths = paths[:1]
@@ -1086,9 +1095,6 @@ class MagazineCovers(BasePlugin):
             target_sizes=tuple(targets),
             expected_instance_uuid=expected_instance_uuid,
         )
-
-    def _compose_staged_triptych(self, fitted_images, backdrop, dimensions, settings, records=None):
-        return self._gallery_page(fitted_images, records or [], dimensions, settings)
 
     def _gallery_page(self, images, records, dimensions, settings):
         """The newsstand: each cover framed over its card (magazine, issue date and price,
@@ -1112,19 +1118,6 @@ class MagazineCovers(BasePlugin):
         theme = (settings or {}).get("_inkypi_theme")
         mode = str((theme or {}).get("mode") or "").lower() if isinstance(theme, dict) else ""
         return mode == "night" or str((settings or {}).get("backgroundColor") or "").lower() == "black"
-
-    @staticmethod
-    def _paste_triptych_cover(canvas, fitted, index, dimensions):
-        left, top, box_width, box_height = cover_info.cover_box(index, TRIPTYCH_COVER_COUNT, dimensions)
-        canvas.paste(fitted, (left + (box_width - fitted.width) // 2, top + (box_height - fitted.height) // 2))
-
-    def _draw_triptych_cards(self, canvas, records, dimensions, settings):
-        """Each cover's publication, issue, era, category and source on a card beneath it."""
-        dark = (settings.get("backgroundColor") or "white").lower() == "black"
-        this_year = self._now_utc().year
-        for index, record in enumerate(records[:TRIPTYCH_COVER_COUNT]):
-            box = cover_info.card_box(index, TRIPTYCH_COVER_COUNT, dimensions)
-            cover_info.draw_card(canvas, box, cover_info.cover_info(record, this_year), dark=dark)
 
     def _write_records_context(self, records):
         records = list(records or [])
@@ -2288,8 +2281,7 @@ class MagazineCovers(BasePlugin):
             deadline=deadline,
         )
         self._raise_if_data_cancelled()
-        suffix = Path(urlparse(url).path).suffix or ".img"
-        temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+        temp_file = self._download_scratch_file()
         tmp_path = Path(temp_file.name)
         try:
             with temp_file:
@@ -2300,6 +2292,13 @@ class MagazineCovers(BasePlugin):
         except Exception:
             tmp_path.unlink(missing_ok=True)
             raise
+
+    def _download_scratch_file(self):
+        """An open, uniquely named file in the plugin's own cache folder for one download; the
+        caller removes it. The cache manager clears a ``.tmp`` file a stopped refresh left behind."""
+        folder = self._cache_dir() / DOWNLOAD_SCRATCH_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        return tempfile.NamedTemporaryFile(delete=False, dir=folder, prefix="cover-", suffix=".tmp")
 
     def _image_exceeds_pi_safe_size(self, image_path):
         image_info = self._source_image_info(image_path)
@@ -2317,6 +2316,7 @@ class MagazineCovers(BasePlugin):
         return True
 
     def _source_image_info(self, image_path):
+        """The size and format in the file's header; no pixels are decoded."""
         try:
             with Image.open(image_path) as image:
                 width, height = image.size
@@ -2332,16 +2332,22 @@ class MagazineCovers(BasePlugin):
         }
 
     def _downsample_to_pi_safe_image(self, image_path):
-        with Image.open(image_path) as image:
-            original_size = image.size
-            target_size = self._pi_safe_downsample_size(original_size)
-            image.draft("RGB", target_size)
-            image = ImageOps.exif_transpose(image)
+        image_info = self._source_image_info(image_path)
+        if not image_info:
+            raise RuntimeError("magazine cover header could not be read")
+        original_size = (image_info["width"], image_info["height"])
+        target_size = self._pi_safe_downsample_size(original_size)
+        # A JPEG is decoded at the smallest scale that still covers the target.
+        with safe_open_image(
+            Path(image_path),
+            limits=DOWNSAMPLE_SOURCE_LIMITS,
+            draft_size=target_size,
+        ) as image:
             if image.mode != "RGB":
                 image = image.convert("RGB")
             image.thumbnail(target_size, RESAMPLING_FILTER)
 
-            temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
+            temp_file = self._download_scratch_file()
             resized_path = Path(temp_file.name)
             try:
                 with temp_file:
@@ -2409,12 +2415,6 @@ class MagazineCovers(BasePlugin):
                 for source, cover in source_covers[:TRIPTYCH_COVER_COUNT]
             ]
         return self._gallery_page(cover_images, records, dimensions, settings)
-
-    def _triptych_background(self, cover_images, dimensions, settings):
-        background = self._solid_background(dimensions, settings)
-        if not cover_images:
-            return background
-        return self._background(dimensions, settings, cover_images[0])
 
     def _fit_cover_crop(self, image, dimensions):
         target_width, target_height = dimensions
@@ -2615,26 +2615,6 @@ class MagazineCovers(BasePlugin):
         base_color = (0, 0, 0) if color == "black" else (255, 255, 255)
         return Image.new("RGB", dimensions, base_color)
 
-    def _background(self, dimensions, settings, image):
-        color = (settings.get("backgroundColor") or "white").lower()
-        base_color = (0, 0, 0) if color == "black" else (255, 255, 255)
-
-        style = (settings.get("backgroundStyle") or "blur").lower()
-        if style in {"plain", "solid"}:
-            return self._solid_background(dimensions, settings)
-
-        try:
-            backdrop = ImageOps.fit(image, dimensions, method=Image.LANCZOS)
-            blur_radius = max(4, min(dimensions) // 60)
-            backdrop = backdrop.filter(ImageFilter.GaussianBlur(radius=blur_radius))
-            backdrop = ImageEnhance.Color(backdrop).enhance(0.35)
-            backdrop = ImageEnhance.Contrast(backdrop).enhance(0.82)
-            wash = Image.new("RGB", dimensions, base_color)
-            return Image.blend(backdrop, wash, 0.5 if color != "black" else 0.35)
-        except Exception as exc:
-            logger.warning("Could not render blurred magazine background: %s", exc)
-            return self._solid_background(dimensions, settings)
-
     def _read_cached_cover(self, source, dimensions):
         meta_path = self._cache_meta_path(source, dimensions)
         try:
@@ -2684,7 +2664,9 @@ class MagazineCovers(BasePlugin):
                 "fetched_at": datetime.now(timezone.utc).isoformat(),
                 **{key: cover[key] for key in SHOP_FACT_KEYS if cover.get(key) not in (None, "")},
             }
-            meta_path.write_text(json.dumps(meta, ensure_ascii=True, indent=2), encoding="utf-8")
+            meta_path.write_text(
+                json.dumps(meta, ensure_ascii=True, separators=(",", ":")), encoding="utf-8"
+            )
         except Exception as exc:
             logger.warning("Could not cache magazine cover for %s: %s", source["name"], exc)
 
@@ -2800,7 +2782,7 @@ class MagazineCovers(BasePlugin):
         state = self._prune_stale_cover_pool_state(state)
         path = self._state_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        text = json.dumps(state, ensure_ascii=True, indent=2)
+        text = json.dumps(state, ensure_ascii=True, separators=(",", ":"))
         tmp = path.with_suffix(path.suffix + ".tmp")
         try:
             tmp.write_text(text, encoding="utf-8")

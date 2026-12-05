@@ -28,6 +28,7 @@ from plugins.daily_art.presentation_bank import (
     read_bounded_json_object,
 )
 from utils.atomic_file import atomic_write_bytes, fsync_directory
+from utils.cache_manager import touch_in_use
 from utils.safe_image import ImageLimitError, ImageLimits, safe_open_image
 from plugins.base_plugin import presentation_bank_kit as kit
 from plugins.magazine_covers.text_page import looks_like_text_page
@@ -59,8 +60,6 @@ MEDIA_IMAGE_LIMITS = ImageLimits(
 COVER_FRESH_SECONDS = 20 * 60 * 60
 HISTORICAL_FRESH_SECONDS = 30 * 24 * 60 * 60
 SELECTION_TIME_BAG_SIZE = 15
-SELECTION_TIME_BAG_HISTORICAL = 12
-SELECTION_TIME_BAG_LATEST = 3
 EPOCH_RECENT_GUARD_SIZE = 12
 PERCEPTUAL_HASH_HAMMING_THRESHOLD = 6
 MAGAZINE_CATEGORIES = (
@@ -83,6 +82,9 @@ TEXT_PAGE_SOURCE_LIMIT = 64
 TEXT_PAGE_SOURCE_SECONDS = HISTORICAL_FRESH_SECONDS
 TEXT_PAGE_SOURCE_ID_MAX_CHARS = 1000
 _HEX = frozenset("0123456789abcdef")
+# Stored covers this process has verified (payload hash, decode, dimensions), shared by every bank
+# built here; room for the files of several media folders.
+_DECODED_MEDIA = kit.DecodedMediaMemo(4 * MEDIA_MAX_FILES)
 _LEGACY_COVER_ID_PREFIX = "__inkypi_legacy_record_key__:"
 _PROFILE_KEYS = {
     "profile_fingerprint",
@@ -600,8 +602,7 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
         now = _coerce_datetime(now) or datetime.now(timezone.utc)
         for record in profile["records"]:
             try:
-                self._ensure_record_retained(record, now=now)
-                self.load_media(record, now=now)
+                self.check_media(record, now=now)
             except RuntimeError:
                 if record["record_key"] in protected:
                     survivors.append(record)
@@ -638,7 +639,7 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             # The fetch already judged this picture; the bank need not decode it again to ask.
             normalized["text_page"] = cover["text_page"]
         output = BytesIO()
-        normalized_image.save(output, format="PNG", optimize=True)
+        normalized_image.save(output, format="PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("Magazine cover media exceeds its object budget")
@@ -762,7 +763,7 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
         self.normalize_cover(record, record)
         normalized_image = self._normalize_media_image(image)
         output = BytesIO()
-        normalized_image.save(output, format="PNG", optimize=True)
+        normalized_image.save(output, format="PNG", compress_level=6)
         payload = output.getvalue()
         if not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("Magazine recovered media exceeds its object budget")
@@ -1561,12 +1562,56 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             return "stale_cache"
         return "fresh_cache"
 
+    def check_media(self, record, *, now=None):
+        """Raise RuntimeError unless the record is retained and its stored cover verifies. A file
+        this process already verified for the same hash and dimensions is read and decoded again
+        only when its size or write time has changed."""
+        self._ensure_record_retained(record, now=now)
+        media_key = record.get("media_key")
+        if _valid_hash(media_key):
+            target = self.media.path(media_key, suffix=".png")
+            verified = _DECODED_MEDIA.get(target)
+            if verified is not None and verified == self._media_snapshot(target, record):
+                self._mark_media_in_use(target, record)
+                return
+        self.load_media(record, now=now)
+
+    @staticmethod
+    def _media_snapshot(target, record, info=None):
+        """The size and write time of the media file with the hash and dimensions its record
+        expects, or None when it is not a regular file."""
+        try:
+            info = info or target.lstat()
+        except OSError:
+            return None
+        if _is_link_like(info) or not stat.S_ISREG(info.st_mode):
+            return None
+        return (
+            info.st_size,
+            info.st_mtime_ns,
+            record.get("content_hash"),
+            record.get("width"),
+            record.get("height"),
+        )
+
+    def _mark_media_in_use(self, target, record):
+        """Count the verified file as just used, so that the cache keeps it over files nothing
+        reads, and remember the write time that gives it."""
+        verified = _DECODED_MEDIA.get(target)
+        touch_in_use(target)
+        current = self._media_snapshot(target, record)
+        if verified is None or current is None or current == verified:
+            return
+        if current[0] == verified[0] and current[2:] == verified[2:]:
+            _DECODED_MEDIA.put(target, current)
+
     def load_media(self, record, *, now=None):
         self._ensure_record_retained(record, now=now)
         media_key = record.get("media_key")
         if not _valid_hash(media_key):
             raise RuntimeError("Magazine cover media key is invalid")
         target = self.media.path(media_key, suffix=".png")
+        _DECODED_MEDIA.drop(target)
         try:
             info = target.lstat()
         except OSError as exc:
@@ -1589,6 +1634,10 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             normalized = self._normalize_media_image(source)
             if normalized.size != (record.get("width"), record.get("height")):
                 raise RuntimeError("Magazine cover media dimensions do not match metadata")
+            before = self._media_snapshot(target, record, info)
+            if before is not None and before == self._media_snapshot(target, record):
+                _DECODED_MEDIA.put(target, before)
+                self._mark_media_in_use(target, record)
             return normalized
         except ImageLimitError as exc:
             raise RuntimeError(

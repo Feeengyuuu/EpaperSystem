@@ -1761,10 +1761,19 @@ class MagazineHistoricalCatalogStore:
         self.path = Path(path)
         self.max_items = max_items
         self.max_bytes = max_bytes
+        # The file's size and write time at the last load, with the entries parsed from it.
+        self._loaded = None
 
     def load(self):
+        """The stored entries. A file whose size and write time are those of this store's last
+        load is not read and parsed again."""
         try:
-            if self.path.stat().st_size > self.max_bytes:
+            info = self.path.stat()
+            snapshot = (info.st_size, info.st_mtime_ns)
+            if self._loaded is not None and self._loaded[0] == snapshot:
+                return self._loaded[1]
+            self._loaded = None
+            if info.st_size > self.max_bytes:
                 return ()
             payload = self.path.read_bytes()
             document = json.loads(payload)
@@ -1775,8 +1784,12 @@ class MagazineHistoricalCatalogStore:
             items = document.get("items")
             if type(items) is not list or len(items) > self.max_items:
                 return ()
-            return _deduplicated_candidates(MagazineIssueCandidate.from_document(item) for item in items)
+            candidates = _deduplicated_candidates(MagazineIssueCandidate.from_document(item) for item in items)
+            if len(payload) == info.st_size:
+                self._loaded = (snapshot, candidates)
+            return candidates
         except (FileNotFoundError, OSError, UnicodeError, ValueError, TypeError):
+            self._loaded = None
             return ()
 
     def save(self, candidates):
@@ -1785,6 +1798,7 @@ class MagazineHistoricalCatalogStore:
         if len(payload) > self.max_bytes:
             normalized, payload = self._largest_suffix_that_fits(normalized)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._loaded = None
         atomic_write_bytes(self.path, payload, mode=0o600)
         return normalized
 

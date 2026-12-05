@@ -1006,3 +1006,48 @@ def test_refresh_commits_completed_pages_at_deadline_but_not_after_cancellation(
     with pytest.raises(TaskCancelled):
         cancel_catalog.refresh(categories=("art_design", "sports"))
     assert cancel_catalog.load() == (original,)
+
+
+def test_catalog_file_is_parsed_once_for_a_refresh_and_again_after_it_changes(tmp_path, monkeypatch):
+    from plugins.magazine_covers import historical_catalog
+
+    class OnePageProvider:
+        provider = "internet_archive"
+
+        def discover(self, category, *, cursor=None, page_size=24, context=None):
+            return DiscoveryPage(
+                provider=self.provider,
+                category=category,
+                candidates=(_candidate(f"new-{category}"),),
+                next_cursor=None,
+            )
+
+    path = tmp_path / "catalog.json"
+    MagazineHistoricalCatalog(path, providers=(OnePageProvider(),)).save((_candidate("old"),))
+    parses = []
+    original_loads = historical_catalog.json.loads
+
+    def counting_loads(payload, *args, **kwargs):
+        parses.append(len(payload))
+        return original_loads(payload, *args, **kwargs)
+
+    monkeypatch.setattr(historical_catalog.json, "loads", counting_loads)
+    catalog = MagazineHistoricalCatalog(path, providers=(OnePageProvider(),))
+
+    before = catalog.load()
+    assert catalog.load() is before
+    result = catalog.refresh(categories=("news_politics",), page_size=7)
+
+    # The refresh and its merge used the entries already loaded.
+    assert len(parses) == 1
+    assert [item.source_record_id for item in result.candidates] == ["old", "new-news_politics"]
+    # The file the refresh wrote is read afresh.
+    assert [item.source_record_id for item in catalog.load()] == ["old", "new-news_politics"]
+    assert len(parses) == 2
+
+    # So is a file another writer replaced.
+    MagazineHistoricalCatalogStore(path).save((_candidate("other-writer"),))
+    assert [item.source_record_id for item in catalog.load()] == ["other-writer"]
+    assert len(parses) == 3
+    path.unlink()
+    assert catalog.load() == ()

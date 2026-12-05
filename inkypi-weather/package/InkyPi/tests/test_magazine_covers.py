@@ -3424,3 +3424,178 @@ def test_a_wide_cover_is_centred_in_its_slot_unless_more_covers_fill_the_room_ab
                                  fillers=[(tall, labels[0]), (tall, labels[1])], filler_heading="MORE")
     _first, last = rows_of(page, (30, 60, 200), (left, top, right, bottom))
     assert bottom - cover_gallery.SHADOW - 1 - last <= 1
+
+
+def count_magazine_media_decodes(monkeypatch):
+    """Every decode of a stored cover by the bank from here on, as a growing list."""
+    from plugins.magazine_covers import presentation_bank as bank_module
+
+    decodes = []
+    original = bank_module.safe_open_image
+
+    def counting(source, **kwargs):
+        decodes.append(len(source))
+        return original(source, **kwargs)
+
+    monkeypatch.setattr(bank_module, "safe_open_image", counting)
+    return decodes
+
+
+def test_magazine_refresh_decodes_only_new_and_drawn_covers(tmp_path, monkeypatch):
+    plugin = make_banked_plugin(tmp_path)
+    settings = bound_magazine_settings(fitMode="triptych", count=12)
+    hydrate_magazine_bank(plugin, monkeypatch, settings, runs=2)
+    assert len(magazine_profile(magazine_presentation_state(plugin))["records"]) == 12
+    decodes = count_magazine_media_decodes(monkeypatch)
+
+    plugin.generate_image(settings, DummyDeviceConfig())
+
+    # Nothing was downloaded: the three covers drawn are the only stored files decoded.
+    assert len(decodes) == 3
+
+
+def test_magazine_display_decodes_only_the_covers_it_draws(tmp_path, monkeypatch):
+    from plugins.magazine_covers import presentation_bank as bank_module
+
+    plugin = make_banked_plugin(tmp_path)
+    settings = bound_magazine_settings(fitMode="triptych", count=12)
+    hydrate_magazine_bank(plugin, monkeypatch, settings, runs=2)
+    decodes = count_magazine_media_decodes(monkeypatch)
+
+    def display(request_id):
+        plugin.prepare_presentation(
+            settings,
+            DummyDeviceConfig(),
+            request=magazine_request(request_id),
+            resolved_theme_context=None,
+        )
+        return len(decodes)
+
+    assert display("a" * 32) == 3
+    # A process that has verified nothing yet checks every banked cover once.
+    bank_module._DECODED_MEDIA.clear()
+    assert display("b" * 32) == 3 + 12 + 3
+    assert display("c" * 32) == 3 + 12 + 3 + 3
+
+
+def test_magazine_bank_verifies_an_unchanged_cover_once_and_a_changed_one_again(tmp_path, monkeypatch):
+    from plugins.magazine_covers import presentation_bank as bank_module
+
+    plugin = make_banked_plugin(tmp_path)
+    settings = bound_magazine_settings(fitMode="contain", count=6)
+    hydrate_magazine_bank(plugin, monkeypatch, settings, runs=1)
+    bank = plugin._presentation_bank(settings, (800, 480), "2026-07-12")
+    _document, profile = bank.load_warm()
+    now = plugin._now_utc()
+    record = profile["records"][0]
+    path = bank.media.path(record["media_key"], suffix=".png")
+    two_days_ago = time.time() - 2 * 24 * 60 * 60
+    os.utime(path, (two_days_ago, two_days_ago))
+    decodes = count_magazine_media_decodes(monkeypatch)
+    marked_in_use = []
+    original_touch = bank_module.touch_in_use
+
+    def touch(target):
+        # The card on the device keeps no read times; here the read above may have set one.
+        os.utime(target, (two_days_ago, target.stat().st_mtime))
+        marked_in_use.append(target)
+        original_touch(target)
+
+    monkeypatch.setattr(bank_module, "touch_in_use", touch)
+
+    # The write time moved: verified again, and counted as in use (its time becomes the present).
+    bank.check_media(record, now=now)
+    assert len(decodes) == 1
+    assert path.stat().st_mtime > two_days_ago + 24 * 60 * 60
+    # The new write time is the one remembered: the file is not verified again for it.
+    bank.check_media(record, now=now)
+    bank.check_media(record, now=now)
+    assert len(decodes) == 1
+    assert marked_in_use == [path, path, path]
+    assert len(bank.ready_records(profile, prune=False, now=now)) == 6
+    assert len(decodes) == 1
+
+    # Drawing always reads, hashes and decodes the file.
+    bank.load_media(record, now=now).close()
+    assert len(decodes) == 2
+
+    # The same bytes under another record's expectations are not taken as verified.
+    with pytest.raises(RuntimeError, match="dimensions"):
+        bank.check_media({**record, "width": record["width"] + 1}, now=now)
+
+    tampered = BytesIO()
+    Image.new("RGB", (240, 420), "teal").save(tampered, format="PNG")
+    path.write_bytes(tampered.getvalue())
+    with pytest.raises(RuntimeError, match="hash|integrity"):
+        bank.check_media(record, now=now)
+    with pytest.raises(RuntimeError, match="hash|integrity"):
+        bank.check_media(record, now=now)
+
+    path.unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        bank.check_media(record, now=now)
+    assert bank_module._DECODED_MEDIA.get(path) is None
+
+
+def test_magazine_staged_gallery_resizes_each_cover_once_without_a_backdrop_copy(tmp_path, monkeypatch):
+    plugin = make_banked_plugin(tmp_path)
+    settings = bound_magazine_settings(fitMode="triptych", count=12)
+    hydrate_magazine_bank(plugin, monkeypatch, settings, runs=2)
+    staged_requests = []
+
+    def record_stage(**kwargs):
+        staged_requests.append((kwargs["source_paths"], kwargs["target_sizes"]))
+        return None
+
+    monkeypatch.setattr(magazine_module, "prepare_local_bank_images", record_stage)
+
+    plugin.prepare_presentation(
+        settings,
+        DummyDeviceConfig(),
+        request=magazine_request("d" * 32),
+        resolved_theme_context=None,
+    )
+
+    (paths, sizes), = staged_requests
+    assert len(paths) == len(set(paths)) == 3
+    assert all(size is not None for size in sizes)
+
+
+def test_magazine_downloads_are_written_inside_the_plugin_cache(tmp_path, monkeypatch):
+    plugin = make_banked_plugin(tmp_path)
+    payload = BytesIO()
+    Image.new("RGB", (1400, 1400), "navy").save(payload, format="JPEG")
+    monkeypatch.setattr(plugin, "_download_provider_bytes", lambda *_args, **_kwargs: payload.getvalue())
+
+    downloaded = plugin._download_candidate_to_temp("https://example.com/cover.jpg")
+    resized = plugin._downsample_to_pi_safe_image(downloaded)
+    try:
+        assert downloaded.parent == resized.parent == Path(tmp_path) / "downloads"
+        assert downloaded.suffix == resized.suffix == ".tmp"
+        with Image.open(resized) as image:
+            assert image.format == "JPEG"
+            assert image.width * image.height <= MAX_PI_SAFE_SOURCE_PIXELS
+    finally:
+        downloaded.unlink()
+        resized.unlink()
+
+    image = plugin._download_candidate_image({"url": "https://example.com/cover.jpg"}, (800, 480))
+    assert image.width * image.height <= MAX_PI_SAFE_SOURCE_PIXELS
+    assert list((Path(tmp_path) / "downloads").iterdir()) == []
+
+
+def test_magazine_stateless_preview_lets_a_cancelled_refresh_through(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = MagazineCovers({"id": "magazine_covers"})
+
+    def cancelled(_source, _dimensions, **_kwargs):
+        raise TaskCancelled("cancelled")
+
+    monkeypatch.setattr(plugin, "_load_cover", cancelled)
+    for fit_mode in ("triptych", "contain"):
+        with pytest.raises(TaskCancelled):
+            plugin.generate_image(
+                {"sources": "A|https://magazineshop.us/collections/a", "fitMode": fit_mode},
+                DummyDeviceConfig(),
+            )
