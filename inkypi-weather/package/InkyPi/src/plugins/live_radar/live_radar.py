@@ -29,6 +29,7 @@ from plugins.live_radar.readable_fonts import readable_font
 from plugins.sports_dashboard.render_fonts import render_font_scope
 from utils.doodle_backdrop import paint_doodles
 from runtime.refresh_contracts import TaskCancelled
+from utils.cache_manager import touch_in_use
 from utils.http_client import get_http_session
 from utils.image_badges import draw_image_badge
 from utils.picture_grounds import readable_on
@@ -114,6 +115,10 @@ BATCH_FAILURE_COOLDOWN_SECONDS = 5 * 60
 COVER_MAX_BYTES = 5 * 1024 * 1024
 COVER_MAX_SIZE = (960, 540)
 COVER_RETRY_SECONDS = 60
+# A live stream's snapshot follows the snapshot setting; the picture of a room that is
+# not live (its last frame, its static cover, a replay) is kept this long.
+IDLE_COVER_CACHE_SECONDS = 6 * 3600
+COVER_STALE_SECONDS = 10 * 60
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
 AVATAR_MAX_SIZE = (256, 256)
 AVATAR_CACHE_SECONDS = 24 * 3600
@@ -126,6 +131,9 @@ BILIBILI_ROOM_INFO_URL = "https://api.live.bilibili.com/room/v1/Room/get_info"
 BILIBILI_UID_STATUS_URL = "https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids"
 BILIBILI_DIRECT_BATCH_LIMIT = 50
 BILIBILI_ROOM_MAP_TTL_SECONDS = 7 * 24 * 3600
+# Each room's entry lives a little longer than the last by an amount fixed by its id,
+# so entries written together come due a few per refresh instead of all in one.
+BILIBILI_ROOM_MAP_SPREAD_SECONDS = 2 * 24 * 3600
 BILIBILI_ROOM_MAP_NEGATIVE_TTL_SECONDS = 6 * 3600
 BILIBILI_PROFILE_KEYS = ("uname", "face")
 TWITCH_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
@@ -166,6 +174,7 @@ DOUYIN_API_HEADERS = {
     "Referer": DOUYIN_HOME_URL,
 }
 DOUYIN_COOKIE_TTL_SECONDS = 24 * 3600
+TWITCH_USERS_TTL_SECONDS = 24 * 3600
 DOUYIN_LIVE_STATUS = 2
 # YouTube, read straight from a channel's /live page with no key (the aggregator has no YouTube):
 # a live channel's page carries the stream's player response (its title, video and channel), the
@@ -1006,29 +1015,36 @@ class LiveRadar(BasePlugin):
 
         users_by_login = {}
         if fetch_avatars:
-            try:
-                users_response = session.get(
-                    TWITCH_USERS_URL,
-                    params=[("login", str(room.get("id") or "")) for room in rooms],
-                    timeout=self._bounded_status_timeout(timeout),
-                    headers=request_headers,
-                )
-                users_response.raise_for_status()
-                users_payload = users_response.json()
-                if not isinstance(users_payload, dict) or not isinstance(users_payload.get("data"), list):
-                    raise RuntimeError("Twitch users API returned invalid JSON.")
-                users_by_login = {
-                    str(user.get("login") or "").lower(): user
-                    for user in users_payload["data"]
-                    if isinstance(user, dict) and user.get("login")
-                }
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "LiveRadar Twitch profile avatars unavailable: %s",
-                    exc.__class__.__name__,
-                )
+            logins = sorted({str(room.get("id") or "").lower() for room in rooms} - {""})
+            kept_users, kept_is_fresh = self._read_twitch_users(logins)
+            users_by_login = kept_users
+            if not kept_is_fresh:
+                try:
+                    users_response = session.get(
+                        TWITCH_USERS_URL,
+                        params=[("login", str(room.get("id") or "")) for room in rooms],
+                        timeout=self._bounded_status_timeout(timeout),
+                        headers=request_headers,
+                    )
+                    users_response.raise_for_status()
+                    users_payload = users_response.json()
+                    if not isinstance(users_payload, dict) or not isinstance(users_payload.get("data"), list):
+                        raise RuntimeError("Twitch users API returned invalid JSON.")
+                    users_by_login = {
+                        str(user.get("login") or "").lower(): {
+                            key: str(user.get(key) or "") for key in ("display_name", "profile_image_url")
+                        }
+                        for user in users_payload["data"]
+                        if isinstance(user, dict) and user.get("login")
+                    }
+                    self._write_twitch_users(logins, users_by_login)
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    logger.warning(
+                        "LiveRadar Twitch profile avatars unavailable: %s",
+                        exc.__class__.__name__,
+                    )
 
         results = []
         for room in rooms:
@@ -1065,6 +1081,49 @@ class LiveRadar(BasePlugin):
                 }
             )
         return results
+
+    def _twitch_users_path(self):
+        return self._cache_dir() / "twitch_users.json"
+
+    def _read_twitch_users(self, logins):
+        """The kept names and avatars, and whether they answer for ``logins`` today.
+
+        Kept profiles that are too old, or that were asked for other channels, are still
+        returned: they stand in when the profile request fails."""
+        try:
+            path = self._twitch_users_path()
+            if not path.exists():
+                return {}, False
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            users = saved.get("users") if isinstance(saved, dict) else None
+            if not isinstance(users, dict):
+                return {}, False
+            touch_in_use(path)
+            users = {str(login): user for login, user in users.items() if isinstance(user, dict)}
+            age = self._bilibili_room_map_now() - float(saved.get("fetched_at") or 0)
+            fresh = 0 <= age < TWITCH_USERS_TTL_SECONDS and set(logins) <= set(saved.get("logins") or [])
+            return users, fresh
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Could not read LiveRadar Twitch profiles: %s", exc.__class__.__name__)
+            return {}, False
+
+    def _write_twitch_users(self, logins, users):
+        try:
+            path = self._twitch_users_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            temporary.write_text(
+                json.dumps(
+                    {"fetched_at": self._bilibili_room_map_now(), "logins": list(logins), "users": users},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                encoding="utf-8",
+            )
+            temporary.replace(path)
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Could not write LiveRadar Twitch profiles: %s", exc.__class__.__name__)
 
     def _twitch_app_access_token(self, session, timeout, client_id, client_secret):
         now = self._batch_clock_now()
@@ -1133,7 +1192,7 @@ class LiveRadar(BasePlugin):
         for room in rooms:
             room_id = str(room.get("id") or "")
             cached_entry = mapping_rooms.get(room_id)
-            if self._bilibili_room_map_entry_is_fresh(cached_entry, mapping_now):
+            if self._bilibili_room_map_entry_is_fresh(cached_entry, mapping_now, room_id):
                 if cached_entry.get("missing"):
                     missing_room_ids.add(room_id)
                     continue
@@ -1516,6 +1575,7 @@ class LiveRadar(BasePlugin):
             path = self._bilibili_room_map_path()
             payload = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
             if isinstance(payload, dict) and isinstance(payload.get("rooms"), dict):
+                touch_in_use(path)
                 return payload
         except Exception as exc:
             logger.warning("Could not read LiveRadar Bilibili room map: %s", exc.__class__.__name__)
@@ -1535,7 +1595,12 @@ class LiveRadar(BasePlugin):
             logger.warning("Could not write LiveRadar Bilibili room map: %s", exc.__class__.__name__)
 
     @staticmethod
-    def _bilibili_room_map_entry_is_fresh(entry, now):
+    def _bilibili_room_map_spread(room_id):
+        digest = hashlib.sha256(str(room_id).encode("utf-8")).digest()
+        return int.from_bytes(digest[:4], "big") % BILIBILI_ROOM_MAP_SPREAD_SECONDS
+
+    @staticmethod
+    def _bilibili_room_map_entry_is_fresh(entry, now, room_id=None):
         if not isinstance(entry, dict):
             return False
         try:
@@ -1546,6 +1611,7 @@ class LiveRadar(BasePlugin):
             BILIBILI_ROOM_MAP_NEGATIVE_TTL_SECONDS
             if entry.get("missing")
             else BILIBILI_ROOM_MAP_TTL_SECONDS
+            + (LiveRadar._bilibili_room_map_spread(room_id) if room_id else 0)
         )
         return age < ttl
 
@@ -2278,7 +2344,7 @@ class LiveRadar(BasePlugin):
 
         size = (right - left, bottom - top)
         fill, _ink, _muted, _line = self._card_palette(card["status"], theme)
-        snapshot = self._load_cover_source(card.get("cover"), cache_seconds)
+        snapshot = self._load_cover_source(card.get("cover"), self._cover_cache_seconds(card, cache_seconds))
         if snapshot:
             try:
                 draw.rectangle((left, top, right, bottom), fill=fill)
@@ -2718,7 +2784,8 @@ class LiveRadar(BasePlugin):
         thumb_h = max(18, min(thumb_h_max, int(thumb_w * 9 / 16)))
         thumb_y = y + max(pad, int((h - thumb_h) / 2))
         thumb_box = (x + pad, thumb_y, x + pad + thumb_w, thumb_y + thumb_h)
-        snapshot = self._load_cover_source(card.get("cover"), snapshot_cache_seconds)
+        snapshot = self._load_cover_source(
+            card.get("cover"), self._cover_cache_seconds(card, snapshot_cache_seconds))
         if snapshot:
             try:
                 size = (max(1, thumb_box[2] - thumb_box[0]), max(1, thumb_box[3] - thumb_box[1]))
@@ -2859,7 +2926,9 @@ class LiveRadar(BasePlugin):
         x, y, w, h = [int(value) for value in box]
         strip_top = y + h - LIVE_QUEUE_NAME_STRIP_H
         cover_size = (max(1, w), max(1, strip_top - y))
-        snapshot = self._load_cover_source(card.get("cover"), snapshot_cache_seconds) if show_snapshot else None
+        snapshot = self._load_cover_source(
+            card.get("cover"), self._cover_cache_seconds(card, snapshot_cache_seconds)
+        ) if show_snapshot else None
         if snapshot:
             try:
                 image.paste(self._prepare_snapshot_image(snapshot, cover_size, card["status"]), (x, y))
@@ -3847,6 +3916,14 @@ class LiveRadar(BasePlugin):
         digest = hashlib.sha256(str(url).encode("utf-8")).hexdigest()[:24]
         return self._cache_dir() / f"avatar_{digest}.png"
 
+    @staticmethod
+    def _cover_cache_seconds(card, snapshot_cache_seconds):
+        """How long this card's cover is reused: the snapshot setting while it is live."""
+        seconds = max(30, int(snapshot_cache_seconds or 90))
+        if card.get("status") == "live":
+            return seconds
+        return max(seconds, IDLE_COVER_CACHE_SECONDS)
+
     def _load_cover_source(self, url, cache_seconds):
         url = str(url or "").strip()
         if not url:
@@ -3861,10 +3938,14 @@ class LiveRadar(BasePlugin):
         # Kick keeps a channel's snapshot at one fixed address, which answers 404 until
         # the stream that just started has produced a picture. A missing snapshot is
         # therefore asked for again as soon as any other failed one.
+        # A cover that could not be fetched again is shown for ten more minutes: counted
+        # from its download for a live snapshot, from its expiry for a long-kept one.
+        ttl = max(30, int(cache_seconds or 90))
+        max_stale = COVER_STALE_SECONDS + (ttl if ttl >= IDLE_COVER_CACHE_SECONDS else 0)
         return cached_resource_image(
             self._cover_cache_path(url), fetch,
-            ttl=max(30, int(cache_seconds or 90)), label="live_snapshots",
-            read_only=_THEME_RENDER_ONLY_MEDIA.get(), max_stale=10 * 60,
+            ttl=ttl, label="live_snapshots",
+            read_only=_THEME_RENDER_ONLY_MEDIA.get(), max_stale=max_stale,
             retry_seconds=COVER_RETRY_SECONDS, missing_retry_seconds=COVER_RETRY_SECONDS,
         )
 
@@ -3890,7 +3971,7 @@ class LiveRadar(BasePlugin):
         avatar_paths = [self._avatar_cache_path(card["avatar"]) for card in cards if card.get("avatar")]
         prune_resource_images(self._cache_dir(), prefixes=("cover_",),
                               max_files=96, max_bytes=48 * 1024 * 1024,
-                              max_age=6 * 3600, label="live_snapshots", protected=cover_paths)
+                              max_age=IDLE_COVER_CACHE_SECONDS, label="live_snapshots", protected=cover_paths)
         prune_resource_images(self._cache_dir(), prefixes=("avatar_",),
                               max_files=256, max_bytes=24 * 1024 * 1024,
                               max_age=90 * 24 * 3600, label="live_avatars", protected=avatar_paths)
@@ -3933,7 +4014,7 @@ class LiveRadar(BasePlugin):
     def _write_cache(self, cache_key, data):
         path = self._cache_path(cache_key)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         tmp.replace(path)
 
     @staticmethod

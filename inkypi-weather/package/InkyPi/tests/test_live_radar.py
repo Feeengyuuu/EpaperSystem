@@ -699,8 +699,9 @@ def test_twitch_helix_batches_all_logins_and_reuses_cached_app_token():
     assert "short-lived-token" not in serialized
 
 
-def test_twitch_helix_fetches_profiles_and_merges_display_names_and_avatars():
+def test_twitch_helix_fetches_profiles_and_merges_display_names_and_avatars(tmp_path):
     plugin = _plugin()
+    plugin._cache_dir = lambda: tmp_path
     rooms = [
         {"platform": "twitch", "id": "liveuser", "label": "Live label", "isFav": True},
         {"platform": "twitch", "id": "offlineuser", "label": "Offline label", "isFav": False},
@@ -784,8 +785,9 @@ def test_twitch_helix_fetches_profiles_and_merges_display_names_and_avatars():
     assert results[1]["status"]["isLive"] is False
 
 
-def test_twitch_profile_failure_keeps_successful_stream_data(caplog):
+def test_twitch_profile_failure_keeps_successful_stream_data(caplog, tmp_path):
     plugin = _plugin()
+    plugin._cache_dir = lambda: tmp_path
     room = {"platform": "twitch", "id": "liveuser", "label": "Live label", "isFav": False}
 
     class FakeResponse:
@@ -1136,7 +1138,9 @@ def test_bilibili_room_info_refresh_keeps_last_known_profile(tmp_path):
     room = {"platform": "bilibili", "id": "101", "label": "One", "isFav": False}
 
     plugin._fetch_bilibili_statuses_direct(session, [room], 9, True)
-    now[0] += live_radar_module.BILIBILI_ROOM_MAP_TTL_SECONDS
+    now[0] += (
+        live_radar_module.BILIBILI_ROOM_MAP_TTL_SECONDS + live_radar_module.BILIBILI_ROOM_MAP_SPREAD_SECONDS
+    )
     fail_uid_status[0] = True
     refreshed = plugin._fetch_bilibili_statuses_direct(session, [room], 9, True)
 
