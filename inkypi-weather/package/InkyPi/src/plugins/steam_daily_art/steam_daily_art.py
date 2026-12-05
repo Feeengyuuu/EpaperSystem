@@ -113,6 +113,8 @@ LOGO_HALO_WIDTH = 3
 ASSET_FILENAME_RE = re.compile(r"[0-9A-Za-z_.-]+(?:/[0-9A-Za-z_.-]+)?")
 STORE_APP_LINK_RE = re.compile(r"https://store\.steampowered\.com/app/(\d{1,12})(?:[/?#]|$)")
 MAX_DATA_NEW_MEDIA = 8
+# The picture kept per rotation key outside the bank: the key with unsafe characters dashed.
+CACHE_IMAGE_NAME_RE = re.compile(r"[0-9A-Za-z_-]+\.png")
 MAX_DATA_ATTEMPTS = 16
 MAX_DATA_SECONDS = 45
 MAX_JSON_BYTES = 4 * 1024 * 1024
@@ -338,8 +340,11 @@ class SteamDailyArt(BasePlugin):
             }
             self._write_cache(cache_payload)
             self._write_daily_art_context(cache_payload, settings, generated_at)
+            self._remove_replaced_cache_image(cache_entry.get("image_path"), image_path)
 
             return attach_source_provenance(image, SourceProvenance.LIVE)
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.error(f"Steam Daily Art failed: {e}")
             stale_image = cache_entry.get("image_path")
@@ -488,7 +493,7 @@ class SteamDailyArt(BasePlugin):
 
         for protected in bank.protected_records(profile):
             try:
-                bank.load_media(protected)
+                bank.check_media(protected)
             except RuntimeError as media_error:
                 try:
                     self._check_data_deadline(deadline)
@@ -907,6 +912,27 @@ class SteamDailyArt(BasePlugin):
         safe_key = "".join(char if char.isalnum() or char in "-_" else "-" for char in str(rotation_key))
         return os.path.join(self._cache_dir(), f"{safe_key}.png")
 
+    def _remove_replaced_cache_image(self, previous, current):
+        """Delete the picture the cache entry pointed at before ``current`` replaced it: only a
+        regular file named like a rotation picture, directly inside this plugin's cache folder."""
+        if not isinstance(previous, str) or not previous:
+            return
+        try:
+            cache_dir = Path(self._cache_dir(create=False)).resolve()
+            target = Path(previous)
+            if (
+                CACHE_IMAGE_NAME_RE.fullmatch(target.name) is None
+                or target.name.startswith("logo_")
+                or target.parent.resolve() != cache_dir
+                or os.path.normcase(os.path.abspath(target)) == os.path.normcase(os.path.abspath(current))
+                or target.is_symlink()
+                or not target.is_file()
+            ):
+                return
+            target.unlink()
+        except OSError as exc:
+            logger.info("Replaced Steam daily art picture could not be removed: %s", type(exc).__name__)
+
     def _read_cache(self):
         try:
             with open(self._cache_path(), "r", encoding="utf-8") as f:
@@ -916,7 +942,7 @@ class SteamDailyArt(BasePlugin):
 
     def _write_cache(self, data):
         with open(self._cache_path(), "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+            json.dump(data, f, separators=(",", ":"))
 
     def _read_selection_state(self):
         try:
@@ -927,7 +953,7 @@ class SteamDailyArt(BasePlugin):
 
     def _write_selection_state(self, state):
         with open(self._selection_state_path(), "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
+            json.dump(state, f, separators=(",", ":"))
 
     def _cache_key(self, settings, dimensions, rotation_key):
         selection_mode = str(settings.get("selectionMode") or "current").strip().lower()

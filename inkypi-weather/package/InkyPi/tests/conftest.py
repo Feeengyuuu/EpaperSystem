@@ -102,6 +102,9 @@ def _presentation_banks_remember_no_decodes():
     from plugins.backtothedate import presentation_bank as backtothedate_bank
 
     backtothedate_bank._DECODED_MEDIA.clear()
+    from plugins.daily_art import presentation_bank as daily_art_bank
+
+    daily_art_bank._DECODED_MEDIA.clear()
 
 
 @pytest.fixture(autouse=True)

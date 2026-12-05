@@ -8,6 +8,7 @@ import os
 import random
 import secrets
 import stat
+import time
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -18,7 +19,12 @@ from urllib.parse import urlparse, urlunparse
 from PIL import Image, ImageOps
 
 from utils.atomic_file import atomic_write_json
-from utils.cache_manager import CacheBudget, cache_namespace_for_directory
+from utils.cache_manager import (
+    IN_USE_TOUCH_SECONDS,
+    CacheBudget,
+    cache_namespace_for_directory,
+    touch_in_use,
+)
 from utils.safe_image import ImageLimitError, ImageLimits, safe_open_image
 from plugins.base_plugin import presentation_bank_kit as kit
 
@@ -49,6 +55,8 @@ MEDIA_BUDGET = CacheBudget(
     max_files=MEDIA_MAX_FILES,
     max_bytes=MEDIA_MAX_BYTES,
 )
+# Media files this process has decoded, with the size and write time each had then.
+_DECODED_MEDIA = kit.DecodedMediaMemo(4 * MEDIA_MAX_FILES)
 DEFAULT_QUERY_TERMS = (
     "painting",
     "portrait",
@@ -246,18 +254,19 @@ class DailyArtPresentationBank(kit.SelectionBookkeeping):
         survivors = []
         protected = self._protected_record_keys(profile)
         for record in profile["records"]:
+            # Another day's record stays only while a selection holds it, decodable or not.
+            if record.get("date_key") != self.date_key:
+                if record["record_key"] in protected:
+                    survivors.append(record)
+                continue
             try:
-                self._ensure_record_fresh(record)
-                self.load_media(record)
+                self.check_media(record)
             except RuntimeError:
                 if record["record_key"] in protected:
                     survivors.append(record)
                 continue
-            if record.get("date_key") == self.date_key:
-                ready.append(record)
-                survivors.append(record)
-            elif record["record_key"] in protected:
-                survivors.append(record)
+            ready.append(record)
+            survivors.append(record)
         if prune and len(survivors) != len(profile["records"]):
             profile["records"] = survivors[-MAX_RECORDS_PER_PROFILE:]
         return ready
@@ -499,7 +508,8 @@ class DailyArtPresentationBank(kit.SelectionBookkeeping):
         self.save(document)
         return records
 
-    def load_media(self, record):
+    def _media_file(self, record):
+        """The record's media path and its file details, once its age, kind and size pass."""
         self._ensure_record_fresh(record)
         media_key = record.get("media_key")
         if not _valid_hash(media_key):
@@ -513,13 +523,52 @@ class DailyArtPresentationBank(kit.SelectionBookkeeping):
             raise RuntimeError("DailyArt media is not a regular file")
         if info.st_size <= 0 or info.st_size > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("DailyArt media exceeds its object budget")
+        return target, info
+
+    @staticmethod
+    def _media_snapshot(target):
+        """The size and write time of the media file, or None when it is not a regular file."""
+        try:
+            info = target.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        return info.st_size, info.st_mtime_ns
+
+    def check_media(self, record):
+        """Raise RuntimeError unless the record's media is unexpired and decodes. A file this
+        process already decoded is decoded again only when its size or write time has changed."""
+        target, info = self._media_file(record)
+        decoded = _DECODED_MEDIA.get(target)
+        if decoded is None or decoded != (info.st_size, info.st_mtime_ns):
+            self.load_media(record)
+            return
+        if time.time() - max(info.st_atime, info.st_mtime) >= IN_USE_TOUCH_SECONDS:
+            # The file store drops its least recently used files first: a picture still in the
+            # bank counts as used once a day, and the new time is the one remembered.
+            touch_in_use(target)
+            touched = self._media_snapshot(target)
+            if touched is not None and touched[0] == info.st_size:
+                _DECODED_MEDIA.put(target, touched)
+
+    def load_media(self, record):
+        target, _info = self._media_file(record)
+        media_key = record["media_key"]
+        _DECODED_MEDIA.drop(target)
+        # Marking the file used first keeps the read below from changing its write time.
+        touch_in_use(target)
+        before = self._media_snapshot(target)
         payload = self.media.get_bytes(media_key, suffix=".png")
         if payload is None or not payload or len(payload) > MEDIA_MAX_OBJECT_BYTES:
             raise RuntimeError("DailyArt media is unavailable")
         try:
             source = safe_open_image(payload, limits=MEDIA_IMAGE_LIMITS)
             self._validate_media_dimensions(source.size)
-            return self._normalize_media_image(source)
+            image = self._normalize_media_image(source)
+            if before is not None and before == self._media_snapshot(target):
+                _DECODED_MEDIA.put(target, before)
+            return image
         except ImageLimitError as exc:
             raise RuntimeError(
                 "DailyArt media dimensions or safety limits were exceeded"

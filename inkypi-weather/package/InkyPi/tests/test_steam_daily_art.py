@@ -2415,3 +2415,150 @@ def test_the_sales_end_stands_before_the_struck_price_with_a_clock(monkeypatch):
     assert positions["11/06 截止"] < positions["$6.99"] < positions["$4.89"]
     # The reasons still come first at the left.
     assert positions["愿望单特惠"] < positions["11/06 截止"]
+
+
+def _count_bank_decodes(monkeypatch):
+    from plugins.daily_art import presentation_bank as daily_art_bank
+
+    decodes = []
+    original = daily_art_bank.safe_open_image
+
+    def counted(payload, **kwargs):
+        decodes.append(len(payload))
+        return original(payload, **kwargs)
+
+    monkeypatch.setattr(daily_art_bank, "safe_open_image", counted)
+    return decodes
+
+
+def test_a_verified_bank_is_decoded_only_for_the_picture_drawn(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = every_refresh_settings()
+    hydrate_every_refresh_bank(plugin, monkeypatch, settings)
+    banked = len(active_profile(read_presentation_state(plugin))["records"])
+    decodes = _count_bank_decodes(monkeypatch)
+    monkeypatch.setattr(plugin, "_render_item", lambda *_args: pytest.fail("a display downloads nothing"))
+
+    plugin.prepare_presentation(
+        settings, FakeDeviceConfig(), request=presentation_request("d" * 32), resolved_theme_context=None,
+    )
+    assert banked >= 6 and len(decodes) == 1
+
+    # A new process remembers nothing: every banked file is checked once, then drawn from.
+    from plugins.daily_art import presentation_bank as daily_art_bank
+
+    daily_art_bank._DECODED_MEDIA.clear()
+    decodes.clear()
+    plugin.prepare_presentation(
+        settings, FakeDeviceConfig(), request=presentation_request("d" * 32), resolved_theme_context=None,
+    )
+    assert len(decodes) == banked + 1
+
+
+def test_a_data_refresh_of_a_verified_bank_decodes_only_the_picture_it_draws(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = every_refresh_settings()
+    hydrate_every_refresh_bank(plugin, monkeypatch, settings)
+    plugin.prepare_presentation(
+        settings, FakeDeviceConfig(), request=presentation_request("e" * 32), resolved_theme_context=None,
+    )
+    decodes = _count_bank_decodes(monkeypatch)
+    monkeypatch.setattr(plugin, "_render_item", lambda *_args: pytest.fail("no new picture is fetched"))
+    monkeypatch.setattr(plugin, "_fetch_featured_categories", lambda _settings: steam_featured_payload(1))
+    profile = active_profile(read_presentation_state(plugin))
+    assert profile["pending_selection"] is not None
+
+    plugin.generate_image(settings, FakeDeviceConfig())
+
+    assert len(decodes) == 1
+
+
+def test_another_days_bank_record_is_dropped_without_reading_its_file(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = every_refresh_settings()
+    hydrate_every_refresh_bank(plugin, monkeypatch, settings)
+    dimensions = (800, 480)
+    bank = plugin._presentation_bank(settings, dimensions, plugin._bank_rotation_key(FakeDeviceConfig(), settings))
+    _document, profile = bank.load_warm()
+    banked = len(profile["records"])
+    profile["records"][0]["date_key"] = "another-day"
+    from plugins.daily_art import presentation_bank as daily_art_bank
+
+    daily_art_bank._DECODED_MEDIA.clear()
+    decodes = _count_bank_decodes(monkeypatch)
+
+    ready = bank.ready_records(profile, prune=True)
+
+    assert len(ready) == banked - 1 == len(profile["records"])
+    assert len(decodes) == banked - 1
+
+
+def test_a_new_rotation_picture_replaces_the_previous_file_and_nothing_else(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = base_settings()
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.png"
+    Image.new("RGB", (8, 8), "black").save(outside)
+    logo = tmp_path / "logo_keep.png"
+    Image.new("RGB", (8, 8), "black").save(logo)
+    monkeypatch.setattr(plugin, "_select_item", lambda *args, **kwargs: {"id": 2, "name": "Fresh Game"})
+    monkeypatch.setattr(
+        plugin, "_render_item",
+        lambda item, received_settings, dimensions: ("https://example.test/fresh.jpg", None, Image.new("RGB", (800, 480), "white")),
+    )
+    current = [datetime(2026, 6, 29, 15, 5)]
+
+    def now(_device_config):
+        return current[0]
+
+    monkeypatch.setattr(plugin, "_now_for_device", now)
+
+    plugin.generate_image(settings, FakeDeviceConfig())
+    first = Path(plugin._read_cache()["image_path"])
+    assert first.is_file()
+    current[0] = datetime(2026, 6, 29, 16, 5)
+    plugin.generate_image(settings, FakeDeviceConfig())
+    second = Path(plugin._read_cache()["image_path"])
+
+    assert second.is_file() and second != first
+    assert not first.exists()
+    assert logo.is_file()
+
+    # A recorded path outside the cache folder, or one named like a logo, is left alone.
+    for foreign in (outside, logo):
+        plugin._write_cache({**plugin._read_cache(), "image_path": str(foreign)})
+        current[0] = datetime(2026, 6, 29, current[0].hour + 1, 5)
+        plugin.generate_image(settings, FakeDeviceConfig())
+        assert foreign.is_file()
+    outside.unlink()
+    # Forcing the same hour again writes the same file and keeps it.
+    plugin.generate_image({**settings, "forceRefresh": True}, FakeDeviceConfig())
+    assert Path(plugin._read_cache()["image_path"]).is_file()
+
+
+def test_cache_and_selection_state_are_written_without_padding(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+
+    plugin._write_cache({"cache_key": "k", "name": "Game"})
+    plugin._write_selection_state({"pool": {"seen": [1, 2]}})
+
+    assert Path(plugin._cache_path()).read_text(encoding="utf-8") == '{"cache_key":"k","name":"Game"}'
+    assert Path(plugin._selection_state_path()).read_text(encoding="utf-8") == '{"pool":{"seen":[1,2]}}'
+    assert plugin._read_cache() == {"cache_key": "k", "name": "Game"}
+    assert plugin._read_selection_state() == {"pool": {"seen": [1, 2]}}
+
+
+def test_a_cancelled_refresh_is_not_answered_with_the_stale_picture(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = base_settings()
+    write_matching_cache(plugin, settings, tmp_path)
+    monkeypatch.setattr(plugin, "_select_item", lambda *args, **kwargs: {"id": 2, "name": "Fresh Game"})
+
+    def cancelled(*_args, **_kwargs):
+        raise TaskCancelled("refresh was cancelled")
+
+    monkeypatch.setattr(plugin, "_prepare_shelf", cancelled)
+
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image({**settings, "forceRefresh": True}, FakeDeviceConfig())
