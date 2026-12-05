@@ -18,6 +18,7 @@ from pathlib import Path
 
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.atomic_file import atomic_write_json
+from utils.cache_manager import touch_in_use
 from utils.plugin_cache import parse_datetime
 
 
@@ -133,6 +134,8 @@ class StoreNames:
         try:
             if self.path.is_symlink() or self.path.stat().st_size > MAX_STORES_BYTES:
                 return {}
+            # The download cache drops its least recently used files by file time: a read counts as a use.
+            touch_in_use(self.path)
             envelope = json.loads(self.path.read_text(encoding="utf-8"))
             if not isinstance(envelope, dict) or envelope.get("schema") != STORES_SCHEMA:
                 return {}

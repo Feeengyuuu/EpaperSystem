@@ -329,3 +329,25 @@ def test_cache_from_before_reviews_and_lows_is_refetched_once(tmp_path):
     assert repo.load({}, now=NOW + timedelta(minutes=5)).state == "live"
     assert repo.load({}, now=NOW + timedelta(minutes=10)).state == "fresh_cache"
     assert [url for url, _ in http.calls].count(API_URL) == 2
+
+
+def test_reading_the_kept_store_names_counts_as_using_them(tmp_path):
+    import os
+    import time
+
+    from plugins.game_deals.facts import STORES_SCHEMA, StoreNames
+
+    path = tmp_path / "stores.json"
+    path.write_text(json.dumps({"schema": STORES_SCHEMA, "checked_at": NOW.isoformat(), "stores": {"1": "Steam"}}),
+                    encoding="utf-8")
+    old = time.time() - 3 * 86400
+    os.utime(path, (old, old))
+    asked = []
+    http = SimpleNamespace(request_json=lambda *args, **kwargs: asked.append(args))
+
+    # The names are asked for once a month and read at every refresh; on a card mounted noatime only
+    # the read's own mark keeps the file from being the cache's least recently used.
+    assert StoreNames(path, http=http, user_agent="test").names(now=NOW + timedelta(days=1)) == {"1": "Steam"}
+
+    assert asked == []
+    assert time.time() - path.stat().st_mtime < 60
