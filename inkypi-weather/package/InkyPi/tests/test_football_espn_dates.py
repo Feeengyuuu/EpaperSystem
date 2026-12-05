@@ -193,6 +193,37 @@ def test_live_overlay_warm_read_does_not_repeat_same_timestamp_fetch(monkeypatch
     assert len(session.calls) == finished_count
 
 
+def test_live_window_refresh_parses_the_league_once_when_kept_and_twice_when_polled(monkeypatch, tmp_path):
+    later = match("later", "2026-10-03T19:00:00Z")
+    session = ESPN({"202609": {"events": [match("live", "2026-09-23T11:30:00Z", "in", "1")]},
+                    "202610": {"events": [later]}})
+    plugin = plugin_for(monkeypatch, tmp_path, session)
+    settings = {"clubFootballEnabledLeagues": "PL"}
+    plugin._football_data_key = lambda *_args: ""
+    plugin._load_club_football_data(settings, None, timezone.utc, NOW)
+    parse = SportsDashboard._parse_club_espn_events
+    parses = []
+
+    def counted(league_code, payload, *args, **kwargs):
+        parses.append(len(payload.get("events") or []))
+        return parse(league_code, payload, *args, **kwargs)
+
+    monkeypatch.setattr(SportsDashboard, "_parse_club_espn_events", staticmethod(counted))
+    # The live window is still fresh: the merged season is parsed once and handed on.
+    by_league, _standings, _state, _fetched = plugin._load_club_football_data(
+        settings, None, timezone.utc, NOW + timedelta(seconds=30))
+    assert parses == [2]
+    assert {event["provider_event_id"]: event["home_score"] for event in by_league["PL"]} == {"live": 1, "later": 0}
+    # The live window is due: the kept merge decides that, the day's games are checked, and the
+    # new merge is parsed for the page.
+    parses.clear()
+    session.feeds["202609"]["events"][0] = match("live", "2026-09-23T11:30:00Z", "in", "2")
+    by_league, _standings, state, _fetched = plugin._load_club_football_data(
+        settings, None, timezone.utc, NOW + timedelta(seconds=61))
+    assert parses == [2, 1, 2] and state.endswith("LIVE")
+    assert {event["provider_event_id"]: event["home_score"] for event in by_league["PL"]} == {"live": 2, "later": 0}
+
+
 @pytest.mark.parametrize("league", ["PL", "CSL"])
 def test_cache_only_ignores_force_without_network_or_disk_writes(monkeypatch, tmp_path, league):
     session = ESPN({})

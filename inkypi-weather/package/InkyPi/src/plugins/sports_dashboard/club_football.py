@@ -1511,10 +1511,7 @@ class ClubFootballMixin:
         )
         cached_payload = cache.get("payload") or {}
         fetched_at = cache.get("fetched_at")
-        cached_events = self._parse_club_espn_events(
-            league_code, cached_payload, timezone_info, fetched_at
-        )
-        cache_seconds = self._club_espn_wide_cache_seconds(cached_events, now)
+        cache_seconds = self._club_espn_wide_cache_seconds(None, now)
         force_refresh = self._force_refresh_requested(settings)
         live_current_path = self._club_football_cache_path("espn_live", league_code)
         live_last_good_path = self._club_football_last_good_cache_path(
@@ -1545,13 +1542,10 @@ class ClubFootballMixin:
             else cached_payload
         )
         combined_fetched_at = live_fetched_at if live_is_newer else fetched_at
-        # Without a newer live window the combined payload is the kept one, already parsed.
-        combined_events = (
-            self._parse_club_espn_events(
-                league_code, combined_payload, timezone_info, combined_fetched_at
-            )
-            if live_is_newer
-            else cached_events
+        # The combined payload is the one parsed: it decides how soon the live window is read
+        # again. Without a newer live window it is the kept payload itself.
+        combined_events = self._parse_club_espn_events(
+            league_code, combined_payload, timezone_info, combined_fetched_at
         )
 
         def parsed(payload, state, stamp, events):
@@ -1569,9 +1563,16 @@ class ClubFootballMixin:
             and not live_payload.get("events")
             and wide_cache_fresh
         ):
+            # An empty live window hides the kept games still to be played inside it, so the
+            # kept schedule is parsed as well to see whether one of them is near.
             overlay_cache_seconds = min(
                 overlay_cache_seconds,
-                self._club_espn_cache_seconds(cached_events, now),
+                self._club_espn_cache_seconds(
+                    self._parse_club_espn_events(
+                        league_code, cached_payload, timezone_info, fetched_at
+                    ),
+                    now,
+                ),
             )
         needs_overlay_refresh = (
             overlay_cache_seconds < CLUB_FOOTBALL_NORMAL_CACHE_SECONDS
@@ -1609,10 +1610,9 @@ class ClubFootballMixin:
 
         if force_refresh or not cache:
             try:
-                cached_payload, source_state, fetched_at, cached_events = fetch_wide_payload()
+                cached_payload, source_state, fetched_at, combined_events = fetch_wide_payload()
                 base_fetched_utc = self._parse_cached_utc(fetched_at)
                 combined_payload = cached_payload
-                combined_events = cached_events
                 wide_cache_fresh = True
                 overlay_cache_seconds = self._club_espn_cache_seconds(
                     combined_events, now
