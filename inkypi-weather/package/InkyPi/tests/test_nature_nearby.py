@@ -1,3 +1,4 @@
+import json
 import sys
 import time
 from datetime import datetime
@@ -191,7 +192,7 @@ def test_birds_load_only_with_an_ebird_key(monkeypatch, tmp_path):
         monkeypatch.setattr(sources, f"fetch_{name}", lambda *_args, data=payload[name]["data"]: data)
     keys = []
     monkeypatch.setattr(sources, "fetch_notable",
-                        lambda _home, _radius, key, _ctx: keys.append(key) or {"species": 0, "items": []})
+                        lambda _home, _radius, key, _ctx, _names: keys.append(key) or {"species": 0, "items": []})
 
     class KeyedDevice(Device):
         def load_env_key(self, key):
@@ -735,3 +736,55 @@ def test_the_most_active_observer_stands_on_the_foot_with_their_avatar(monkeypat
     assert (200, 40, 160) not in set(plain.convert("RGB").get_flattened_data())
     # Round: the portrait's corners stay paper.
     assert shown.getpixel((face[0], face[1])) != (200, 40, 160)
+
+
+def test_a_birds_chinese_name_or_its_lack_of_one_is_asked_once_and_kept(monkeypatch, tmp_path):
+    from datetime import timedelta
+
+    calls, failing = [], set()
+
+    def fake_get_json(url, params, _context, max_bytes=0, headers=None):
+        calls.append(params["q"])
+        if params["q"] in failing:
+            raise OSError("timed out")
+        if params["q"] == "Aegolius acadicus":
+            return {"results": [{"name": "Aegolius acadicus", "preferred_common_name": "棕榈鬼鸮"}]}
+        return {"results": []}
+
+    def birds():
+        return [{"name": "Northern Saw-whet Owl", "scientific": "Aegolius acadicus"},
+                {"name": "Western Tanager", "scientific": "Piranga ludoviciana"},
+                {"name": "Mystery Gull", "scientific": "Larus incognitus"}]
+
+    monkeypatch.setattr(sources, "_get_json", fake_get_json)
+    path = tmp_path / "names" / "bird_names.json"
+    failing.add("Larus incognitus")
+
+    first = sources.chinese_bird_names(birds(), None, sources.BirdNames(path, NOW))
+    again = sources.chinese_bird_names(birds(), None, sources.BirdNames(path, NOW + timedelta(hours=1)))
+
+    assert [item["name"] for item in first] == [item["name"] for item in again] == [
+        "棕榈鬼鸮", "Western Tanager", "Mystery Gull"]
+    assert again[0]["name_en"] == "Northern Saw-whet Owl"
+    # The name and the species without one are read from the file; the lookup that failed is asked again.
+    assert calls == ["Aegolius acadicus", "Piranga ludoviciana", "Larus incognitus", "Larus incognitus"]
+    assert set(json.loads(path.read_text(encoding="utf-8"))) == {"Aegolius acadicus", "Piranga ludoviciana"}
+
+    # After thirty days each is asked again.
+    del calls[:]
+    sources.chinese_bird_names(birds(), None, sources.BirdNames(path, NOW + timedelta(days=31)))
+    assert calls == ["Aegolius acadicus", "Piranga ludoviciana", "Larus incognitus"]
+
+
+def test_the_kept_bird_names_stay_bounded_and_survive_a_damaged_file(monkeypatch, tmp_path):
+    path = tmp_path / "bird_names.json"
+    path.write_text("{not json", encoding="utf-8")
+    kept = sources.BirdNames(path, NOW)
+    assert kept.get("Aegolius acadicus") is None
+    monkeypatch.setattr(sources, "BIRD_NAMES_KEPT", 3)
+    for index in range(5):
+        kept.put(f"Species {index}", "")
+    kept.save()
+
+    assert len(json.loads(path.read_text(encoding="utf-8"))) == 3
+    assert sources.BirdNames(path, NOW).get("Species 4") == ""

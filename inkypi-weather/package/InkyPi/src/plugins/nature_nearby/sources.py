@@ -6,16 +6,22 @@ birds reported nearby this week."""
 from __future__ import annotations
 
 import html
+import json
+import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
 
 from runtime.refresh_contracts import TaskCancelled
+from utils.atomic_file import atomic_write_json
+from utils.cache_manager import touch_in_use
 from utils.http_client import get_http_client
 
 
+logger = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
 USER_AGENT = "InkyPi NatureNearby/1.0 (personal e-paper display)"
 REQUEST_TIMEOUT = (3, 9)
@@ -67,6 +73,10 @@ EBIRD_NOTABLE_URL = "https://api.ebird.org/v2/data/obs/geo/recent/notable"
 EBIRD_DAYS = 7
 EBIRD_MAX_KM = 50  # eBird's largest search radius
 MAX_BIRDS = 6
+# A bird's Chinese name on iNaturalist (or its lack of one) is kept this long, for this many species.
+BIRD_NAME_DAYS = 30
+BIRD_NAMES_KEPT = 200
+BIRD_NAMES_MAX_BYTES = 64 * 1024
 # California's water: the six large reservoirs' storage against capacity and the date's historical
 # average (CDEC's daily conditions, 3.5 KB), north to south with their Chinese names; and the
 # Sierra's snow at three SNOTEL stations (Palisades Tahoe, Echo Peak, the Central Sierra Snow Lab)
@@ -289,31 +299,88 @@ def normalize_notable(rows, home):
     return {"species": len(latest), "items": items[:MAX_BIRDS]}
 
 
-def chinese_bird_names(items, context):
-    """Give each bird its Chinese common name from iNaturalist (by scientific name), since eBird's
-    notable feed answers in English; a name not found stays as it is."""
-    for item in items:
-        if not item.get("scientific") or re.search(r"[一-鿿]", item.get("name") or ""):
-            continue
+class BirdNames:
+    """iNaturalist's answers kept in ``path``: each scientific name with its Chinese common name
+    ("" when iNaturalist has none) and when it was asked, for BIRD_NAME_DAYS. A lookup that
+    failed is not kept, so the next refresh asks again."""
+
+    def __init__(self, path, now):
+        self.path = Path(path)
+        self.now = now.astimezone(timezone.utc)
+        self.answers, self.changed = {}, False
         try:
-            data = _get_json(f"{V1_URL}/taxa", {"q": item["scientific"], "rank": "species", "per_page": 1,
-                                                "locale": "zh-CN"}, context, max_bytes=128 * 1024)
-        except TaskCancelled:
-            raise
-        except Exception:
-            continue
-        taxon = ((data or {}).get("results") or [{}])[0]
-        name = str(taxon.get("preferred_common_name") or "")
-        if taxon.get("name") == item["scientific"] and re.search(r"[一-鿿]", name):
-            item["name_en"], item["name"] = item["name"], name[:24]
+            if self.path.is_symlink() or self.path.stat().st_size > BIRD_NAMES_MAX_BYTES:
+                return
+            # The download cache drops its least recently used files by file time: a read counts as a use.
+            touch_in_use(self.path)
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        for scientific, answer in (data.items() if isinstance(data, dict) else ()):
+            asked = parse_time(answer.get("at")) if isinstance(answer, dict) else None
+            if (asked is not None and timedelta(0) <= self.now - asked < timedelta(days=BIRD_NAME_DAYS)
+                    and isinstance(answer.get("name"), str)):
+                self.answers[str(scientific)] = {"name": answer["name"][:24], "at": asked.isoformat()}
+
+    def get(self, scientific):
+        """The kept Chinese name, "" for a species known to have none, None when not asked yet."""
+        answer = self.answers.get(scientific)
+        return None if answer is None else answer["name"]
+
+    def put(self, scientific, name):
+        self.answers[scientific] = {"name": name, "at": self.now.isoformat()}
+        while len(self.answers) > BIRD_NAMES_KEPT:
+            self.answers.pop(min(self.answers, key=lambda key: self.answers[key]["at"]))
+        self.changed = True
+
+    def save(self):
+        if not self.changed:
+            return
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(self.path, self.answers)
+            self.changed = False
+        except (OSError, ValueError) as exc:
+            logger.warning("Nature Nearby could not keep the birds' Chinese names (%s)", type(exc).__name__)
+
+
+def chinese_bird_names(items, context, kept=None):
+    """Give each bird its Chinese common name from iNaturalist (by scientific name), since eBird's
+    notable feed answers in English; a name not found stays as it is. With ``kept`` (a BirdNames)
+    a species is asked about once and its answer, a name or none, read from there afterwards."""
+    try:
+        for item in items:
+            scientific = item.get("scientific")
+            if not scientific or re.search(r"[一-鿿]", item.get("name") or ""):
+                continue
+            name = kept.get(scientific) if kept is not None else None
+            if name is None:
+                try:
+                    data = _get_json(f"{V1_URL}/taxa", {"q": scientific, "rank": "species", "per_page": 1,
+                                                        "locale": "zh-CN"}, context, max_bytes=128 * 1024)
+                except TaskCancelled:
+                    raise
+                except Exception:
+                    continue
+                taxon = ((data or {}).get("results") or [{}])[0]
+                name = str(taxon.get("preferred_common_name") or "")
+                name = name[:24] if taxon.get("name") == scientific and re.search(r"[一-鿿]", name) else ""
+                if kept is not None:
+                    kept.put(scientific, name)
+            if name:
+                item["name_en"], item["name"] = item["name"], name
+    finally:
+        if kept is not None:
+            kept.save()
     return items
 
 
-def fetch_notable(home, radius, key, context):
+def fetch_notable(home, radius, key, context, bird_names=None):
+    """eBird's notable birds around home; ``bird_names`` (a BirdNames) keeps their Chinese names."""
     params = {"lat": home[0], "lng": home[1], "dist": min(radius, EBIRD_MAX_KM), "back": EBIRD_DAYS,
               "detail": "simple", "sppLocale": "zh_SIM", "maxResults": 200}
     data = normalize_notable(_get_json(EBIRD_NOTABLE_URL, params, context, headers={"X-eBirdApiToken": key}), home)
-    chinese_bird_names(data["items"], context)
+    chinese_bird_names(data["items"], context, bird_names)
     return data
 
 

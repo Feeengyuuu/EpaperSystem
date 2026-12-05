@@ -73,7 +73,9 @@ class NatureNearby(BasePlugin):
             "home": list(home), "radius_km": radius,
             # Notable birds are an optional extra: without a key the page leaves them out.
             "birds": load(Source("birds", identity,
-                                 lambda ctx: sources.fetch_notable(home, radius, ebird_key, ctx),
+                                 lambda ctx: sources.fetch_notable(
+                                     home, radius, ebird_key, ctx,
+                                     sources.BirdNames(self._cache("names") / "bird_names.json", now)),
                                  fresh_seconds=3600, usable_seconds=2 * 86400, validate=sources.valid_notable,
                                  timeout_seconds=10)) if ebird_key else None,
         }
