@@ -19,6 +19,7 @@ from utils.safe_image import ImageLimits, safe_open_base64_image, safe_open_imag
 from utils.theme_utils import get_theme_context, get_theme_palette, rgb_to_hex
 import base64
 import concurrent.futures
+from contextvars import ContextVar
 from io import BytesIO
 from functools import lru_cache
 from bs4 import BeautifulSoup
@@ -35,6 +36,7 @@ import re
 import subprocess
 import threading
 import time
+import zlib
 from utils.cache_manager import touch_in_use
 
 logger = logging.getLogger(__name__)
@@ -54,6 +56,7 @@ STEAM_LOCAL_ASSET_IMAGE_LIMITS = ImageLimits(
     max_height=1024,
     max_pixels=1024 * 1024,
 )
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 BOLD_SAFE_MIDDLE_DOT = "\u2027"
 TRUE_SETTING_VALUES = {"1", "true", "yes", "on"}
 FALSE_SETTING_VALUES = {"0", "false", "no", "off"}
@@ -72,7 +75,6 @@ STATIC_NOTO_SANS_SC_PATH = os.path.join(STATIC_FONT_DIR, "NotoSansSC-VF.ttf")
 STEAM_LOGO_PATH = os.path.join(PLUGIN_DIR, "assets", "steam_logo.png")
 STEAM_TITLE_WORDMARK_PATH = os.path.join(PLUGIN_DIR, "assets", "steam_charts_title_wordmark.png")
 STEAM_PIXEL_KAIJU_PATH = os.path.join(PLUGIN_DIR, "assets", "steam_charts_pixel_kaiju.png")
-STEAM_HEADER_BAR_PATH = os.path.join(PLUGIN_DIR, "assets", "steam_header_pixel_bar.png")
 STEAMCHARTS_HOME_URL = "https://steamcharts.com"
 STEAMCHARTS_CHART_URL = "https://steamcharts.com/app/{appid}/chart-data.json"
 STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
@@ -104,6 +106,12 @@ STEAM_STORE_METADATA_TTL = 6 * 3600
 STEAM_PRIMARY_GAME_LANGUAGE = "schinese"
 STEAM_SECONDARY_GAME_LANGUAGE = "english"
 STEAMCHARTS_REQUESTS_PER_SECOND = 2
+# Each game's figures worked out from its chart (the download is its whole history, up to 8 MB)
+# are kept this long in the media cache, under the app and the window they were worked out for.
+CHART_STATS_FILE = "chart_stats.json"
+CHART_STATS_TTL = 45 * 60
+# Figures past their use are dropped from the file after a day; it holds the newest of them.
+CHART_STATS_KEEP, CHART_STATS_MAX, CHART_STATS_BYTES = 24 * 3600, 64, 256 * 1024
 SANS_FONT_FAMILIES = (
     "Microsoft YaHei",
     "\u5fae\u8f6f\u96c5\u9ed1",
@@ -214,7 +222,12 @@ class _RateLimiter:
             self._next_request_at = now + self._interval
 
 
+# {(app id, language): (time.monotonic() it is due again, store details)}, newest last.
+_STORE_DETAILS = {}
+_STORE_DETAILS_LOCK = threading.Lock()
 steamcharts_rate_limiter = _RateLimiter(STEAMCHARTS_REQUESTS_PER_SECOND)
+# While the combined page gathers its boards: a list that takes the homepage once it is downloaded.
+_SHARED_HOMEPAGE = ContextVar("steamcharts_shared_homepage", default=None)
 
 
 class SteamCharts(LiveOverviewMixin, BasePlugin):
@@ -324,8 +337,13 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
     def _fetch_combined_chart_groups(self, items_count, show_images=True):
         groups = []
-        for group_config in COMBINED_CHART_GROUPS:
-            games = self._fetch_games(group_config["source"], items_count)
+        shared_homepage = _SHARED_HOMEPAGE.set([])
+        try:
+            fetched = [self._fetch_games(group_config["source"], items_count)
+                       for group_config in COMBINED_CHART_GROUPS]
+        finally:
+            _SHARED_HOMEPAGE.reset(shared_homepage)
+        for group_config, games in zip(COMBINED_CHART_GROUPS, fetched):
             self._apply_store_metadata(games, include_images=show_images)
             if group_config["table_variant"] == "top_games":
                 # Ranked by the count the row shows, so the board reads in order.
@@ -1021,36 +1039,6 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
     @staticmethod
     @lru_cache(maxsize=1)
-    def _load_pixel_kaiju_source():
-        if not os.path.exists(STEAM_PIXEL_KAIJU_PATH):
-            return None
-        try:
-            with safe_open_image(
-                STEAM_PIXEL_KAIJU_PATH,
-                limits=STEAM_LOCAL_ASSET_IMAGE_LIMITS,
-            ) as kaiju:
-                return kaiju.convert("RGBA")
-        except Exception:
-            logger.warning("Could not load Steam pixel kaiju asset: %s", STEAM_PIXEL_KAIJU_PATH)
-            return None
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def _load_header_bar_source():
-        if not os.path.exists(STEAM_HEADER_BAR_PATH):
-            return None
-        try:
-            with safe_open_image(
-                STEAM_HEADER_BAR_PATH,
-                limits=STEAM_LOCAL_ASSET_IMAGE_LIMITS,
-            ) as bar:
-                return bar.convert("RGBA")
-        except Exception:
-            logger.warning("Could not load Steam header bar asset: %s", STEAM_HEADER_BAR_PATH)
-            return None
-
-    @staticmethod
-    @lru_cache(maxsize=1)
     def _load_steam_logo_source():
         if not os.path.exists(STEAM_LOGO_PATH):
             return None
@@ -1627,20 +1615,37 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         appid = str(app_id or "").strip()
         if not appid.isdigit():
             return {}
+        key = (appid, language)
+        now = time.monotonic()
+        with _STORE_DETAILS_LOCK:
+            kept = _STORE_DETAILS.get(key)
+        if kept and now < kept[0]:
+            return kept[1]
         try:
-            return SteamCharts._fetch_store_appdetails_cached(
-                appid, language, int(time.monotonic() // STEAM_STORE_METADATA_TTL)
-            )
+            data = SteamCharts._request_store_appdetails(appid, language)
         except TaskCancelled:
             raise
         except Exception as e:
             logger.warning(f"Steam store appdetails unavailable for {appid} ({language}): {e}")
             return {}
+        with _STORE_DETAILS_LOCK:
+            _STORE_DETAILS.pop(key, None)
+            _STORE_DETAILS[key] = (now + SteamCharts._store_details_life(appid, language), data)
+            while len(_STORE_DETAILS) > STEAM_CAPSULE_CACHE_SIZE:
+                _STORE_DETAILS.pop(next(iter(_STORE_DETAILS)))
+        return data
 
     @staticmethod
-    @lru_cache(maxsize=STEAM_CAPSULE_CACHE_SIZE)
-    def _fetch_store_appdetails_cached(appid, language, cache_epoch):
-        # Exceptions are deliberately outside the cached result: one transient or
+    def _store_details_life(appid, language):
+        """Seconds one game's store details are kept: between half and one and a half times
+        STEAM_STORE_METADATA_TTL, fixed by the game and language, so the details of the games on
+        a page come due a few at a time and not all in one refresh."""
+        share = zlib.crc32(f"{appid}:{language}".encode("ascii", "replace")) / 0xFFFFFFFF
+        return STEAM_STORE_METADATA_TTL * (0.5 + share)
+
+    @staticmethod
+    def _request_store_appdetails(appid, language):
+        # Only a successful answer for this app is returned and kept: one transient or
         # mismatched response must not pin missing metadata for the process lifetime.
         payload = get_http_client().request_json(
             "GET", STEAM_STORE_APPDETAILS,
@@ -1670,18 +1675,28 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
     def _fetch_homepage(self, failure_message):
         """Return SteamCharts homepage HTML or raise a descriptive runtime error."""
+        # The combined page's boards are sections of one page: the second board reads the copy
+        # the first one downloaded.
+        shared = _SHARED_HOMEPAGE.get()
+        if shared:
+            return shared[0]
         try:
             steamcharts_rate_limiter.wait()
-            return get_http_client().request_text(
+            page = get_http_client().request_text(
                 "GET",
                 STEAMCHARTS_HOME_URL,
                 timeout=15,
                 max_bytes=4 * 1024 * 1024,
                 errors="replace",
             ).data
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.error(f"Failed to fetch SteamCharts homepage: {e}")
             raise RuntimeError(f"{failure_message}: {e}") from e
+        if shared is not None:
+            shared.append(page)
+        return page
 
     @staticmethod
     def _extract_table_rows(page_html, table_id, missing_message):
@@ -1854,24 +1869,71 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         return games
 
     def _fetch_chart_data_batch(self, app_ids, sparkline_hours=48, include_change=False, sparkline_style="line"):
-        """Fetch chart data for multiple games in parallel with a mode-specific window."""
+        """Chart figures for several games with a mode-specific window: those worked out within
+        CHART_STATS_TTL come from the kept file, the rest are downloaded in parallel."""
         results = {}
+        path = self.cache_dir(leaf="media") / CHART_STATS_FILE
+        kept = self._read_chart_stats(path)
+        now = time.time()
+        wanted = []
+        for app_id in app_ids:
+            entry = kept.get(self._chart_stats_key(app_id, sparkline_hours, include_change, sparkline_style))
+            if entry and 0 <= now - entry["at"] < CHART_STATS_TTL:
+                results[app_id] = entry["stats"]
+            else:
+                wanted.append(app_id)
+        if not wanted:
+            touch_in_use(path)
+            return results
 
         def fetch_one(app_id):
             return app_id, self._fetch_chart_stats(app_id, sparkline_hours, include_change, sparkline_style)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_PROVIDER_IO_WORKERS) as executor:
-            futures = {executor.submit(fetch_one, aid): aid for aid in app_ids}
+            futures = {executor.submit(fetch_one, aid): aid for aid in wanted}
             for future in concurrent.futures.as_completed(futures):
                 try:
                     aid, stats = future.result()
                     results[aid] = stats
+                except TaskCancelled:
+                    raise
                 except Exception as e:
                     aid = futures[future]
                     logger.warning(f"Chart data fetch failed for app {aid}: {e}")
                     results[aid] = {}
 
+        fresh = {self._chart_stats_key(aid, sparkline_hours, include_change, sparkline_style):
+                 {"at": now, "stats": results[aid]} for aid in wanted if results.get(aid)}
+        if fresh:
+            # Read again: the other board's figures were written since this one started.
+            kept = {key: entry for key, entry in self._read_chart_stats(path).items()
+                    if 0 <= now - entry["at"] < CHART_STATS_KEEP}
+            kept.update(fresh)
+            newest = sorted(kept.items(), key=lambda pair: pair[1]["at"])[-CHART_STATS_MAX:]
+            try:
+                atomic_write_json(path, dict(newest))
+            except OSError as error:
+                logger.warning("Steam chart figures not kept: %s", type(error).__name__)
         return results
+
+    @staticmethod
+    def _chart_stats_key(app_id, sparkline_hours, include_change, sparkline_style):
+        return f"{app_id}:{sparkline_hours}:{int(bool(include_change))}:{sparkline_style}"
+
+    @staticmethod
+    def _read_chart_stats(path):
+        """{key: {"at": seconds, "stats": figures}} from the kept file; {} when absent or unreadable."""
+        try:
+            if path.stat().st_size > CHART_STATS_BYTES:
+                return {}
+            state = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(state, dict):
+            return {}
+        return {key: entry for key, entry in state.items()
+                if isinstance(entry, dict) and isinstance(entry.get("stats"), dict) and entry["stats"]
+                and isinstance(entry.get("at"), (int, float)) and not isinstance(entry.get("at"), bool)}
 
     def _image_url_to_data_uri(self, image_url):
         if not image_url:
@@ -1895,9 +1957,17 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         if image is None:
             return ""
         try:
-            output = BytesIO()
-            image.save(output, format="PNG")
-            return "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+            # The picture was just opened and checked from this file, which the cache keeps as
+            # PNG: its bytes go out as they are. Only a picture the cache could not keep is encoded.
+            try:
+                payload = path.read_bytes()
+            except OSError:
+                payload = b""
+            if not payload.startswith(PNG_SIGNATURE) or len(payload) > STEAM_CAPSULE_IMAGE_LIMITS.max_bytes:
+                output = BytesIO()
+                image.save(output, format="PNG")
+                payload = output.getvalue()
+            return "data:image/png;base64," + base64.b64encode(payload).decode("ascii")
         finally:
             image.close()
 
@@ -1916,6 +1986,8 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 timeout=30,
                 max_bytes=8 * 1024 * 1024,
             ).data
+        except TaskCancelled:
+            raise
         except Exception as e:
             logger.warning(f"Failed chart data for app {app_id}: {e}")
             return {}
@@ -1928,35 +2000,50 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         # would skew the sparkline window and 24h comparison.
         latest_ts = data[-1][0]
         cutoff_window_ms = latest_ts - sparkline_hours * 3600 * 1000
+        cutoff_24h_ms = latest_ts - 24 * 3600 * 1000
+        cutoff_month_ms = latest_ts - 30 * 24 * 3600 * 1000
 
-        recent_window = [p for p in data if p[0] >= cutoff_window_ms]
+        # The whole history comes with every chart (years of points), so one pass over it gathers
+        # the sparkline window, the point nearest 24 hours back, the day's and all-time peaks and
+        # the 30-day sum. Ties keep the earliest point.
+        recent_window = []
+        target_24h = peak_all = None
+        target_gap = day_peak = None
+        month_sum = month_count = 0
+        for point in data:
+            timestamp, count = point[0], point[1]
+            if timestamp >= cutoff_window_ms:
+                recent_window.append(point)
+            gap = abs(timestamp - cutoff_24h_ms)
+            if target_gap is None or gap < target_gap:
+                target_gap, target_24h = gap, point
+            if peak_all is None or count > peak_all[1]:
+                peak_all = point
+            if timestamp >= cutoff_month_ms:
+                month_sum += count
+                month_count += 1
+                if timestamp >= cutoff_24h_ms and (day_peak is None or count > day_peak):
+                    day_peak = count
 
         current_players = recent_window[-1][1] if recent_window else data[-1][1]
 
         change_24h = None
         day_ago = None
         if include_change and len(data) >= 2:
-            cutoff_24h_ms = latest_ts - 24 * 3600 * 1000
-            target_24h = min(data, key=lambda p: abs(p[0] - cutoff_24h_ms))
             day_ago = target_24h[1]
             if target_24h[1] > 0:
                 change_24h = ((current_players - target_24h[1]) / target_24h[1]) * 100
 
         sparkline_svg = self._generate_sparkline_svg(recent_window, chart_style=sparkline_style)
-        # The whole history comes with every chart, so the page can also show the day's
-        # and all-time peaks and the 30-day average, and draw its own trend line.
-        day = [p[1] for p in data if p[0] >= latest_ts - 24 * 3600 * 1000] or [current_players]
-        month = [p[1] for p in data if p[0] >= latest_ts - 30 * 24 * 3600 * 1000]
-        peak_all = max(data, key=lambda p: p[1])
 
         return {
             "current_players": current_players,
             "change_24h": change_24h,
             "sparkline_svg": sparkline_svg,
-            "peak_24h": max(day),
+            "peak_24h": current_players if day_peak is None else day_peak,
             "peak_all": peak_all[1],
             "peak_all_ts": peak_all[0],
-            "avg_30d": round(sum(month) / len(month)) if month else None,
+            "avg_30d": round(month_sum / month_count) if month_count else None,
             "spark": self._spark_values(recent_window, daily=sparkline_style == "bars"),
             # The count 24 hours before the newest point: the trend line's dashed baseline.
             "spark_base": day_ago,

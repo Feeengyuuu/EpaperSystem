@@ -21,6 +21,7 @@ def clear_metadata_caches():
             method = getattr(SteamCharts, name, None)
             if hasattr(method, "cache_clear"):
                 method.cache_clear()
+        module._STORE_DETAILS.clear()
     clear()
     yield
     clear()
