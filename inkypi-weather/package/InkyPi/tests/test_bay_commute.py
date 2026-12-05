@@ -1103,3 +1103,20 @@ def test_the_road_title_row_carries_the_road_works_frieze_clear_of_the_count(mon
     # The art stands in that stretch: some of its orange and yellow, nothing past it.
     strip = image.crop((x0, y0, x1, y1 + 1)).convert("RGB")
     assert any(r > 200 and 120 < g < 200 and b < 90 for r, g, b in strip.get_flattened_data())
+
+
+def test_reading_a_long_kept_source_counts_as_using_its_file(plugin, monkeypatch):
+    from plugins.bay_commute import bay_commute as module
+
+    identity = {"station": "9414523"}
+    payload = {"schema": 2, "identity": identity, "fetched_at": NOW.isoformat(), "data": tide_data(NOW)}
+    plugin._write_cache("tides", identity, payload)
+    path = plugin._cache_dir() / plugin._cache_key("tides", identity)
+    used = []
+    monkeypatch.setattr(module, "touch_in_use", lambda *paths: used.extend(paths))
+
+    assert plugin._read_cache("tides", identity)["data"] == payload["data"]
+    assert used == [path]
+    # A file that fails validation is not kept alive by being looked at.
+    path.write_text("{}", encoding="utf-8")
+    assert plugin._read_cache("tides", identity) is None and used == [path]

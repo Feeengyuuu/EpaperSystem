@@ -161,3 +161,108 @@ def test_real_render_keeps_arbitrary_places_timestamps_and_empty_state_readable(
     assert all(0 <= box[0] <= box[2] <= 800 and 0 <= box[1] <= box[3] <= 480 for _, box in bounds)
     assert page.size == (800, 480)
     page.close()
+
+
+def test_closure_camera_files_are_kept_beside_the_page_cache_not_inside_it(tmp_path, monkeypatch):
+    own = tmp_path / "commute"
+    monkeypatch.setenv("BAY_COMMUTE_CACHE_DIR", str(own))
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path / "traffic"))
+    raw = stored_frame(tmp_path / "sample")
+    raw_camera = {"cctv": {"inService": "true", "location": {**CAMERA, "locationName": "TVC53 road"},
+                            "imageData": {"static": {"currentImageURL": URL}}}}
+    monkeypatch.setattr(subject, "get_http_client", lambda: SimpleNamespace(
+        request_json=lambda *a, **k: SimpleNamespace(data={"data": [raw_camera]}),
+        request_bytes=lambda *a, **k: SimpleNamespace(data=raw)))
+    plugin = BayCommute({"id": "bay_commute"})
+    # The page's own readings fill its folder to the file budget.
+    for index in range(16):
+        plugin._write_cache("buoy", {"station": str(index)}, {"schema": 2})
+    readings = sorted(path.name for path in own.iterdir())
+
+    result = subject.load_nearby(plugin, payload(), NOW, context=context(), allow_network=True)
+    result[closure()["id"]]["image"].close()
+    plugin._write_cache("buoy", {"station": "0"}, {"schema": 2})
+
+    cameras = subject.camera_root(own)
+    assert cameras.parent == own.parent and own not in cameras.parents and cameras != own
+    assert {path.name for path in (cameras / "camera_frames").iterdir()} == {
+        hashlib.sha256(URL.encode()).hexdigest()[:24] + ".jpg", "frames.json"}
+    assert any((cameras / "camera_sources").iterdir())
+    # Writing a reading with the stills on disk removes none of the page's readings.
+    assert sorted(path.name for path in own.iterdir()) == readings and len(readings) == 16
+
+
+def test_a_stale_still_is_decoded_once_when_no_camera_has_a_fresh_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAY_COMMUTE_CACHE_DIR", str(tmp_path / "commute"))
+    shared = tmp_path / "traffic"
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(shared))
+    stored_frame(shared / "frames", NOW - timedelta(hours=1))
+    farther = {**CAMERA, "id": "TVC54", "latitude": CAMERA["latitude"] + .002, "image": URL.replace("tvc53", "tvc54")}
+    monkeypatch.setattr(subject, "_catalog", lambda *a, **k: [CAMERA, farther])
+    reads = []
+    read = subject._read_frame
+
+    def counted(directory, name, now):
+        frame = read(directory, name, now)
+        if frame:
+            reads.append(frame["image"])
+        return frame
+
+    monkeypatch.setattr(subject, "_read_frame", counted)
+    plugin = BayCommute({"id": "bay_commute"})
+
+    result = subject.load_nearby(plugin, payload(), NOW, context=context(), allow_network=False)
+
+    entry = result[closure()["id"]]
+    assert entry["camera_id"] == "TVC53" and entry["stale"] and len(reads) == 1
+    assert entry["image"] is reads[0] and entry["image"].getpixel((0, 0)) is not None
+    entry["image"].close()
+
+
+def test_stale_stills_left_unused_are_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("BAY_COMMUTE_CACHE_DIR", str(tmp_path / "commute"))
+    shared = tmp_path / "traffic"
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(shared))
+    raw = stored_frame(shared / "frames", NOW - timedelta(hours=1))
+    farther = {**CAMERA, "id": "TVC54", "latitude": CAMERA["latitude"] + .002, "image": URL.replace("tvc53", "tvc54")}
+    name = hashlib.sha256(farther["image"].encode()).hexdigest()[:24]
+    (shared / "frames" / f"{name}.jpg").write_bytes(raw)
+    index = json.loads((shared / "frames/frames.json").read_text())
+    index[name] = {"fetched": (NOW - timedelta(hours=2)).isoformat()}
+    (shared / "frames/frames.json").write_text(json.dumps(index))
+    monkeypatch.setattr(subject, "_catalog", lambda *a, **k: [CAMERA, farther])
+    opened = []
+    read = subject._read_frame
+    monkeypatch.setattr(subject, "_read_frame",
+                        lambda *args: (opened.append(frame := read(*args)) or frame))
+    plugin = BayCommute({"id": "bay_commute"})
+
+    result = subject.load_nearby(plugin, payload(), NOW, context=context(), allow_network=False)
+
+    entry = result[closure()["id"]]
+    spare = next(frame["image"] for frame in opened if frame and frame["image"] is not entry["image"])
+    assert entry["camera_id"] == "TVC53" and len([frame for frame in opened if frame]) == 2
+    with pytest.raises(ValueError):
+        spare.getpixel((0, 0))
+    entry["image"].close()
+
+
+def test_the_camera_wall_directory_is_parsed_again_only_when_its_file_changes(tmp_path, monkeypatch):
+    sources_dir = tmp_path / "sources"
+    sources_dir.mkdir()
+    path = sources_dir / "cameras-home.json"
+    path.write_text(json.dumps({"fetched_at": NOW.isoformat(), "data": {"cameras": [CAMERA]}}))
+    parses = []
+    read = subject._read_json
+    monkeypatch.setattr(subject, "_read_json", lambda *args: parses.append(1) or read(*args))
+
+    first = subject._shared_catalog(tmp_path, NOW)
+    assert subject._shared_catalog(tmp_path, NOW) == first == [CAMERA] and len(parses) == 1
+    # The kept rows still go stale with the directory's own time.
+    assert subject._shared_catalog(tmp_path, NOW + timedelta(hours=13)) == []
+    other = {**CAMERA, "id": "TVC99"}
+    path.write_text(json.dumps({"fetched_at": (NOW + timedelta(minutes=1)).isoformat(),
+                                "data": {"cameras": [CAMERA], "patrol": [other, {"id": "nowhere"}]}}))
+    assert subject._shared_catalog(tmp_path, NOW) == [CAMERA, other] and len(parses) == 2
+    path.unlink()
+    assert subject._shared_catalog(tmp_path, NOW) == [] and not subject._DIRECTORY_FILES

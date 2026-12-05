@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.source_book import Source, SourceBook
@@ -72,25 +73,57 @@ def _read_json(path, limit):
         return {}
 
 
+def camera_root(root):
+    """The folder for the closure cameras' directory and stills: beside the page's cache folder,
+    not inside it. The page's cache budget counts every file under its folder, so stills kept
+    there would crowd out the page's own readings."""
+    return root.with_name(root.name + "_cameras")
+
+
 def _fresh(stamp, now, limit):
     parsed = parse_time(stamp)
     return parsed is not None and -300 <= (now - parsed).total_seconds() <= limit
 
 
-def _shared_catalog(root, now):
-    candidates = []
-    for path in sorted((root / "sources").glob("cameras-*.json"))[:8]:
-        entry = _read_json(path, DIRECTORY_LIMIT)
-        if not _fresh(entry.get("fetched_at"), now, DIRECTORY_AGE):
-            continue
-        data = entry.get("data") or {}
-        if not isinstance(data, dict):
-            continue
+# {directory file: ((size, mtime_ns), fetched_at, camera rows)} for the files of the last look.
+_DIRECTORY_FILES = {}
+_DIRECTORY_FILES_LOCK = threading.Lock()
+
+
+def _directory_file(path):
+    """(fetched_at, located camera rows) of one camera-wall directory file, parsed again only
+    when the file's size or time has changed. The rows are shared between calls: read only."""
+    try:
+        info = path.stat()
+        signature = (info.st_size, info.st_mtime_ns)
+    except OSError:
+        return None, []
+    with _DIRECTORY_FILES_LOCK:
+        kept = _DIRECTORY_FILES.get(path)
+    if kept and kept[0] == signature:
+        return kept[1], kept[2]
+    entry = _read_json(path, DIRECTORY_LIMIT)
+    data = entry.get("data") or {}
+    rows = []
+    if isinstance(data, dict):
         rows = [*(data.get("cameras") or []), *(data.get("patrol") or [])]
         rows = [row for row in rows if isinstance(row, dict)
                 and valid_coordinates(row.get("latitude"), row.get("longitude"))]
-        if rows:
-            candidates.append((entry["fetched_at"], rows))
+    with _DIRECTORY_FILES_LOCK:
+        _DIRECTORY_FILES[path] = (signature, entry.get("fetched_at"), rows)
+    return entry.get("fetched_at"), rows
+
+
+def _shared_catalog(root, now):
+    candidates = []
+    paths = sorted((root / "sources").glob("cameras-*.json"))[:8]
+    for path in paths:
+        fetched_at, rows = _directory_file(path)
+        if rows and _fresh(fetched_at, now, DIRECTORY_AGE):
+            candidates.append((fetched_at, rows))
+    with _DIRECTORY_FILES_LOCK:
+        for path in [kept for kept in _DIRECTORY_FILES if kept not in paths]:
+            del _DIRECTORY_FILES[path]
     return max(candidates, default=("", []), key=lambda item: item[0])[1]
 
 
@@ -125,7 +158,7 @@ def _catalog(root, shared_root, routes, now, context, allow_network):
     shared = _shared_catalog(shared_root, now)
     if shared:
         return shared
-    book = SourceBook(root / "camera_sources", CATALOG_BUDGET, schema=1, max_bytes=DIRECTORY_LIMIT)
+    book = SourceBook(camera_root(root) / "camera_sources", CATALOG_BUDGET, schema=1, max_bytes=DIRECTORY_LIMIT)
     source = Source("nearby_cameras", {"routes": sorted(routes)}, lambda ctx: _fetch_catalog(routes, ctx),
                     fresh_seconds=DIRECTORY_AGE, usable_seconds=14 * 86400,
                     validate=lambda data: isinstance(data, dict) and isinstance(data.get("cameras"), list)
@@ -154,18 +187,27 @@ def _read_frame(directory, name, now):
         return None
 
 
-def _frame(camera, root, shared_root, now, context, allow_network, request_budget=None):
+_UNREAD = object()
+
+
+def _frame(camera, root, shared_root, now, context, allow_network, request_budget=None, cached=_UNREAD):
+    """The camera's newest kept still, or a new one when that is stale and a request is allowed.
+    ``cached`` hands back the kept still (or None) an earlier call for this camera returned, so
+    it is not read and decoded again; this call then owns it."""
     url = cameras.safe_image_url(camera.get("image"))
     if not url:
+        if cached is not _UNREAD and cached:
+            cached["image"].close()
         return None
     name = hashlib.sha256(url.encode()).hexdigest()[:24]
-    directory = root / "camera_frames"
-    candidates = [frame for folder in (shared_root / "frames", directory)
-                  if (frame := _read_frame(folder, name, now)) is not None]
-    candidates.sort(key=lambda item: parse_time(item["fetched"]), reverse=True)
-    cached = candidates[0] if candidates else None
-    for duplicate in candidates[1:]:
-        duplicate["image"].close()
+    directory = camera_root(root) / "camera_frames"
+    if cached is _UNREAD:
+        candidates = [frame for folder in (shared_root / "frames", directory)
+                      if (frame := _read_frame(folder, name, now)) is not None]
+        candidates.sort(key=lambda item: parse_time(item["fetched"]), reverse=True)
+        cached = candidates[0] if candidates else None
+        for duplicate in candidates[1:]:
+            duplicate["image"].close()
     if cached and not cached["stale"]:
         return cached
     if (allow_network and context.remaining_seconds() >= 2.5
@@ -234,19 +276,26 @@ def load_nearby(plugin, payload, now, *, context, allow_network):
             matches = matching_cameras(row, catalog)
             entry = {"status": "no_match", "image": None}
             chosen = None
-            for camera in matches:
-                frame = _frame(camera, root, shared, now, child, False)
-                if frame and not frame["stale"]:
-                    chosen = camera, frame
-                    break
-                if frame:
-                    frame["image"].close()
-            if chosen is None:
+            # Stale stills read on the first pass, kept open for the second instead of decoded twice.
+            kept = []
+            try:
                 for camera in matches:
-                    frame = _frame(camera, root, shared, now, child, allow_network, request_budget)
-                    if frame:
+                    frame = _frame(camera, root, shared, now, child, False)
+                    if frame and not frame["stale"]:
                         chosen = camera, frame
                         break
+                    kept.append(frame)
+                if chosen is None:
+                    for camera in matches:
+                        frame = _frame(camera, root, shared, now, child, allow_network, request_budget,
+                                       cached=kept.pop(0))
+                        if frame:
+                            chosen = camera, frame
+                            break
+            finally:
+                for frame in kept:
+                    if frame:
+                        frame["image"].close()
             if chosen:
                 camera, frame = chosen
                 entry = {**frame, "status": "available", "camera_id": camera["id"],

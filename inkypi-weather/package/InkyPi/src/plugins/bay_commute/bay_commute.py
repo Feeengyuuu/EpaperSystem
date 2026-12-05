@@ -15,7 +15,7 @@ from runtime.long_task_executor import (
 )
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.app_utils import bounded_int, coerce_bool, get_available_font_names
-from utils.cache_manager import CacheBudget
+from utils.cache_manager import CacheBudget, touch_in_use
 
 from . import sierra, sources
 
@@ -72,6 +72,9 @@ class BayCommute(BasePlugin):
                     or payload.get("identity") != identity or not sources.parse_time(payload.get("fetched_at"))
                     or not self._valid_data(name, payload.get("data"))):
                 return None
+            # A reading kept for days (the bike docks, the Sierra rests) is read far more often
+            # than written: reading it counts as using it when the cache makes room.
+            touch_in_use(path)
             return payload
         except (OSError, ValueError, TypeError):
             return None
