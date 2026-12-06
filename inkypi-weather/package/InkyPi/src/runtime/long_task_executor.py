@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_LONG_TASK_TIMEOUT_SECONDS = 180.0
 DEFAULT_POLL_INTERVAL_SECONDS = 0.05
 DEFAULT_TERMINATE_GRACE_SECONDS = 0.25
+QUARANTINE_POLL_MAX_SECONDS = 1.0
 MAX_PAYLOAD_BYTES = 2 * 1024 * 1024
 MAX_RESULT_BYTES = 32 * 1024 * 1024
 MAX_PRIMITIVE_ITEMS = 20_000
@@ -88,8 +89,10 @@ class LongTaskExecutorClosed(RuntimeError):
 class LongTaskProcessLeakError(RuntimeError):
     """A child survived the complete terminate/kill/reap sequence."""
 
-    def __init__(self, pid: int | None):
+    def __init__(self, pid: int | None, process=None, process_group: int | None = None):
         self.pid = pid
+        self.process = process
+        self.process_group = process_group
         super().__init__("isolated task child could not be reaped")
 
 
@@ -646,13 +649,29 @@ class LongTaskExecutor:
             if aborted is not None:
                 return aborted
             return self._run_job_admitted(job)
-        except LongTaskProcessLeakError:
+        except LongTaskProcessLeakError as leak:
             # A live child still owns every resource admitted for this job.
-            # Transfer those leases into a sticky quarantine instead of
-            # publishing success or allowing another heavy child to start.
+            # Transfer those leases into a quarantine instead of publishing
+            # success or allowing another heavy child to start. They are the
+            # process-wide heavy-child and provider-exclusive capacity, so the
+            # quarantine ends when the child does: a killed child on a small
+            # board can outlive the reap window by a moment, and permits held
+            # past its exit would starve every later fetch until a restart.
             with self._lock:
                 self._quarantined_leases[job.handle.id] = tuple(leases)
             leases = []
+            logger.error(
+                "Isolated task child outlived its reap window; its capacity is held "
+                "until it exits. | task: %s | pid: %s",
+                job.task_name,
+                leak.pid,
+            )
+            threading.Thread(
+                target=self._release_quarantine_when_child_is_gone,
+                args=(job.handle.id, job.task_name, leak.process, leak.process_group),
+                name="inkypi-long-task-quarantine",
+                daemon=True,
+            ).start()
             return LongTaskResult(
                 "failed",
                 error_code="child_process_leaked",
@@ -763,7 +782,64 @@ class LongTaskExecutor:
                     except (OSError, ValueError):
                         pass
             else:
-                raise LongTaskProcessLeakError(getattr(process, "pid", None))
+                raise LongTaskProcessLeakError(
+                    getattr(process, "pid", None),
+                    process,
+                    self._claimed_child_process_group(
+                        process,
+                        process_group_ready_event,
+                    ),
+                )
+
+    def _release_quarantine_when_child_is_gone(
+        self,
+        task_id: str,
+        task_name: str,
+        process,
+        process_group: int | None,
+    ) -> None:
+        """Watch one leaked child and return its capacity once it has exited.
+
+        Runs on its own thread because the owner may shut the executor down
+        straight after the failure, which ends the coordinator. The child and
+        its group were already sent SIGKILL; this only observes.
+        """
+
+        started = time.monotonic()
+        pid = getattr(process, "pid", None)  # unreadable once the handle is closed
+        interval = self._poll_interval
+        while not self._quarantined_child_is_gone(process, process_group):
+            time.sleep(interval)
+            interval = min(QUARANTINE_POLL_MAX_SECONDS, interval * 2)
+        with self._lock:
+            leases = self._quarantined_leases.pop(task_id, ())
+            self._active.pop(task_id, None)
+        try:
+            process.close()
+        except (AttributeError, OSError, ValueError):
+            pass
+        for lease in reversed(leases):
+            lease.release()
+        logger.warning(
+            "Isolated task child exited after its reap window; capacity released. "
+            "| task: %s | pid: %s | waited_seconds: %.1f",
+            task_name,
+            pid,
+            time.monotonic() - started,
+        )
+
+    def _quarantined_child_is_gone(self, process, process_group: int | None) -> bool:
+        # Anything unexpected reads as "still there": holding capacity too long
+        # is the safe side of this check.
+        try:
+            if process.is_alive():
+                return False
+            process.join(timeout=0)
+            return process_group is None or not self._process_group_exists(
+                process_group
+            )
+        except Exception:
+            return False
 
     @staticmethod
     def _normalize_resource_kinds(resource_kinds) -> tuple[str, ...]:

@@ -176,6 +176,18 @@ class _NeverExitProcess:
         self.closed = True
 
 
+class _ClosablePidProcess(_NeverExitProcess):
+    """Like multiprocessing.Process, its pid cannot be read after close()."""
+
+    _pid = 9878
+
+    @property
+    def pid(self):
+        if self.closed:
+            raise ValueError("process object is closed")
+        return self._pid
+
+
 class _DirectSignalStopsProcess(_NeverExitProcess):
     pid = 9877
 
@@ -666,6 +678,125 @@ def test_cancel_of_unreapable_child_returns_leak_failure_without_reusing_capacit
         assert governor.kinds == [HEAVY_CHILD, PROVIDER_IO_EXCLUSIVE]
         assert [lease.release_calls for lease in governor.leases] == [0, 0]
     finally:
+        executor.shutdown(deadline_monotonic=time.monotonic() + 1)
+
+
+def _wait_until(condition, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition was not met in time")
+
+
+def test_child_that_dies_after_its_reap_window_gives_its_capacity_back(
+    monkeypatch,
+    caplog,
+):
+    # A killed child on a small board can outlive the reap window by a moment.
+    # Its permits are the process-wide heavy-child and provider-exclusive
+    # capacity: held past the child's exit, they starve every later fetch.
+    process_context = _NeverExitProcessContext(
+        message=("succeeded", {"value": 42}, None, None),
+        process=_ClosablePidProcess(),
+    )
+    process = process_context.process
+    pid = process.pid
+    governor = _TrackingGovernor()
+    watcher_errors = []
+    monkeypatch.setattr(threading, "excepthook", watcher_errors.append)
+    executor = LongTaskExecutor(
+        {"echo": _echo_task},
+        max_queue=0,
+        poll_interval_seconds=0.01,
+        terminate_grace_seconds=0.01,
+        multiprocessing_context=process_context,
+        resource_governor=governor,
+    )
+    try:
+        result = executor.submit(
+            "echo",
+            {"value": 42},
+            context=_context(2),
+            instance_identity=InstanceIdentity("late-exit", 1, 1),
+        ).result(timeout=1)
+        assert result.error_code == "child_process_leaked"
+    finally:
+        # The China HTTP client closes its executor straight after a failure.
+        executor.shutdown(deadline_monotonic=time.monotonic() + 1)
+
+    assert [lease.release_calls for lease in governor.leases] == [0, 0]
+    assert executor.active_processes == (pid,)
+
+    with caplog.at_level("WARNING", logger=long_task_module.logger.name):
+        process.started = False  # the kill lands at last
+
+        _wait_until(
+            lambda: all(lease.release_calls == 1 for lease in governor.leases)
+        )
+        _wait_until(lambda: executor.active_processes == ())
+        _wait_until(lambda: "capacity released" in caplog.text)
+    assert process.closed
+    assert f"pid: {pid}" in caplog.text
+    assert watcher_errors == []
+
+
+def test_capacity_stays_held_until_the_last_group_descendant_is_gone(monkeypatch):
+    process = _ExitedProcess()
+    process.pid = 6551
+    process_context = _ProcessGroupReadyContext(
+        message=("failed", None, "provider_failed", "provider failed"),
+        process=process,
+    )
+    governor = _TrackingGovernor()
+    descendant_alive = threading.Event()
+    descendant_alive.set()
+    probes = []
+
+    monkeypatch.setattr(long_task_module, "_is_posix_platform", lambda: True)
+    monkeypatch.setattr(long_task_module.signal, "SIGTERM", 15, raising=False)
+    monkeypatch.setattr(long_task_module.signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(long_task_module.os, "getpgrp", lambda: 7000, raising=False)
+
+    def killpg(pgid, signal_number):
+        assert pgid == process.pid
+        if signal_number == 0:
+            probes.append(time.monotonic())
+            if not descendant_alive.is_set():
+                raise ProcessLookupError(pgid)
+
+    monkeypatch.setattr(long_task_module.os, "killpg", killpg, raising=False)
+    executor = LongTaskExecutor(
+        {"echo": _echo_task},
+        max_queue=0,
+        poll_interval_seconds=0.01,
+        terminate_grace_seconds=0.01,
+        multiprocessing_context=process_context,
+        resource_governor=governor,
+    )
+    try:
+        result = executor.submit(
+            "echo",
+            {"value": "terminal"},
+            context=_context(2),
+            instance_identity=InstanceIdentity("late-descendant", 1, 1),
+        ).result(timeout=1)
+        assert result.error_code == "child_process_leaked"
+
+        seen = len(probes)
+        _wait_until(lambda: len(probes) >= seen + 2)
+        assert [lease.release_calls for lease in governor.leases] == [0, 0]
+        assert executor.active_processes == (process.pid,)
+
+        descendant_alive.clear()
+
+        _wait_until(
+            lambda: all(lease.release_calls == 1 for lease in governor.leases)
+        )
+        _wait_until(lambda: executor.active_processes == ())
+    finally:
+        descendant_alive.clear()
         executor.shutdown(deadline_monotonic=time.monotonic() + 1)
 
 
