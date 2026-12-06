@@ -39,10 +39,61 @@ def test_bangumi_takes_today_and_puts_the_most_watched_first():
         {"name": "Quiet", "rating": {"score": 9.1}, "collection": {"doing": 10}},
         {"name": "Loud", "name_cn": "热门", "rating": {"score": 7.0}, "collection": {"doing": 900}},
     ]}, {"weekday": {"id": 5}, "items": [{"name": "Friday"}]}]
-    data = sources.normalize_bangumi(payload, 6)
+    week = sources.normalize_bangumi(payload)
+    data = sources.bangumi_day(week, 6)
 
     assert [show["name"] for show in data["shows"]] == ["热门", "Quiet"]
     assert data["count"] == 2
+    # The reading keeps the whole week, so one taken on Friday still knows Saturday's shows.
+    assert [show["name"] for show in sources.bangumi_day(week, 5)["shows"]] == ["Friday"]
+    assert sources.bangumi_day(week, 7) == {"weekday": 7, "count": 0, "shows": []}
+    with pytest.raises(ValueError):
+        sources.normalize_bangumi([{"weekday": {"id": 6}, "items": []}])
+
+
+def test_bangumi_and_wikipedia_keep_their_cards_when_the_network_is_gone_after_midnight(tmp_path, monkeypatch):
+    import time
+
+    from plugins.base_plugin.source_book import LIVE, STALE_CACHE
+    from plugins.daily_pop import daily_pop as module
+    from runtime.refresh_contracts import TaskContext
+
+    calendar = [{"weekday": {"id": 6}, "items": [{"id": 1, "name": "Saturday", "collection": {"doing": 5}}]},
+                {"weekday": {"id": 7}, "items": [{"id": 2, "name": "Sunday", "collection": {"doing": 7}},
+                                                 {"id": 3, "name": "Late", "collection": {"doing": 1}}]}]
+    feed = {"mostread": {"date": "2026-12-04Z", "articles": [{"title": "条目", "views": 9}]}}
+    online = {"yes": True}
+
+    def get(url, _context, **_options):
+        if not online["yes"]:
+            raise TimeoutError("no network")
+        if url == sources.BANGUMI_URL:
+            return calendar
+        if "wikimedia" in url:
+            return feed
+        raise ValueError("not part of this test")
+
+    monkeypatch.setattr(sources, "_get", get)
+    monkeypatch.setattr(sources, "fetch_show_details", lambda *_args: {"shows": {}})
+    plugin = module.DailyPop({"id": "daily_pop"})
+    monkeypatch.setattr(plugin, "_cache_root", lambda: tmp_path)
+
+    def payload(now):
+        context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+        return plugin._payload({}, now, allow_network=True, context=context)
+
+    saturday = payload(datetime(2026, 12, 5, 23, 40, tzinfo=sources.PACIFIC))
+    assert saturday["bangumi"]["state"] == saturday["wiki"]["state"] == LIVE
+    assert [show["name"] for show in saturday["bangumi"]["data"]["shows"]] == ["Saturday"]
+
+    online["yes"] = False  # every fetch fails from here on, as on the night of 5 December
+    sunday = payload(datetime(2026, 12, 6, 8, 30, tzinfo=sources.PACIFIC))
+
+    assert sunday["bangumi"]["state"] == sunday["wiki"]["state"] == STALE_CACHE
+    assert sunday["bangumi"]["data"]["weekday"] == 7 and sunday["bangumi"]["data"]["count"] == 2
+    assert [show["name"] for show in sunday["bangumi"]["data"]["shows"]] == ["Sunday", "Late"]
+    assert [row["title"] for row in sunday["wiki"]["data"]["articles"]] == ["条目"]
+    assert sunday["wiki"]["data"]["day"] == "2026-12-04"
 
 
 def test_most_read_skips_special_pages_and_puzzle_counts_the_mate():
@@ -324,8 +375,8 @@ def test_show_details_ask_only_for_a_long_runners_latest_episodes(monkeypatch):
 def test_bangumi_keeps_each_shows_id_and_rank():
     payload = [{"weekday": {"id": 1}, "items": [{"id": 624923, "rank": 5310, "name": "Witch", "collection": {"doing": 9}}]}]
 
-    assert sources.normalize_bangumi(payload, 1)["shows"][0]["id"] == 624923
-    assert sources.normalize_bangumi(payload, 1)["shows"][0]["rank"] == 5310
+    show = sources.bangumi_day(sources.normalize_bangumi(payload), 1)["shows"][0]
+    assert (show["id"], show["rank"]) == (624923, 5310)
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])

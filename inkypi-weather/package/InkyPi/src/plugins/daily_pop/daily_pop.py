@@ -125,12 +125,13 @@ class DailyPop(BasePlugin):
         results = {
             "bilibili": load(Source("bilibili", {"ps": 10}, sources.fetch_bilibili, fresh_seconds=1800,
                                     usable_seconds=2 * 86400, validate=sources.valid_bilibili, timeout_seconds=8)),
-            "bangumi": load(Source("bangumi", {"weekday": now.isoweekday()},
-                                   lambda ctx: sources.fetch_bangumi(now, ctx), fresh_seconds=6 * 3600,
-                                   usable_seconds=86400, validate=sources.valid_bangumi, timeout_seconds=10)),
+            # Neither reading below is keyed by the day: a day-keyed one has nothing to fall back
+            # on after midnight, and a night without a network then empties its card.
+            "bangumi": load(Source("bangumi", {"calendar": "week"}, sources.fetch_bangumi, fresh_seconds=6 * 3600,
+                                   usable_seconds=2 * 86400, validate=sources.valid_bangumi, timeout_seconds=10)),
             "songs": load(Source("songs", {"chart": "us-most-played"}, sources.fetch_songs, fresh_seconds=6 * 3600,
                                  usable_seconds=3 * 86400, validate=sources.valid_songs, timeout_seconds=16)),
-            "wiki": load(Source("wiki", {"lang": "zh", "day": now.date().isoformat()},
+            "wiki": load(Source("wiki", {"lang": "zh"},
                                 lambda ctx: sources.fetch_most_read(now, ctx), fresh_seconds=6 * 3600,
                                 usable_seconds=2 * 86400, validate=sources.valid_most_read, timeout_seconds=16)),
             "puzzle": load(Source("puzzle", {"site": "chess.com"}, sources.fetch_puzzle, fresh_seconds=3 * 3600,
@@ -138,6 +139,8 @@ class DailyPop(BasePlugin):
             "epic": load(Source("epic", {"collection": "natural"}, sources.fetch_epic, fresh_seconds=3 * 3600,
                                 usable_seconds=4 * 86400, validate=sources.valid_epic, timeout_seconds=8)),
         }
+        results["bangumi"] = {**results["bangumi"],
+                              "data": sources.bangumi_day(results["bangumi"].get("data"), now.isoweekday())}
         # The shown shows' episode count, genre and air dates: twelve small requests a day at most,
         # kept apart from the page's provenance (missing details only hide their marks).
         shown = [show["id"] for show in ((results["bangumi"].get("data") or {}).get("shows") or [])[:sources.BANGUMI_SHOWN]

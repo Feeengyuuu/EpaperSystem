@@ -196,35 +196,48 @@ def valid_bilibili(data):
 
 # --- Bangumi: today's anime ------------------------------------------------------------------
 
-def normalize_bangumi(payload, weekday):
-    """Today's shows (Bangumi weekday ids run Monday=1..Sunday=7), best rated first."""
-    days = payload if isinstance(payload, list) else []
-    today = next((day for day in days if ((day or {}).get("weekday") or {}).get("id") == weekday), None)
-    shows = []
-    for item in (today or {}).get("items") or []:
-        if not isinstance(item, dict):
-            continue
-        rating = (item.get("rating") or {})
-        images = item.get("images") or {}
-        shows.append({
-            "id": _count(item.get("id")), "rank": _count(item.get("rank")),
-            "name": _clean(item.get("name_cn") or item.get("name"), 40),
-            "score": float(rating.get("score") or 0), "votes": _count(rating.get("total")),
-            "watching": _count((item.get("collection") or {}).get("doing")),
-            "cover": https(images.get("common") or images.get("medium") or images.get("large")),
-        })
-    shows.sort(key=lambda show: (show["watching"], show["score"]), reverse=True)
-    if not shows:
-        raise ValueError("Bangumi returned no shows for today")
-    return {"weekday": weekday, "count": len(shows), "shows": shows[:MAX_SHOWS]}
+def normalize_bangumi(payload):
+    """The week's shows by Bangumi weekday id (Monday=1..Sunday=7), each day's most watched first.
+
+    The calendar is one answer for all seven days and the reading keeps them all: one taken
+    yesterday still knows today's shows, so the card outlives a night without a network."""
+    days = {}
+    for day in payload if isinstance(payload, list) else []:
+        weekday = ((day or {}).get("weekday") or {}).get("id")
+        shows = []
+        for item in (day or {}).get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            rating = (item.get("rating") or {})
+            images = item.get("images") or {}
+            shows.append({
+                "id": _count(item.get("id")), "rank": _count(item.get("rank")),
+                "name": _clean(item.get("name_cn") or item.get("name"), 40),
+                "score": float(rating.get("score") or 0), "votes": _count(rating.get("total")),
+                "watching": _count((item.get("collection") or {}).get("doing")),
+                "cover": https(images.get("common") or images.get("medium") or images.get("large")),
+            })
+        if weekday in range(1, 8) and shows:
+            shows.sort(key=lambda show: (show["watching"], show["score"]), reverse=True)
+            days[str(weekday)] = {"count": len(shows), "shows": shows[:MAX_SHOWS]}
+    if not days:
+        raise ValueError("Bangumi returned no shows")
+    return {"days": days}
 
 
-def fetch_bangumi(now, context):
-    return normalize_bangumi(_get(BANGUMI_URL, context, max_bytes=1024 * 1024), now.isoweekday())
+def fetch_bangumi(context):
+    return normalize_bangumi(_get(BANGUMI_URL, context, max_bytes=1024 * 1024))
 
 
 def valid_bangumi(data):
-    return bool((data or {}).get("shows"))
+    days = (data or {}).get("days")
+    return isinstance(days, dict) and any((day or {}).get("shows") for day in days.values())
+
+
+def bangumi_day(week, weekday):
+    """One weekday's shows out of the week's reading, in the shape the card draws."""
+    day = ((week or {}).get("days") or {}).get(str(weekday)) or {}
+    return {"weekday": weekday, "count": _count(day.get("count")), "shows": list(day.get("shows") or [])}
 
 
 def show_genre(subject):
