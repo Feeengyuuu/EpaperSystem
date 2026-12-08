@@ -22,6 +22,7 @@ INSTALLED_UPDATER = Path("/usr/local/sbin/inkypi-update")
 HEADLESS_CAPABILITY_ID = "headless_mode_v1"
 HEADLESS_CAPABILITY_ATTESTATION = "headless-mode-v1-capability.json"
 GPU_MEMORY_CANARY_STATE_NAME = "gpu-memory-canary-v1.json"
+CMA_CANARY_STATE_NAME = "cma-canary-v1.json"
 LIB_CANDIDATES = (
     SCRIPT_DIR / "lib",
     Path("/usr/local/lib/inkypi-update"),
@@ -445,6 +446,10 @@ def _ensure_gpu_memory_canary_inactive(layout) -> None:
         raise RuntimeError(
             "GPU memory canary is active; complete rollback before updating"
         )
+    if os.path.lexists(layout.state_root / CMA_CANARY_STATE_NAME):
+        raise RuntimeError(
+            "CMA canary is active; complete rollback or commit before updating"
+        )
 
 
 def _recovery_update_lock(path):
@@ -531,6 +536,18 @@ def run_gpu_memory_canary(action, *, layout=None) -> int:
 
     if action not in {"start", "status", "rollback"}:
         raise RuntimeError("unsupported GPU memory canary action")
+    return _run_boot_canary(action, layout, _new_gpu_memory_canary)
+
+
+def run_cma_canary(action, *, layout=None) -> int:
+    """Run one fixed 64 MiB CMA tryboot action through the installed updater."""
+
+    if action not in {"start", "status", "rollback", "commit"}:
+        raise RuntimeError("unsupported CMA canary action")
+    return _run_boot_canary(action, layout, _new_cma_canary)
+
+
+def _run_boot_canary(action, layout, new_canary) -> int:
     canary_layout = layout or ReleaseLayout(
         Path("/opt/inkypi"),
         Path("/var/lib/inkypi/update"),
@@ -574,7 +591,7 @@ def run_gpu_memory_canary(action, *, layout=None) -> int:
             or not re.fullmatch(r"[0-9a-f]{64}", attestation["updater_sha256"])
         ):
             raise RuntimeError("installed updater attestation is invalid")
-        canary = _new_gpu_memory_canary(
+        canary = new_canary(
             identity={
                 "release_id": attestation["release_id"],
                 "updater_sha256": attestation["updater_sha256"],
@@ -592,6 +609,12 @@ def _new_gpu_memory_canary(**kwargs):
     from host_migration import TrustedGpuMemoryCanary
 
     return TrustedGpuMemoryCanary(**kwargs)
+
+
+def _new_cma_canary(**kwargs):
+    from host_migration import TrustedCmaCanary
+
+    return TrustedCmaCanary(**kwargs)
 
 
 def _record_pre_switch_failure(layout, coordinator, journal, error):
@@ -840,6 +863,11 @@ def build_parser():
         help="run the fixed Zero 2 W gpu_mem=32 tryboot canary",
     )
     parser.add_argument(
+        "--cma-canary",
+        choices=("start", "status", "rollback", "commit"),
+        help="try the fixed Zero 2 W 64 MiB CMA via tryboot, then keep or drop it",
+    )
+    parser.add_argument(
         "--recover-only",
         action="store_true",
         help="recover the existing journal without accepting update inputs",
@@ -937,6 +965,23 @@ def main(argv=None) -> int:
             return run_gpu_memory_canary(raw_arguments[1])
         except Exception as error:
             print(f"GPU memory canary failed: {error}", file=sys.stderr)
+            return 1
+    if "--cma-canary" in raw_arguments:
+        if (
+            len(raw_arguments) != 2
+            or raw_arguments[0] != "--cma-canary"
+            or raw_arguments[1] not in {"start", "status", "rollback", "commit"}
+        ):
+            parser.error(
+                "--cma-canary requires exactly one of: "
+                "start, status, rollback, commit"
+            )
+        if os.name != "nt" and os.geteuid() != 0:
+            parser.error("inkypi-update must run as root")
+        try:
+            return run_cma_canary(raw_arguments[1])
+        except Exception as error:
+            print(f"CMA canary failed: {error}", file=sys.stderr)
             return 1
     args = parser.parse_args(raw_arguments)
     if os.name != "nt" and os.geteuid() != 0:

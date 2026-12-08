@@ -25,6 +25,11 @@ MAX_CONTROL_BYTES = 64 * 1024
 GPU_MEMORY_CANARY_ID = "gpu_memory_32_tryboot_v1"
 GPU_MEMORY_CANARY_STATE_NAME = "gpu-memory-canary-v1.json"
 GPU_MEMORY_MIB = 32
+CMA_CANARY_ID = "cma_64_tryboot_v1"
+CMA_CANARY_STATE_NAME = "cma-canary-v1.json"
+CMA_MIB = 64
+KMS_OVERLAY_LINE = b"dtoverlay=vc4-kms-v3d"
+MAX_CMA_BOOT_CONFIG_BYTES = 12 * 1024
 REBOOT = "/usr/sbin/reboot"
 ZERO_2_W_MODEL = re.compile(r"Raspberry Pi Zero 2 W Rev 1\.[0-9]+")
 SAFE_RELEASE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -103,6 +108,27 @@ def _read_regular_file(path: Path, *, label: str, limit: int) -> bytes:
 class TrustedGpuMemoryCanary:
     """Run the fixed Zero 2 W gpu_mem=32 experiment via one-shot tryboot."""
 
+    CANARY_ID = GPU_MEMORY_CANARY_ID
+    STATE_NAME = GPU_MEMORY_CANARY_STATE_NAME
+    OTHER_STATE_NAMES = (CMA_CANARY_STATE_NAME,)
+    LABEL = "GPU memory canary"
+    PHASES = frozenset(
+        {"preparing", "armed", "rolling_back", "rollback_pending_reboot"}
+    )
+    STATE_KEYS = frozenset(
+        {
+            "schema_version",
+            "canary",
+            "phase",
+            "release_id",
+            "updater_sha256",
+            "config_sha256",
+            "tryboot_sha256",
+            "start_boot_id",
+            "phase_boot_id",
+        }
+    )
+
     def __init__(
         self,
         *,
@@ -128,7 +154,7 @@ class TrustedGpuMemoryCanary:
 
     @property
     def state_path(self) -> Path:
-        return self.state_root / GPU_MEMORY_CANARY_STATE_NAME
+        return self.state_root / self.STATE_NAME
 
     @property
     def config_path(self) -> Path:
@@ -142,6 +168,9 @@ class TrustedGpuMemoryCanary:
         identity = self._validated_identity()
         self._validate_host()
         self._ensure_state_root()
+        for other in self.OTHER_STATE_NAMES:
+            if os.path.lexists(self.state_root / other):
+                raise HostMigrationError("another boot canary is active")
         if os.path.lexists(self.state_path):
             return self._resume_start(self._validated_state())
         if os.path.lexists(self.tryboot_path):
@@ -158,7 +187,7 @@ class TrustedGpuMemoryCanary:
         tryboot_sha256 = hashlib.sha256(tryboot).hexdigest()
         state = {
             "schema_version": 1,
-            "canary": GPU_MEMORY_CANARY_ID,
+            "canary": self.CANARY_ID,
             "phase": "preparing",
             "release_id": identity["release_id"],
             "updater_sha256": identity["updater_sha256"],
@@ -167,6 +196,7 @@ class TrustedGpuMemoryCanary:
             "start_boot_id": boot_id,
             "phase_boot_id": boot_id,
         }
+        state.update(self._extra_state(config))
         self._persist_state(state)
         return self._resume_start(state)
 
@@ -202,11 +232,11 @@ class TrustedGpuMemoryCanary:
         elif state["phase"] == "armed":
             if boot_id != state["start_boot_id"]:
                 status = "testing" if self._tryboot_is_active() else "auto_rolled_back"
-                return {"canary": GPU_MEMORY_CANARY_ID, "status": status}
+                return {"canary": self.CANARY_ID, "status": status}
         else:
-            raise HostMigrationError("GPU memory canary rollback is incomplete")
+            raise HostMigrationError(f"{self.LABEL} rollback is incomplete")
         self._fixed_reboot(tryboot=True)
-        return {"canary": GPU_MEMORY_CANARY_ID, "status": "reboot_requested"}
+        return {"canary": self.CANARY_ID, "status": "reboot_requested"}
 
     def status(self) -> dict:
         self._validated_identity()
@@ -234,7 +264,7 @@ class TrustedGpuMemoryCanary:
                 status = "rollback_pending_reboot"
             else:
                 status = "rollback_complete_pending_finalize"
-        return {"canary": GPU_MEMORY_CANARY_ID, "status": status}
+        return {"canary": self.CANARY_ID, "status": status}
 
     def rollback(self) -> dict:
         self._validated_identity()
@@ -243,16 +273,16 @@ class TrustedGpuMemoryCanary:
         if not os.path.lexists(self.state_path):
             if os.path.lexists(self.tryboot_path):
                 raise HostMigrationError("tryboot.txt exists without canary state")
-            return {"canary": GPU_MEMORY_CANARY_ID, "status": "inactive"}
+            return {"canary": self.CANARY_ID, "status": "inactive"}
 
         state = self._validated_state()
         boot_id = self._read_boot_id()
         if state["phase"] == "rollback_pending_reboot":
             if boot_id != state["phase_boot_id"]:
                 self._remove_state()
-                return {"canary": GPU_MEMORY_CANARY_ID, "status": "inactive"}
+                return {"canary": self.CANARY_ID, "status": "inactive"}
             self._fixed_reboot(tryboot=False)
-            return {"canary": GPU_MEMORY_CANARY_ID, "status": "reboot_requested"}
+            return {"canary": self.CANARY_ID, "status": "reboot_requested"}
 
         if state["phase"] in {"preparing", "armed"}:
             state = dict(state)
@@ -285,7 +315,7 @@ class TrustedGpuMemoryCanary:
         state["phase_boot_id"] = boot_id
         self._persist_state(state)
         self._fixed_reboot(tryboot=False)
-        return {"canary": GPU_MEMORY_CANARY_ID, "status": "reboot_requested"}
+        return {"canary": self.CANARY_ID, "status": "reboot_requested"}
 
     def _validated_identity(self) -> dict:
         if not isinstance(self.identity, dict) or set(self.identity) != {
@@ -325,7 +355,7 @@ class TrustedGpuMemoryCanary:
         except UnicodeError as error:
             raise HostMigrationError("board model is malformed") from error
         if not ZERO_2_W_MODEL.fullmatch(model_text):
-            raise HostMigrationError("GPU memory canary requires Raspberry Pi Zero 2 W")
+            raise HostMigrationError(f"{self.LABEL} requires Raspberry Pi Zero 2 W")
 
     def _read_boot_id(self) -> str:
         raw = _read_regular_file(
@@ -357,7 +387,7 @@ class TrustedGpuMemoryCanary:
     def _read_state(self) -> dict:
         raw = _read_regular_file(
             self.state_path,
-            label="GPU memory canary state",
+            label=f"{self.LABEL} state",
             limit=MAX_CANARY_STATE_BYTES,
         )
         try:
@@ -366,32 +396,20 @@ class TrustedGpuMemoryCanary:
                 object_pairs_hook=_reject_duplicate_keys,
             )
         except (UnicodeError, ValueError, json.JSONDecodeError) as error:
-            raise HostMigrationError("GPU memory canary state is malformed") from error
+            raise HostMigrationError(f"{self.LABEL} state is malformed") from error
         if not isinstance(document, dict):
-            raise HostMigrationError("GPU memory canary state is malformed")
+            raise HostMigrationError(f"{self.LABEL} state is malformed")
         return document
 
     def _validated_state(self) -> dict:
         state = self._read_state()
-        expected_keys = {
-            "schema_version",
-            "canary",
-            "phase",
-            "release_id",
-            "updater_sha256",
-            "config_sha256",
-            "tryboot_sha256",
-            "start_boot_id",
-            "phase_boot_id",
-        }
-        if set(state) != expected_keys:
-            raise HostMigrationError("GPU memory canary state has an invalid schema")
+        if set(state) != self.STATE_KEYS:
+            raise HostMigrationError(f"{self.LABEL} state has an invalid schema")
         if (
             type(state.get("schema_version")) is not int
             or state["schema_version"] != 1
-            or state.get("canary") != GPU_MEMORY_CANARY_ID
-            or state.get("phase")
-            not in {"preparing", "armed", "rolling_back", "rollback_pending_reboot"}
+            or state.get("canary") != self.CANARY_ID
+            or state.get("phase") not in self.PHASES
             or not isinstance(state.get("release_id"), str)
             or not SAFE_RELEASE_ID.fullmatch(state["release_id"])
             or not isinstance(state.get("updater_sha256"), str)
@@ -405,13 +423,20 @@ class TrustedGpuMemoryCanary:
             or not isinstance(state.get("phase_boot_id"), str)
             or not BOOT_ID.fullmatch(state["phase_boot_id"])
         ):
-            raise HostMigrationError("GPU memory canary state has an invalid schema")
+            raise HostMigrationError(f"{self.LABEL} state has an invalid schema")
         identity = self._validated_identity()
         if (
             state["release_id"] != identity["release_id"]
             or state["updater_sha256"] != identity["updater_sha256"]
         ):
-            raise HostMigrationError("GPU memory canary identity no longer matches")
+            raise HostMigrationError(f"{self.LABEL} identity no longer matches")
+        self._validate_boot_files(state, identity)
+        return state
+
+    def _extra_state(self, config) -> dict:
+        return {}
+
+    def _validate_boot_files(self, state, identity) -> None:
         config_sha256 = hashlib.sha256(
             _read_regular_file(
                 self.config_path,
@@ -446,7 +471,6 @@ class TrustedGpuMemoryCanary:
             pass
         elif state["phase"] == "rollback_pending_reboot":
             pass
-        return state
 
     def _persist_state(self, state) -> None:
         _atomic_write(
@@ -457,7 +481,7 @@ class TrustedGpuMemoryCanary:
             mode=0o600,
         )
         if self._read_state() != state:
-            raise HostMigrationError("GPU memory canary state is not durable")
+            raise HostMigrationError(f"{self.LABEL} state is not durable")
 
     def _ensure_state_root(self) -> None:
         if os.path.lexists(self.state_root):
@@ -475,7 +499,7 @@ class TrustedGpuMemoryCanary:
 
     def _remove_state(self) -> None:
         if self.state_path.is_symlink() or not self.state_path.is_file():
-            raise HostMigrationError("GPU memory canary state must be a regular file")
+            raise HostMigrationError(f"{self.LABEL} state must be a regular file")
         self.state_path.unlink()
         _fsync_directory(self.state_root)
 
@@ -505,6 +529,200 @@ class TrustedGpuMemoryCanary:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+
+
+def cma_trial_config(config: bytes) -> bytes:
+    """The boot config with its one KMS overlay line given the 64 MiB CMA parameter.
+
+    The overlay reserves 256 MiB of contiguous memory by default, which its own
+    documentation says needs a 1 GiB board.  Anything but exactly one plain
+    ``dtoverlay=vc4-kms-v3d`` line in the unconditional part of the file is refused.
+    """
+
+    if len(config) > MAX_CMA_BOOT_CONFIG_BYTES:
+        raise HostMigrationError("boot config is too large for the CMA canary")
+    lines = config.split(b"\n")
+    matches = []
+    unconditional = True
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith(b"#"):
+            continue
+        if stripped.startswith(b"["):
+            unconditional = stripped.lower() == b"[all]"
+            continue
+        compact = bytes(byte for byte in stripped.lower() if byte not in b" \t")
+        if compact.startswith((b"cma", b"dtparam=cma")):
+            raise HostMigrationError("boot config already sets a CMA size")
+        if compact.startswith((b"dtoverlay=vc4-", b"include")):
+            if stripped != KMS_OVERLAY_LINE or not unconditional:
+                raise HostMigrationError(
+                    "boot config does not carry the one plain KMS overlay line"
+                )
+            matches.append(index)
+    if len(matches) != 1:
+        raise HostMigrationError(
+            "boot config does not carry the one plain KMS overlay line"
+        )
+    index = matches[0]
+    lines[index] = lines[index].replace(
+        KMS_OVERLAY_LINE,
+        KMS_OVERLAY_LINE + b",cma-%d" % CMA_MIB,
+        1,
+    )
+    return b"\n".join(lines)
+
+
+class TrustedCmaCanary(TrustedGpuMemoryCanary):
+    """Try the 64 MiB CMA on a Zero 2 W via one-shot tryboot, then keep or drop it.
+
+    ``commit`` exists only here: it runs on the trial boot itself, after the kernel
+    reports the smaller reservation, and writes the same one-line change to
+    ``config.txt`` that the trial booted with.
+    """
+
+    CANARY_ID = CMA_CANARY_ID
+    STATE_NAME = CMA_CANARY_STATE_NAME
+    OTHER_STATE_NAMES = (GPU_MEMORY_CANARY_STATE_NAME,)
+    LABEL = "CMA canary"
+    PHASES = TrustedGpuMemoryCanary.PHASES | {"committing"}
+    STATE_KEYS = TrustedGpuMemoryCanary.STATE_KEYS | {"committed_config_sha256"}
+
+    def __init__(self, *, meminfo_path=Path("/proc/meminfo"), **kwargs):
+        super().__init__(**kwargs)
+        self.meminfo_path = Path(meminfo_path)
+
+    def _read_config(self) -> bytes:
+        return _read_regular_file(
+            self.config_path,
+            label="boot config",
+            limit=1024 * 1024,
+        )
+
+    def _tryboot_payload(self, identity, config_sha256) -> bytes:
+        config = self._read_config()
+        if hashlib.sha256(config).hexdigest() != config_sha256:
+            raise HostMigrationError("boot config no longer matches canary state")
+        return (
+            f"# Managed by InkyPi {CMA_CANARY_ID}\n"
+            f"# release_id={identity['release_id']}\n"
+            f"# updater_sha256={identity['updater_sha256']}\n"
+            f"# config_sha256={config_sha256}\n"
+        ).encode("ascii") + cma_trial_config(config)
+
+    def _extra_state(self, config) -> dict:
+        return {
+            "committed_config_sha256": hashlib.sha256(
+                cma_trial_config(config)
+            ).hexdigest()
+        }
+
+    def _validate_boot_files(self, state, identity) -> None:
+        committed = state.get("committed_config_sha256")
+        if not isinstance(committed, str) or not SHA256_HEX.fullmatch(committed):
+            raise HostMigrationError(f"{self.LABEL} state has an invalid schema")
+        if state["phase"] != "committing":
+            super()._validate_boot_files(state, identity)
+            return
+        # A commit replaces config.txt and then removes the owned tryboot.txt, so a
+        # resumed commit may find either config and may or may not find the file.
+        config_sha256 = hashlib.sha256(self._read_config()).hexdigest()
+        if config_sha256 not in {state["config_sha256"], committed}:
+            raise HostMigrationError("boot config no longer matches canary state")
+        if os.path.lexists(self.tryboot_path):
+            self._require_owned_tryboot(state)
+
+    def _require_owned_tryboot(self, state) -> None:
+        actual = _read_regular_file(
+            self.tryboot_path,
+            label="canary tryboot file",
+            limit=MAX_CANARY_STATE_BYTES,
+        )
+        if not hmac.compare_digest(
+            hashlib.sha256(actual).hexdigest(), state["tryboot_sha256"]
+        ):
+            raise HostMigrationError("tryboot.txt is not owned by this canary")
+
+    def status(self) -> dict:
+        if os.path.lexists(self.state_path):
+            self._validated_identity()
+            self._validate_host()
+            self._require_existing_state_root()
+            if self._validated_state()["phase"] == "committing":
+                return {"canary": self.CANARY_ID, "status": "commit_in_progress"}
+        return super().status()
+
+    def rollback(self) -> dict:
+        if os.path.lexists(self.state_path):
+            self._validated_identity()
+            self._validate_host()
+            self._require_existing_state_root()
+            if self._validated_state()["phase"] == "committing":
+                raise HostMigrationError(
+                    "CMA canary commit is in progress; run commit again"
+                )
+        return super().rollback()
+
+    def commit(self) -> dict:
+        self._validated_identity()
+        self._validate_host()
+        self._require_existing_state_root()
+        if not os.path.lexists(self.state_path):
+            raise HostMigrationError("CMA canary is not active")
+        state = self._validated_state()
+        if state["phase"] == "armed":
+            boot_id = self._read_boot_id()
+            if boot_id == state["start_boot_id"] or not self._tryboot_is_active():
+                raise HostMigrationError("commit requires the running trial boot")
+            if self._cma_total_kib() != CMA_MIB * 1024:
+                raise HostMigrationError(
+                    "the trial boot does not run with the 64 MiB CMA"
+                )
+            state = dict(state)
+            state["phase"] = "committing"
+            state["phase_boot_id"] = boot_id
+            self._persist_state(state)
+            self._validated_state()
+        elif state["phase"] != "committing":
+            raise HostMigrationError("CMA canary is not on its trial boot")
+
+        config = self._read_config()
+        if hashlib.sha256(config).hexdigest() == state["config_sha256"]:
+            committed = cma_trial_config(config)
+            if (
+                hashlib.sha256(committed).hexdigest()
+                != state["committed_config_sha256"]
+            ):
+                raise HostMigrationError("committed boot config hash is invalid")
+            _atomic_write(self.config_path, committed)
+        # A previous call may have completed the FAT rename but failed its
+        # directory fsync; make the new config durable before dropping the trial.
+        _fsync_directory(self.boot_root)
+        if (
+            hashlib.sha256(self._read_config()).hexdigest()
+            != state["committed_config_sha256"]
+        ):
+            raise HostMigrationError("committed boot config is not durable")
+        if os.path.lexists(self.tryboot_path):
+            self._require_owned_tryboot(state)
+            self.tryboot_path.unlink()
+        _fsync_directory(self.boot_root)
+        self._remove_state()
+        return {"canary": self.CANARY_ID, "status": "committed"}
+
+    def _cma_total_kib(self) -> int:
+        raw = _read_regular_file(
+            self.meminfo_path,
+            label="kernel memory report",
+            limit=64 * 1024,
+        )
+        for line in raw.split(b"\n"):
+            fields = line.split()
+            if len(fields) == 3 and fields[0] == b"CmaTotal:" and fields[2] == b"kB":
+                if not fields[1].isdigit():
+                    break
+                return int(fields[1])
+        raise HostMigrationError("kernel memory report has no CMA total")
 
 
 def _reject_duplicate_keys(pairs):
