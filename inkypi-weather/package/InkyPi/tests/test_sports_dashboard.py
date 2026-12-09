@@ -1673,6 +1673,7 @@ def test_lol_sidebar_override_forces_lck(monkeypatch):
     plugin._load_lck_events = lambda _settings, _timezone_info: ([lck_event], "LCK LIVE DATA")
     plugin._load_msi_events = lambda _settings, _timezone_info, _now: ([], "MSI NO DATA", None)
     plugin._load_worlds_events = lambda *_args, **_kwargs: ([], "WORLDS NO DATA", None)
+    plugin._load_vct_events = lambda _settings, _timezone_info: ([], "VCT NO DATA")
     plugin._attach_lpl_odds = lambda events, *_args, **_kwargs: events
 
     choice = plugin._load_lol_esports_sidebar(
@@ -2798,6 +2799,7 @@ def test_lol_sidebar_override_forces_msi(monkeypatch):
     plugin._load_lck_events = lambda _settings, _timezone_info: ([], "LCK NO DATA")
     plugin._load_msi_events = lambda _settings, _timezone_info, _now: ([msi_event], "MSI LIVE DATA", None)
     plugin._load_worlds_events = lambda *_args, **_kwargs: ([], "WORLDS NO DATA", None)
+    plugin._load_vct_events = lambda _settings, _timezone_info: ([], "VCT NO DATA")
     plugin._attach_lpl_odds = lambda events, *_args, **_kwargs: events
 
     choice = plugin._load_lol_esports_sidebar(
@@ -13579,6 +13581,7 @@ def test_generate_image_uses_lpl_before_active_valve_when_lpl_live():
     plugin._load_lck_events = lambda settings, timezone_info: ([], "LCK NO DATA")
     plugin._load_msi_events = lambda settings, timezone_info, now_arg: ([], "MSI NO DATA", None)
     plugin._load_worlds_events = lambda *_args, **_kwargs: ([], "WORLDS NO DATA", None)
+    plugin._load_vct_events = lambda _settings, _timezone_info: ([], "VCT NO DATA")
     plugin._attach_lpl_odds = lambda events, *_args, **_kwargs: events
     plugin._attach_lpl_realtime_info = lambda *args, **kwargs: None
     plugin._load_valve_esports = lambda *_args, **_kwargs: pytest.fail(
@@ -13636,6 +13639,7 @@ def test_generate_image_uses_active_valve_when_lol_has_no_active_or_upcoming():
     plugin._load_lck_events = lambda settings, timezone_info: ([], "LCK NO DATA")
     plugin._load_msi_events = lambda settings, timezone_info, now_arg: ([], "MSI NO DATA", None)
     plugin._load_worlds_events = lambda *_args, **_kwargs: ([], "WORLDS NO DATA", None)
+    plugin._load_vct_events = lambda _settings, _timezone_info: ([], "VCT NO DATA")
     plugin._attach_lpl_odds = lambda events, *_args, **_kwargs: events
     plugin._attach_lpl_realtime_info = lambda *args, **kwargs: None
     def load_valve(_settings, _timezone_info, _now):
