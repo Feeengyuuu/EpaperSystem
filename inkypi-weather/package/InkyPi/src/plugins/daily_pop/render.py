@@ -82,6 +82,9 @@ WIKI_LIGHT = (0.32, 0.28)
 WIKI_SHADE = 0.5
 WIKI_NODE_RADII = (8, 7, 7, 6, 6)
 WIKI_TITLE_SIZES = (14, 13, 13, 12, 12)
+# An article's last five days of reads as a small line after its title, when the title leaves the room.
+WIKI_TREND = (30, 9)
+WIKI_TREND_GAP = 8
 # Bilibili: the lead video's cover runs down behind its title, fading into the page from
 # BILI_LEAD_FADE of its height; each row's thumbnail fills the row's height and fades into the
 # page across its right side from BILI_THUMB_FADE of its width, the title starting over the fade.
@@ -463,6 +466,23 @@ def wiki_day_label(day):
     return f"中文维基 · {read.month}月{read.day}日"
 
 
+def sparkline(canvas, box, values, dot):
+    """``values`` as a thin ink line across ``box`` (lowest at its foot, highest at its top), the
+    last one a ``dot``-coloured point: no axis, no ground. Nothing with fewer than three values."""
+    values = [value for value in values or [] if isinstance(value, (int, float))]
+    if len(values) < 3:
+        return False
+    x0, y0, x1, y1 = box
+    low, high = min(values), max(values)
+    span = (high - low) or 1
+    points = [(x0 + (x1 - 2 - x0) * index / (len(values) - 1), y1 - (y1 - y0) * (value - low) / span)
+              for index, value in enumerate(values)]
+    canvas.draw.line(points, fill=canvas.color("ink"), width=1, joint="curve")
+    end = points[-1]
+    canvas.draw.ellipse((end[0] - 2, end[1] - 2, end[0] + 2, end[1] + 2), fill=dot)
+    return True
+
+
 def _wiki(canvas, payload):
     """The most read set round the Wikipedia globe: a lit sphere sunk into the card's left
     edge, a thin orbit round it and the five titles in order along the orbit, the first one
@@ -507,7 +527,11 @@ def _wiki(canvas, payload):
         width = right - 8 - text_x
         size = next((size for size in range(WIKI_TITLE_SIZES[index], WIKI_TITLE_MIN - 1, -1)
                      if canvas.width(article.get("title") or "", size) <= width), WIKI_TITLE_MIN)
-        canvas.text((text_x, y - 6), article.get("title"), size, anchor="lm", width=width)
+        used = canvas.text((text_x, y - 6), article.get("title"), size, anchor="lm", width=width)
+        # Its reads over the last five days, at the line's end: only beside a title that is whole.
+        if used + WIKI_TREND_GAP + WIKI_TREND[0] <= width:
+            sparkline(canvas, (right - 8 - WIKI_TREND[0], y - 6 - WIKI_TREND[1] / 2, right - 8, y - 6 + WIKI_TREND[1] / 2 - 1),
+                      article.get("trend"), BRANDS["wiki"])
         # Yesterday's reads in a small box at the end of the bar that draws them.
         views = count_text(article.get("views"))
         box_w = canvas.width(views, 9, bold=False) + 8

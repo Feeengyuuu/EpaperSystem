@@ -125,7 +125,7 @@ def test_most_read_falls_back_a_day_while_wikimedia_has_not_loaded_the_views(mon
     data = sources.fetch_most_read(now, object())
 
     assert asked == ["2026/11/08", "2026/11/07"]
-    assert data == {"articles": [{"title": "地球", "views": 50, "description": ""}], "day": "2026-11-06"}
+    assert data == {"articles": [{"title": "地球", "views": 50, "description": "", "trend": []}], "day": "2026-11-06"}
     assert (wiki_day_label(data["day"]), wiki_day_label(None)) == ("中文维基 · 11月6日", "中文维基 · 每日阅读量")
     # With neither list out the source fails, so the page keeps its cached list.
     feeds["2026/11/07"] = {"tfa": {}}
@@ -544,3 +544,32 @@ def test_bilibili_videos_carry_their_uploaders_avatars_beside_the_name_and_the_v
     for box in faces:
         assert image.getpixel(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)) == (20, 200, 60)
         assert image.getpixel((box[0], box[1])) != (20, 200, 60)
+
+
+def test_most_read_rows_draw_their_five_day_reads_only_beside_a_whole_title(monkeypatch):
+    from plugins.daily_pop import render
+
+    days = [{"date": f"2026-12-0{day}Z", "views": views} for day, views in ((4, 18), (5, 19), (6, 56180), (7, 341097), (8, 237683))]
+    data = sources.normalize_most_read({"mostread": {"date": "2026-12-08Z", "articles": [
+        {"normalizedtitle": "短条目", "views": 237683, "view_history": days},
+        {"normalizedtitle": "一个长到这张卡片一行放不下的维基百科条目名字", "views": 500, "view_history": days},
+        {"normalizedtitle": "无历史", "views": 400},
+        {"normalizedtitle": "两天", "views": 300, "view_history": days[:2]}]}})
+    assert [row["trend"] for row in data["articles"]] == [[18, 19, 56180, 341097, 237683]] * 2 + [[], []]
+
+    drawn = []
+    original = render.sparkline
+    monkeypatch.setattr(render, "sparkline", lambda canvas, box, values, dot: drawn.append((box, values)) or
+                        original(canvas, box, values, dot))
+    payload = _payload()
+    payload["wiki"]["data"] = data
+    render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW, {})
+
+    left, _top, right, _bottom = render.CARDS["wiki"]
+    # The short titles have the room; the long one keeps its whole line. A row without history draws nothing.
+    assert [values for _box, values in drawn] == [[18, 19, 56180, 341097, 237683], [], []]
+    assert all(left < box[0] and box[2] <= right - 8 for box, _values in drawn)
+    # A kept reading from before the trend was stored still draws.
+    for row in data["articles"]:
+        row.pop("trend")
+    render_page((800, 480), payload, {"_inkypi_theme": {"mode": "night"}}, NOW, {})

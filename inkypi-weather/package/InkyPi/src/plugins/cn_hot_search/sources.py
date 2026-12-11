@@ -418,6 +418,14 @@ def _simplified(text):
     return value.translate(TRADITIONAL_TO_SIMPLIFIED)
 
 
+def view_trend(article):
+    """An article's daily reads over the feed's last days (``view_history``, oldest first, five at
+    most), or [] when the feed gives fewer than three."""
+    days = article.get("view_history") if isinstance(article, dict) else None
+    reads = [_count(day.get("views")) for day in days if isinstance(day, dict)] if isinstance(days, list) else []
+    return reads[-5:] if len(reads) >= 3 else []
+
+
 def normalize_zhwiki(feed):
     """Chinese Wikipedia's most-read articles of the day before, in Simplified Chinese: each with
     its views, its short description and its picture (the main page and other namespaces left out)."""
@@ -431,7 +439,8 @@ def normalize_zhwiki(feed):
             continue
         rows.append({"title": title, "heat": _count(article.get("views")),
                      "summary": _clean(_simplified(article.get("description")), 30),
-                     "image": safe_image_url((article.get("thumbnail") or {}).get("source")), "tag": None})
+                     "image": safe_image_url((article.get("thumbnail") or {}).get("source")), "tag": None,
+                     "trend": view_trend(article)})
     return _rows(rows, "zhwiki")
 
 

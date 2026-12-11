@@ -716,3 +716,28 @@ def test_wikipedias_most_read_without_a_kept_reading_tries_three_days(monkeypatc
     with pytest.raises(ValueError):
         sources.fetch_zhwiki(None, NOW, {"rows": [{"title": "旧"}]})
     assert len(asked) == 3
+
+
+def test_the_most_read_card_draws_each_articles_five_day_reads(monkeypatch):
+    from plugins.cn_hot_search import render
+
+    days = [{"date": f"2026-12-0{day}Z", "views": views} for day, views in ((4, 74), (5, 54), (6, 54), (7, 53), (8, 50097))]
+    feed = {"mostread": {"articles": [
+        {"normalizedtitle": "麻枝准", "views": 50097, "namespace": {"id": 0}, "view_history": days},
+        {"normalizedtitle": "嫁金钗", "views": 42618, "namespace": {"id": 0}, "view_history": days[:2]},
+        {"normalizedtitle": "旧条目", "views": 100, "namespace": {"id": 0}}]}}
+    rows = sources.normalize_zhwiki(feed)["rows"]
+    assert [row["trend"] for row in rows] == [[74, 54, 54, 53, 50097], [], []]
+
+    drawn = []
+    original = render.sparkline
+    monkeypatch.setattr(render, "sparkline", lambda canvas, box, values, dot: drawn.append((box, values)) or
+                        original(canvas, box, values, dot))
+    four = {platform: [{"rank": 1, "title": f"{platform}的话题", "heat": 100, "image": None}]
+            for platform in sources.PLATFORMS}
+    rows[2].pop("trend")
+    for mode in ("day", "night"):
+        render_page((800, 480), {"lists": four, "topics": [], "history": {}, "extras": {"zhwiki": rows}},
+                    {"_inkypi_theme": {"mode": mode}}, NOW, {})
+    assert [values for _box, values in drawn] == [[74, 54, 54, 53, 50097]] * 2
+    assert all(box[2] - box[0] == render.TREND[0] for box, _values in drawn)

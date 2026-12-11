@@ -363,6 +363,14 @@ def valid_songs(data):
 
 # --- Chinese Wikipedia: most read ----------------------------------------------------------
 
+def view_trend(article):
+    """An article's daily reads over the feed's last days (``view_history``, oldest first, five at
+    most), or [] when the feed gives fewer than three."""
+    days = article.get("view_history") if isinstance(article, dict) else None
+    reads = [_count(day.get("views")) for day in days if isinstance(day, dict)] if isinstance(days, list) else []
+    return reads[-5:] if len(reads) >= 3 else []
+
+
 def normalize_most_read(payload):
     """The top articles of a featured feed's most-read list, with the UTC day they were read on
     ("day", from the list's own "2026-11-06Z") when the feed names it."""
@@ -373,7 +381,7 @@ def normalize_most_read(payload):
         if not title or WIKI_SKIP.search(title):
             continue
         articles.append({"title": title, "views": _count(row.get("views")),
-                         "description": _clean(row.get("description"), 30)})
+                         "description": _clean(row.get("description"), 30), "trend": view_trend(row)})
         if len(articles) >= MAX_ARTICLES:
             break
     if not articles:

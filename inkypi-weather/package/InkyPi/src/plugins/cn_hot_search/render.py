@@ -91,6 +91,9 @@ MOVE_ROOM = 28
 TITLE_SIZES = (14, 13, 12)
 # A row's sentence is shown only with at least this much room before its heat and tags.
 NOTE_MIN_WIDTH = 30
+# 维基热读: an article's last five days of reads as a small line at the end of its second line.
+TREND = (34, 9)
+WIKI_BLUE = (0x33, 0x66, 0xCC)
 # Each card's doodles (its platform's own theme: chatter, search, news, questions, video, the shared
 # card's network) show this much of their strokes, under the rows.
 DOODLE_STRENGTH = 0.26
@@ -255,6 +258,23 @@ def _move(canvas, x, middle, move):
     canvas.draw.polygon(points, fill=canvas.color(tone))
     if label:
         canvas.text((left + 9, middle), label, 10, tone, anchor="lm")
+
+
+def sparkline(canvas, box, values, dot):
+    """``values`` as a thin ink line across ``box`` (lowest at its foot, highest at its top), the
+    last one a ``dot``-coloured point: no axis, no ground. Nothing with fewer than three values."""
+    values = [value for value in values or [] if isinstance(value, (int, float))]
+    if len(values) < 3:
+        return False
+    x0, y0, x1, y1 = box
+    low, high = min(values), max(values)
+    span = (high - low) or 1
+    points = [(x0 + (x1 - 2 - x0) * index / (len(values) - 1), y1 - (y1 - y0) * (value - low) / span)
+              for index, value in enumerate(values)]
+    canvas.draw.line(points, fill=canvas.color("ink"), width=1, joint="curve")
+    end = points[-1]
+    canvas.draw.ellipse((end[0] - 2, end[1] - 2, end[0] + 2, end[1] + 2), fill=dot)
+    return True
 
 
 # --- the lead story ------------------------------------------------------------------------------
@@ -657,6 +677,11 @@ def _extra_meta(canvas, name, row, now):
         if row.get("summary") and end - x > NOTE_MIN_WIDTH:
             x += canvas.text((x, middle), row["summary"], 10, "ink", anchor="lm", width=min(90, end - x)) + 6
         text = " · ".join(part for part in parts if part)
+        if name == "zhwiki" and len(row.get("trend") or []) >= 3 and \
+                end - x - (canvas.width(text, 10, False) if text else 0) >= TREND[0] + 10:
+            # The reads' last five days, where the line's words leave the room for it.
+            sparkline(canvas, (end - TREND[0], middle - TREND[1] / 2, end, middle + TREND[1] / 2 - 1), row["trend"], WIKI_BLUE)
+            end -= TREND[0] + 8
         if text and end - x > NOTE_MIN_WIDTH:
             canvas.text((x, middle), text, 10, "muted", anchor="lm", bold=False, width=end - x)
     return meta
