@@ -28,6 +28,10 @@ from utils.http_client import get_http_client
 from utils.safe_image import ImageLimits, safe_open_image
 from utils.theme_utils import get_theme_palette
 
+from .raw_reports import (
+    NWS_METAR_URL, NWS_TAF_URL, RAW_REPORT_MAX_BYTES, parse_raw_metar, parse_raw_taf, report_file_time,
+)
+
 logger = logging.getLogger(__name__)
 
 PLUGIN_DIR = Path(__file__).resolve().parent
@@ -108,7 +112,8 @@ FAA_USABLE_SECONDS = 2 * 3600
 FAA_GA_ONLY = re.compile(r"\b(?:GA|TRANSIENT|PPR)\b")
 FAA_SEVERITY = {"closed": 4, "stop": 3, "gdp": 2, "delay": 1}
 # The airports' latest METARs (aviationweather.gov, keyless): flight category, wind, visibility,
-# ceiling and temperature for the header's airport board.
+# ceiling and temperature for the header's airport board. When that fails, the board reads the
+# NWS's raw report files instead (raw_reports.py), for METARs and TAFs alike.
 METAR_URL = "https://aviationweather.gov/api/data/metar"
 METAR_FRESH_SECONDS = 600
 METAR_USABLE_SECONDS = 3 * 3600
@@ -434,7 +439,9 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             raise
         except Exception as exc:
             logger.warning("FlightRadar METAR failed: %s", type(exc).__name__)
-            return cached["airports"] if usable else None
+            return self._raw_report_fallback(
+                "METAR", NWS_METAR_URL, lambda text, icao: parse_raw_metar(text, icao, now_ts, METAR_USABLE_SECONDS),
+                path, now_ts, cached if usable else None)
 
     def _taf_status(self, now_ts, *, allow_network):
         """{airport: [forecast period]} from the airports' TAFs, kept TAF_FRESH_SECONDS and used up
@@ -461,7 +468,43 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             raise
         except Exception as exc:
             logger.warning("FlightRadar TAF failed: %s", type(exc).__name__)
-            return cached["airports"] if usable else None
+            return self._raw_report_fallback(
+                "TAF", NWS_TAF_URL, lambda text, icao: parse_raw_taf(text, icao, now_ts),
+                path, now_ts, cached if usable else None)
+
+    def _raw_report_fallback(self, kind, url, parse, path, now_ts, cached):
+        """The airports' reports from the NWS's raw text files, for when aviationweather.gov
+        fails: {airport: value} kept like a normal answer when every airport has one; a partial
+        answer fills the rest from the kept copy (``cached``, None when there is none usable)
+        without renewing it; the kept copy's airports (or None) when the files give nothing. A
+        file written before the kept copy was fetched is passed over: the station files can trail
+        aviationweather.gov by an issue. The first file that cannot be fetched ends the attempt."""
+        cached_airports = cached["airports"] if cached else None
+        kept_at = float(cached.get("fetched_at") or 0) if cached else 0.0
+        found = {}
+        for code in FAA_AIRPORTS:
+            try:
+                text = self._client().request_text(
+                    "GET", url.format(icao="K" + code), headers=HTTP_HEADERS, timeout=(3, 4),
+                    max_bytes=RAW_REPORT_MAX_BYTES).data
+                written = report_file_time(text)
+                if cached_airports and code in cached_airports and written is not None and written < kept_at:
+                    continue
+                value = parse(text, "K" + code)
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                logger.warning("FlightRadar %s fallback failed at K%s: %s", kind, code, type(exc).__name__)
+                break
+            if value:
+                found[code] = value
+        if not found:
+            return cached_airports
+        logger.info("FlightRadar %s from NWS station files: %s", kind, ",".join(found))
+        if len(found) == len(FAA_AIRPORTS):
+            self._write_json(path, {"fetched_at": now_ts, "airports": found})
+            return found
+        return {**(cached_airports or {}), **found}
 
     def _get_cached_snapshot_for_theme(self, settings):
         lat = self._float_setting(settings, "latitude", DEFAULT_LATITUDE, -90.0, 90.0)
