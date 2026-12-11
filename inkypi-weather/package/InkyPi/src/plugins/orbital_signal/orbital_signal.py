@@ -40,7 +40,7 @@ from . import launch_photo
 from .launch_sites import MARK_GAP, site_mark
 from .market_style import BRAND_FADE_HEIGHT, market_background_color, market_header_palette, market_palette
 from .sources import (
-    _parse_time, _upload_url, _utc, fetch_launches, fetch_market_events, fetch_previous_launches, fetch_space_events,
+    _parse_time, _upload_url, _utc, coarse_date_label, fetch_launches, fetch_market_events, fetch_previous_launches, fetch_space_events,
     fetch_space_news,
 )
 from .source_footer import draw_footer
@@ -1078,8 +1078,13 @@ class OrbitalSignal(BasePlugin):
             draw.text((left + 4, bottom - 13), label, font=credit_font, fill=palette["paper"])
 
     @staticmethod
-    def _countdown_units(now, launch_time):
-        """(('00', 'H'), ('53', 'M')) inside a day, (('02', 'D'), ('08', 'H')) beyond it."""
+    def _countdown_units(now, launch_time, precision=""):
+        """(('00', 'H'), ('53', 'M')) inside a day, (('02', 'D'), ('08', 'H')) beyond it. A launch
+        known only to the day counts whole days and leaves the hours blank; one known less finely
+        has no count at all."""
+        if coarse_date_label(launch_time, precision):
+            days = max(0, (_utc(launch_time).date() - _utc(now).date()).days)
+            return (f"{min(days, 99):02d}" if precision == "day" else "--", "D"), ("--", "H")
         minutes = max(0, int((_utc(launch_time) - _utc(now)).total_seconds())) // 60
         days, remainder = divmod(minutes, 24 * 60)
         hours, mins = divmod(remainder, 60)
@@ -1238,6 +1243,21 @@ class OrbitalSignal(BasePlugin):
         dot = palette["green"] if status in {"GO", "SUCCESS"} else palette["orange"]
         draw.ellipse((x + size - 9, top + 2, x + size - 1, top + 10), fill=dot, outline=palette["paper"])
         text_x = x + size + 4
+        precision = str(launch.get("precision") or "")
+        if coarse_date_label(launch_time, precision):
+            # No exact time: the date as given, and nothing finer than is known.
+            given = _utc(launch_time)
+            if precision == "day":
+                lines = (f"{given:%b}".upper(), f"{given.day:02d}", f"{given:%a}".upper())
+            elif precision == "month":
+                lines = (f"{given:%Y}", f"{given:%b}".upper(), "NET")
+            else:
+                lines = ("NET", coarse_date_label(given, precision).split()[0], f"{given:%Y}" if precision != "year" else "")
+            big = self._fit_font(draw, lines[1], max(20, right - text_x), 24, 12, family)
+            draw.text((text_x, top + 4), lines[0], font=self._font(11, True, family), fill=palette["orange"])
+            draw.text((text_x, top + 16), lines[1], font=big, fill=palette["ink"])
+            draw.text((text_x, top + 44), lines[2], font=self._font(10, True, family), fill=palette["muted"])
+            return
         draw.text((text_x, top + 4), f"{local:%b}".upper(), font=self._font(11, True, family), fill=palette["orange"])
         draw.text((text_x, top + 16), f"{local.day:02d}", font=self._font(24, True, family), fill=palette["ink"])
         draw.text((text_x, top + 44), f"{local:%a}".upper(), font=self._font(10, True, family), fill=palette["muted"])
@@ -1306,12 +1326,15 @@ class OrbitalSignal(BasePlugin):
         days = (local.date() - (now.astimezone(now.tzinfo) if now.tzinfo else now).date()).days
         day = "TODAY" if days == 0 else "TOMORROW" if days == 1 else f"{local:%a %d %b}".upper()
         lead = f"{day} {local:%H:%M} {local.tzname() or 'LOCAL'}".upper()
+        # A launch known only to the day (or month) has its date and no clock time.
+        coarse = coarse_date_label(launch_time, launch.get("precision"))
+        lead = coarse or lead
         lead_font = self._font(14, True, family)
         self._paste_icon(image, "clock", left, top, 15, palette)
         draw.text((left + 20, top - 2), lead, font=lead_font, fill=palette["ink"])
-        if local.utcoffset():
+        if coarse or local.utcoffset():
             utc_left = left + 20 + draw.textbbox((0, 0), lead, font=lead_font)[2] + 8
-            utc = f"{launch_time:%H:%M} UTC"
+            utc = "TIME TBD" if coarse else f"{launch_time:%H:%M} UTC"
             utc_font = self._font(11, True, family)
             if utc_left + draw.textbbox((0, 0), utc, font=utc_font)[2] <= right:
                 draw.text((utc_left, top + 1), utc, font=utc_font, fill=palette["muted"])
@@ -1369,7 +1392,8 @@ class OrbitalSignal(BasePlugin):
 
         clock_top = top + CLOCK_ROW
         clock_right = self._draw_flip_countdown(
-            draw, text_left, clock_top, self._countdown_units(now, launch_time), palette, family
+            draw, text_left, clock_top, self._countdown_units(now, launch_time, primary.get("precision")),
+            palette, family
         )
         self._draw_launch_day(image, draw, primary, launch_time, now, clock_right, text_right, clock_top,
                               palette, family)
@@ -1545,8 +1569,8 @@ class OrbitalSignal(BasePlugin):
         slot = min(150, (right - left) / len(stops) - 6)
         gap_font = self._font(8, True, family)
         for index in range(len(stops) - 1):
-            if any(stop[0].get("precision") == "day" for stop in stops[index:index + 2]):
-                continue  # an event dated only to the day has no exact gap to its neighbours
+            if any(coarse_date_label(stop[1], stop[0].get("precision")) for stop in stops[index:index + 2]):
+                continue  # a stop dated only to the day has no exact gap to its neighbours
             gap = self._gap_label(stops[index][1], stops[index + 1][1])
             gap_w = draw.textbbox((0, 0), gap, font=gap_font)[2]
             middle = (xs[index] + xs[index + 1]) / 2
@@ -1580,6 +1604,7 @@ class OrbitalSignal(BasePlugin):
                     font = self._font(9, True, family)
                     centered(self._fit_text(draw, place, font, slot - 10), x, line_y + 36, font, palette["ink"])
                 continue
+            stamp = coarse_date_label(when, launch.get("precision")) or stamp
             centered(stamp, x, line_y - 22, self._font(11, True, family), color)
             draw.ellipse((x - 6, line_y - 6, x + 6, line_y + 6), fill=color, outline=palette["ink"], width=1)
             for row, (text, size, marks) in enumerate(((_short_rocket(launch.get("rocket")), 10, ROCKET_MARKS),

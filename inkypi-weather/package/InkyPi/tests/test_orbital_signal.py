@@ -30,6 +30,8 @@ from plugins.base_plugin.render_provenance import (  # noqa: E402
     read_source_provenance,
 )
 import plugins.orbital_signal.launch_photo as launch_photo_module  # noqa: E402
+from plugins.orbital_signal import sources  # noqa: E402
+from utils.http_client import ResponseTooLarge  # noqa: E402
 from runtime.refresh_contracts import TaskCancelled  # noqa: E402
 from plugins.orbital_signal.orbital_signal import (  # noqa: E402
     ART_FADE,
@@ -341,6 +343,7 @@ def test_normalize_launches_keeps_displayable_global_fields_and_order():
         "id": "vikram-demo",
         "name": "Vikram-I | Demo Flight",
         "net": "2026-07-18T06:00:00+00:00",
+        "precision": "",
         "status": "GO",
         "provider": "Skyroot Aerospace",
         "rocket": "Vikram-I",
@@ -722,13 +725,10 @@ def test_heat_score_is_bounded_and_increases_with_volume_or_movement():
 
 def test_fetchers_use_public_official_endpoints_and_bounded_requests():
     launch_session = RecordingSession(launch_payload())
-    market_session = RecordingSession(market_payload())
 
     fetch_launches(session=launch_session, now=NOW)
-    fetch_market_events(session=market_session, now=NOW)
 
     launch_url, launch_kwargs = launch_session.calls[0]
-    market_url, market_kwargs = market_session.calls[0]
     assert launch_url == LAUNCHES_URL
     assert launch_kwargs["params"] == {
         "limit": 4,
@@ -736,16 +736,106 @@ def test_fetchers_use_public_official_endpoints_and_bounded_requests():
         "ordering": "net",
         "hide_recent_previous": "true",
     }
-    assert market_url == MARKETS_URL
-    assert market_kwargs["params"] == {
-        "active": "true",
-        "closed": "false",
-        "order": "volume24hr",
-        "ascending": "false",
-        "limit": 30,
-    }
     assert "User-Agent" in launch_kwargs["headers"]
-    assert "User-Agent" in market_kwargs["headers"]
+
+
+class MarketResponse:
+    def __init__(self, url, payload, status=200):
+        self.url, self.status_code, self.headers = url, status, {}
+        self.body = payload if isinstance(payload, bytes) else json.dumps(payload).encode("utf-8")
+
+    def iter_content(self, chunk_size=65536):
+        for start in range(0, len(self.body), chunk_size):
+            yield self.body[start:start + chunk_size]
+
+    def close(self):
+        return None
+
+
+class MarketSession:
+    """Polymarket as the page asks it: the listing without markets, a game's match market by slug,
+    any other event whole."""
+
+    def __init__(self, events, *, oversized=()):
+        self.events, self.oversized, self.calls = events, set(oversized), []
+
+    def request(self, method, url, **kwargs):
+        params = kwargs.get("params") or {}
+        self.calls.append((url, params, kwargs))
+        assert method == "GET" and kwargs["stream"] is True and "User-Agent" in kwargs["headers"]
+        if url == MARKETS_URL:
+            return MarketResponse(url, [{key: value for key, value in event.items() if key != "markets"}
+                                        for event in self.events])
+        if url == sources.MARKET_DETAIL_URL:
+            closed = params.get("closed") == "true"
+            return MarketResponse(url, [market for event in self.events if event.get("slug") == params["slug"]
+                                        for market in event["markets"]
+                                        if market.get("sportsMarketType") == "moneyline"
+                                        and bool(market.get("closed")) == closed])
+        event = next(event for event in self.events if url == f"{MARKETS_URL}/{event['id']}")
+        if event["id"] in self.oversized:
+            return MarketResponse(url, b" " * (sources.MARKET_EVENT_MAX_BYTES + 1))
+        return MarketResponse(url, event)
+
+
+def _listed_markets():
+    game = {"id": "31", "slug": "nba-cle-mia-2026-12-10", "title": "Cavaliers vs. Heat", "volume24hr": 900_000,
+            "endDate": "2026-07-19T00:30:00Z", "sport": {"name": "nba"},
+            "teams": [{"name": "Cavaliers", "abbreviation": "cle", "league": "nba"},
+                      {"name": "Heat", "abbreviation": "mia", "league": "nba"}],
+            "markets": [{"sportsMarketType": "moneyline", "question": "Cavaliers vs. Heat",
+                         "outcomes": '["Cavaliers", "Heat"]', "outcomePrices": '["0.61", "0.39"]'},
+                        {"sportsMarketType": "totals", "question": "O/U 220.5", "outcomes": '["Over", "Under"]',
+                         "outcomePrices": '["0.93", "0.07"]'}]}
+    over = {**game, "id": "32", "slug": "dota2-navi-liquid-2026-12-10", "title": "Natus Vincere vs Team Liquid",
+            "volume24hr": 800_000, "sport": {"name": "dota 2"},
+            "teams": [{"name": "Natus Vincere"}, {"name": "Team Liquid"}],
+            "markets": [{"sportsMarketType": "moneyline", "closed": True, "question": "Natus Vincere vs Team Liquid",
+                         "outcomes": '["Natus Vincere", "Team Liquid"]', "outcomePrices": '["0", "1"]'}]}
+    fed, field, spare = ({"id": str(number), "slug": f"event-{number}", "title": title, "volume24hr": volume,
+                          "endDate": "2026-07-30T00:00:00Z", "tags": [{"label": "Economy"}],
+                          "markets": [{"question": title, "groupItemTitle": leader, "outcomes": '["Yes", "No"]',
+                                       "outcomePrices": '["0.64", "0.36"]', "oneDayPriceChange": -0.02}]}
+                         for number, title, volume, leader in ((33, "Fed Decision in July?", 700_000, "No change"),
+                                                               (34, "Election field", 600_000, "Candidate"),
+                                                               (35, "Largest company", 500_000, "Apple")))
+    return [game, over, fed, field, spare]
+
+
+def test_markets_are_listed_without_their_markets_and_each_shown_event_read_small():
+    session = MarketSession(_listed_markets())
+
+    rows = fetch_market_events(session=session, now=NOW)
+
+    assert [(row["title"], row["leader"], row["probability"], row["final"]) for row in rows] == [
+        ("Cavaliers vs. Heat", "Cavaliers", 0.61, False), ("Natus Vincere vs Team Liquid", "Team Liquid", 1.0, True),
+        ("Fed Decision in July?", "No change", 0.64, False)]
+    assert session.calls[0][:2] == (MARKETS_URL, {
+        "active": "true", "closed": "false", "order": "volume24hr", "ascending": "false",
+        "limit": sources.MARKET_LIST_EVENTS, "include_markets": "false"})
+    # The game is read through its match market alone, the settled one asked for again as closed.
+    assert [(url, params) for url, params, _kwargs in session.calls[1:]] == [
+        (sources.MARKET_DETAIL_URL, {"slug": "nba-cle-mia-2026-12-10"}),
+        (sources.MARKET_DETAIL_URL, {"slug": "dota2-navi-liquid-2026-12-10"}),
+        (sources.MARKET_DETAIL_URL, {"slug": "dota2-navi-liquid-2026-12-10", "closed": "true"}),
+        (f"{MARKETS_URL}/33", {})]
+
+
+def test_a_market_event_over_its_byte_cap_gives_its_place_to_the_next():
+    session = MarketSession(_listed_markets()[2:], oversized={"33"})
+
+    rows = fetch_market_events(session=session, now=NOW)
+
+    assert [row["title"] for row in rows] == ["Election field", "Largest company"]
+
+
+def test_an_oversized_market_listing_fails_the_source_instead_of_being_read():
+    class Huge(MarketSession):
+        def request(self, method, url, **kwargs):
+            return MarketResponse(url, b"[" + b" " * sources.MARKET_LIST_MAX_BYTES + b"]")
+
+    with pytest.raises(ResponseTooLarge):
+        fetch_market_events(session=Huge([]), now=NOW)
 
 
 def test_presentation_mode_never_requests_internal_refresh():
@@ -2277,3 +2367,48 @@ def test_page_shows_the_description_event_stop_and_latest_results(monkeypatch):
     drawn.clear()
     plugin._render_page((800, 480), plain, {"themeMode": "day"}, NOW)
     assert "GLOBAL LAUNCHES / CROWD ODDS" in drawn and "SPACEWALK" not in drawn
+
+
+def test_a_launch_keeps_how_finely_its_time_is_known():
+    payload = launch_payload()
+    payload["results"][0]["net_precision"] = {"id": 5, "name": "Day", "abbrev": "DAY"}
+    payload["results"][1]["net_precision"] = {"id": 1, "name": "Minute"}
+
+    rows = normalize_launches(payload, now=NOW)
+
+    assert [row["precision"] for row in rows[:2]] == ["day", ""]
+    assert [sources.net_precision({"name": name}) for name in ("Hour", "Month", "Quarter 1", "Half 2", "Year", "Fiscal Year")] == [
+        "", "month", "q1", "h2", "year", "year"]
+    assert sources.net_precision(None) == ""
+
+
+def test_a_launch_known_only_to_the_day_is_dated_without_a_clock_time():
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    # 06:00 UTC on the 19th is the evening of the 18th in Pacific time: the date stays the one given.
+    net = datetime(2026, 7, 19, 6, 0, tzinfo=timezone.utc)
+    pacific_now = NOW.astimezone(timezone(timedelta(hours=-7), "PDT"))
+    launch = {"location": "Plesetsk Cosmodrome, Russia", "country_code": "RU", "precision": "day"}
+
+    draw = RecordingDraw()
+    plugin._draw_when_and_where(draw.image, draw, launch, net, pacific_now, 130, 440, 230, DAY_PALETTE, None)
+    texts = [call["text"] for call in draw.text_calls]
+    assert texts[:2] == ["SUN 19 JUL", "TIME TBD"] and not any(":" in text for text in texts)
+
+    assert plugin._countdown_units(NOW, net, "day") == (("02", "D"), ("--", "H"))
+    assert plugin._countdown_units(NOW, net, "month") == (("--", "D"), ("--", "H"))
+    assert plugin._countdown_units(NOW, net, "") == (("01", "D"), ("08", "H"))
+    assert [sources.coarse_date_label(net, precision) for precision in ("day", "month", "q3", "year", "", "minute")] == [
+        "SUN 19 JUL", "JUL 2026", "Q3 2026", "2026", "", ""]
+
+    exact = {"id": "a", "name": "Falcon 9 | A", "net": (NOW + timedelta(hours=2)).isoformat(), "rocket": "Falcon 9",
+             "mission": "A", "status": "GO"}
+    dated = {"id": "b", "name": "Angara 1.2 | B", "net": net.isoformat(), "rocket": "Angara 1.2", "mission": "B",
+             "status": "GO", "precision": "day"}
+    month = {"id": "c", "name": "Vega C | C", "net": (net + timedelta(days=9)).isoformat(), "rocket": "Vega C",
+             "mission": "C", "status": "TBD", "precision": "month"}
+    draw = RecordingDraw()
+    plugin._draw_timeline(draw, (16, 356, 444, 442), [exact, dated, month], pacific_now, DAY_PALETTE, None)
+    texts = [call["text"] for call in draw.text_calls]
+    assert "SUN 19 JUL" in texts and "JUL 2026" in texts
+    # No gap is printed to or from a launch without an exact time.
+    assert not any(text.startswith("+") for text in texts)
