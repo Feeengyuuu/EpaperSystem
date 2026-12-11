@@ -408,5 +408,9 @@ class TennisRenderMixin:
         theirs = (other.get("sets") or [])[index] if other and index < len(other.get("sets") or []) else None
         if not mine or not theirs:
             return False
+        # The feed's own mark first: it knows a short set (first to four, Next Gen's) and a match tie-break.
+        marks = player.get("sets_won") or []
+        if index < len(marks) and marks[index] is True:
+            return True
         # A set is won at six games two clear, or seven to five or six; one still in play is not.
         return (mine[0] >= 6 and mine[0] - theirs[0] >= 2) or (mine[0] == 7 and theirs[0] in (5, 6))

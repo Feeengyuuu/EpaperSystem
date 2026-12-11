@@ -122,3 +122,25 @@ def test_upcoming_clock_keeps_its_tour_face_and_all_minutes(tmp_path, monkeypatc
     image = Image.new("RGB", (270, 64), DAY_COLORS["paper"])
     plugin._draw_tennis_match(image, ImageDraw.Draw(image), (2, 2, 266, 60), match, None, DAY_COLORS["blue"], tour="ATP")
     assert ("11/09 05:30", FILES[("ATP", False)]) in recorded
+
+
+def test_a_short_set_is_marked_for_the_player_the_feed_says_won_it():
+    """Next Gen's sets go to four games: the six-game rule alone never marks them."""
+    from plugins.sports_dashboard import tennis
+
+    def side(name, winner, sets):
+        return {"id": "1", "winner": winner, "athlete": {"displayName": name},
+                "linescores": [dict(value=float(games), winner=won, **({"tiebreak": points} if points else {}))
+                               for games, won, points in sets]}
+    # Blanch d. Cina 2-4 4-2 4-2 4-3(7-5), as ESPN's scoreboard carried it on 2026-12-10.
+    blanch = tennis._player(side("Darwin Blanch", True, [(2, False, 0), (4, True, 0), (4, True, 0), (4, True, 7)]))
+    cina = tennis._player(side("Federico Cina", False, [(4, True, 0), (2, False, 0), (2, False, 0), (3, False, 5)]))
+    assert blanch["sets"] == [[2, None], [4, None], [4, None], [4, 7]] and blanch["sets_won"] == [False, True, True, True]
+    match = {"state": "post", "players": [blanch, cina]}
+    won = SportsDashboard._tennis_set_won
+    assert [won(match, index, blanch) for index in range(4)] == [False, True, True, True]
+    assert [won(match, index, cina) for index in range(4)] == [True, False, False, False]
+    # A reading kept from before the mark was stored, and a set in play, follow the games as before.
+    old = {"state": "in", "players": [{"sets": [[6, None], [7, 5], [3, None]]}, {"sets": [[4, None], [6, 7], [2, None]]}]}
+    assert [won(old, index, old["players"][0]) for index in range(3)] == [True, True, False]
+    assert [won(old, index, old["players"][1]) for index in range(3)] == [False, False, False]

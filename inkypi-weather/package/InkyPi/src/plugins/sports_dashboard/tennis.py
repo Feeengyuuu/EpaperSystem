@@ -27,7 +27,7 @@ SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/tennis/{tour}/sc
 HEADSHOT_URL = "https://a.espncdn.com/i/headshots/tennis/players/full/{id}.png"
 TOURS = ("ATP", "WTA")
 # v2: each tournament keeps ESPN's whole place line ("place"), which finds its own mark and venue.
-VERSION = "tennis-scoreboard-v2"
+VERSION = "tennis-scoreboard-v3"
 MAX_BYTES = 1536 * 1024
 TTL_SECONDS = 30 * 60
 MATCHES_KEPT = 16
@@ -171,18 +171,20 @@ def _player(raw):
     athlete = raw.get("athlete") if isinstance(raw.get("athlete"), dict) else {}
     flag = athlete.get("flag") if isinstance(athlete.get("flag"), dict) else {}
     seed = (raw.get("curatedRank") or {}).get("current") if isinstance(raw.get("curatedRank"), dict) else None
-    sets = []
+    sets, sets_won = [], []
     for line in raw.get("linescores") or []:
         if isinstance(line, dict) and isinstance(line.get("value"), (int, float)):
             tiebreak = line.get("tiebreak")
             sets.append([int(line["value"]), int(tiebreak) if isinstance(tiebreak, (int, float)) else None])
+            # ESPN's own mark of who took the set: a short set (first to four) is won below six games.
+            sets_won.append(line.get("winner") is True)
     player_id = str(raw.get("id") or "")
     return {"id": player_id, "name": str(athlete.get("displayName") or "TBD")[:36],
             "short": str(athlete.get("shortName") or athlete.get("displayName") or "TBD")[:24],
             "country": str(flag.get("alt") or "")[:30], "flag": str(flag.get("href") or ""),
             "headshot": HEADSHOT_URL.format(id=player_id) if player_id.isdigit() else "",
             "seed": seed if isinstance(seed, int) and 0 < seed < 99 else None, "winner": bool(raw.get("winner")),
-            "sets": sets, "serving": raw.get("possession") is True, "order": raw.get("order") or 0}
+            "sets": sets, "sets_won": sets_won, "serving": raw.get("possession") is True, "order": raw.get("order") or 0}
 
 
 def _match(raw):
