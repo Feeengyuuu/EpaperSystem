@@ -25,7 +25,13 @@ JOURNAL_MARKERS = (
     "Traceback", "Exception in thread", "overran its deadline", "supervised", "restart request",
     "Runtime restart request", "task deadline expired", "HTTP retry delay exceeds task deadline",
     "quiet window", "Refresh command started.", "Waveshare display",
+    "Sports Dashboard isolated region completed.", "Sports Dashboard isolated resource guard tripped.",
+    "Orbital Signal launches ",
 )
+# The standalone toolkit does not import the app. Tests check these policies against
+# the plugin manifests and runtime.refresh_planning respectively.
+REFRESH_BEFORE_DISPLAY = frozenset({"weather"})
+LIVE_REFRESH_RENEWS_DATA = frozenset({"sports_dashboard"})
 # The service logs to stdout, so journald stores application ERRORs at priority 6.
 APP_ERROR = re.compile(r" - (?:ERROR|CRITICAL) - ")
 LABEL = re.compile(r"[a-zA-Z0-9_-]+")
@@ -346,18 +352,30 @@ def watch(ctx: TaskContext, device: Device, timeout: float, interval: float, cou
 def classify_instances(config: dict, runtime: dict, now: datetime) -> tuple[dict[str, str], dict[str, float]]:
     """Instances whose DATA lane failed after its last success, and those whose success is stale.
 
-    "Stalled" means no DATA success for max(900 s, 2 x interval); it is
-    informational because /readyz applies the device's exact due rules.
+    "Stalled" tracks interval-driven pages with no renewal for max(900 s, 2 x interval).
+    It is informational because /readyz applies the device's exact due rules.
     """
     failing, stalled = {}, {}
     for playlist in config["playlist_config"]["playlists"]:
         for item in playlist.get("plugins", []):
             instance = (runtime.get("instances") or {}).get(item["instance_uuid"]) or {}
-            lane = (instance.get("lanes") or {}).get("data") or {}
+            lanes = instance.get("lanes") or {}
+            lane = lanes.get("data") or {}
             success, failure = parse_time(lane.get("last_success_at")), parse_time(lane.get("last_failure_at"))
             name = item["plugin_id"]
             if failure and (success is None or failure > success):
                 failing[name] = safe(str(lane.get("last_error") or ""))[:160]
+            # Only the age diagnostic uses the scheduler's renewal rules. Keep
+            # actual DATA failures visible even when a live update was successful.
+            if name in REFRESH_BEFORE_DISPLAY:
+                continue
+            if name in LIVE_REFRESH_RENEWS_DATA:
+                try:
+                    live = parse_time((lanes.get("live") or {}).get("last_success_at"))
+                except ValueError:
+                    live = None
+                if live is not None and (success is None or live > success):
+                    success = live
             interval = (item.get("refresh") or {}).get("interval")
             if isinstance(interval, (int, float)) and interval > 0 and success is not None:
                 age = (now - success).total_seconds()

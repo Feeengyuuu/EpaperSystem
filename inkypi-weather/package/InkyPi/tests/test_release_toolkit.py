@@ -962,20 +962,61 @@ def config(**plugins):
                  "plugin_settings": {"city": "x"}} for plugin, interval in plugins.items()]}]}}
 
 
+def test_release_health_policies_match_the_scheduler():
+    from runtime.refresh_planning import LIVE_REFRESH_RENEWS_DATA
+
+    plugins = REPO_ROOT / release_build.PACKAGE / "src/plugins"
+    manifests = (json.loads(path.read_text(encoding="utf-8-sig")) for path in plugins.glob("*/plugin-info.json"))
+    assert release_checks.REFRESH_BEFORE_DISPLAY == {
+        entry["id"] for entry in manifests if entry.get("capabilities", {}).get("refresh_data_before_display") is True
+    }
+    assert release_checks.LIVE_REFRESH_RENEWS_DATA == LIVE_REFRESH_RENEWS_DATA
+
+
 def test_health_classifies_failing_and_stalled_instances():
     now = datetime(2026, 10, 16, 20, 0, tzinfo=timezone.utc)
     runtime = {"instances": {
-        "uuid-weather": {"lanes": {"data": {"last_success_at": "2026-10-16T19:00:00+00:00"}}},
+        "uuid-weather": {"lanes": {"data": {"last_success_at": "2026-10-16T19:00:00+00:00",
+                                            "last_failure_at": "2026-10-16T19:59:00Z",
+                                            "last_error": "no fresh weather"}}},
         "uuid-apod": {"lanes": {"data": {"last_success_at": "2026-10-16T19:55:00+00:00",
                                          "last_failure_at": "2026-10-16T19:58:00Z",
                                          "last_error": "fetch https://api.test/x?key=1 failed"}}},
-        "uuid-news": {"lanes": {"data": {"last_success_at": "2026-10-16T19:50:00+00:00"}}},
+        "uuid-news": {"lanes": {"data": {"last_success_at": "2026-10-16T19:00:00+00:00"},
+                                 "live": {"last_success_at": "2026-10-16T19:59:00Z"}}},
     }}
 
-    failing, stalled = release_checks.classify_instances(config(weather=600, apod=3600, news=3600), runtime, now)
+    failing, stalled = release_checks.classify_instances(config(weather=600, apod=3600, news=1800), runtime, now)
 
-    assert failing == {"apod": "fetch [provider-url] failed"}
-    assert stalled == {"weather": 1.0}
+    assert failing == {"apod": "fetch [provider-url] failed", "weather": "no fresh weather"}
+    assert stalled == {"news": 1.0}
+
+
+@pytest.mark.parametrize(("success", "live"), [
+    ("2026-10-16T19:00:00Z", "2026-10-16T12:55:00-07:00"),
+    ("2026-10-16T19:00:00Z", "2026-10-16T19:30:00Z"),
+    ("2026-10-16T19:00:00Z", "2026-10-16T18:00:00Z"),
+    ("2026-10-16T19:00:00Z", None),
+    ("2026-10-16T19:00:00Z", "bad stamp"),
+    (None, "2026-10-16T19:15:00Z"),
+])
+def test_sports_stall_age_matches_the_scheduler_without_hiding_data_failures(success, live):
+    from runtime.refresh_planning import with_live_data_freshness
+    from runtime.runtime_state import InstanceRuntimeState, RefreshLaneState
+
+    now = datetime(2026, 10, 16, 20, 0, tzinfo=timezone.utc)
+    data = {"last_success_at": success, "last_failure_at": "2026-10-16T19:40:00Z",
+            "last_error": "provider failed"}
+    lanes = {"data": data, "live": {"last_success_at": live}}
+    runtime = {"instances": {"uuid-sports_dashboard": {"lanes": lanes}}}
+    state = InstanceRuntimeState(data=RefreshLaneState(**data), live=RefreshLaneState(**lanes["live"]))
+    effective = with_live_data_freshness(state, now).data.last_success_at
+    age = (now - datetime.fromisoformat(effective)).total_seconds()
+
+    failing, stalled = release_checks.classify_instances(config(sports_dashboard=900), runtime, now)
+
+    assert failing == {"sports_dashboard": "provider failed"}
+    assert stalled == ({"sports_dashboard": round(age / 3600, 2)} if age >= 1800 else {})
 
 
 def health(label, readyz="ready", failing=(), stalled=()):
@@ -1291,6 +1332,27 @@ def test_journal_summary_counts_errors_by_plugin():
 
     assert summary["app_errors_by_plugin"] == {"plugins.apod.apod": 1, "weather": 1}
     assert len(summary["error_lines"]) == 2 and summary["marker_counts"]["Waveshare display"] == 1
+
+
+def test_journal_keeps_sports_region_completions_and_guard_trips(ctx):
+    completed = "Sports Dashboard isolated region completed."
+    tripped = "Sports Dashboard isolated resource guard tripped."
+    renderer = REPO_ROOT / release_build.PACKAGE / "src/runtime/sports_isolated_renderer.py"
+    source = renderer.read_text(encoding="utf-8")
+    assert completed in source and tripped in source
+    messages = [f"{completed} | region: top", f"{completed} | region: lower",
+                f"{tripped} | region: esports | worker_peak_mb: 79.2", "unrelated entry"]
+
+    class JournalDevice:
+        def remote(self, command, timeout):
+            fields = {"PRIORITY": "6", "__REALTIME_TIMESTAMP": "1792180800000000"}
+            return "\n".join(json.dumps({**fields, "MESSAGE": message}) for message in messages).encode()
+
+    entries, summary = release_checks.journal(ctx, JournalDevice(), "2026-10-16T20:00:00Z")
+
+    assert [entry["message"] for entry in entries] == messages[:3]
+    assert summary["marker_counts"][completed] == 2 and summary["marker_counts"][tripped] == 1
+    assert summary["error_lines"] == []
 
 
 def test_probe_file_names_are_stable_per_instance():
