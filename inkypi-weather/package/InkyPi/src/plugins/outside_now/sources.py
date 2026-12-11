@@ -12,13 +12,20 @@ B 赛场: Tencent Sports' matchUnion/list, one request per competition (CBA, sno
   is over (``quarter`` stays at the last period played, "第4节" or "第1局", or is empty) and "6" for
   a match put off without a date ("比赛待定"). ``livePeriod`` follows it, and turns "1" a few
   minutes before ``matchPeriod`` does (``quarter`` "进行中" meanwhile). Anything else is skipped.
+  A CBA row is filled in from two more answers by its ``mid``: kbs/matchStat (before the game both
+  clubs' latest results and their last meetings; during and after it each side's top scorer with a
+  portrait) and match/detail (``leftTeamDesc`` "主/排名第3": the club's place in the table). The
+  other three name players, of whom Tencent gives no portrait and no record: a player's last match
+  is read from the same list, and a portrait is asked of Chinese Wikipedia, taken only when the
+  page's description names the player's sport ("雨果" alone is Victor Hugo).
 C 电台此刻: KEXP's plays, KCRW's tracklist, BBC Radio 6 Music's latest segments, NTS's live
   channels and SomaFM's Groove Salad songs.
 D 湾区吃什么: Eater SF's Atom feed, San Francisco's mobile food schedule and its restaurant
   inspections (Socrata, data.sf.gov; the inspections carry rows dated years ahead, so every
   request bounds its dates).
 E Tahoe 雪况: the Sierra Avalanche Center's danger rating and forecast (api.avalanche.org), NRCS
-  SNOTEL snow depths at three ski-area stations, and NOHRSC's modelled snow-depth map.
+  SNOTEL snow depths, temperatures and snow water at three ski-area stations, the National Weather
+  Service's snowfall forecast for the crest above Olympic Valley, and NOHRSC's modelled snow-depth map.
 
 Every fetcher returns a small normalised dict and raises on anything it cannot read, so a failing
 provider only quiets its own block.
@@ -292,7 +299,7 @@ RESULT_SECONDS = 24 * 3600
 # A match still "upcoming" this long after its start has begun, whatever its state says.
 STARTED_GRACE = 20 * 60
 KEPT_PER_STATE = 10
-MATCH_ROWS = 5
+MATCH_ROWS = 4
 PER_COMPETITION = 2
 
 
@@ -371,6 +378,16 @@ def normalize_matches(payload, now):
     def favour(match):
         return (-int(match["china"]), -match["stage"])
 
+    # Each side's last match in this list (the same event's round before, mostly): who, how it went.
+    played = sorted((m for m in matches if m["state"] == "finished" and m["home_score"] is not None
+                     and m["away_score"] is not None and m["home_score"] != m["away_score"]),
+                    key=lambda m: m["start"], reverse=True)
+    for match in matches:
+        for side in ("home", "away"):
+            match[f"{side}_last"] = next((last_result(earlier, match[side]) for earlier in played
+                                          if earlier["start"] < match["start"]
+                                          and match[side] in (earlier["home"], earlier["away"])), None)
+
     live = sorted((m for m in matches if m["state"] == "live"), key=lambda m: (favour(m), m["start"]))
     upcoming = sorted((m for m in matches if m["state"] == "upcoming"), key=lambda m: m["start"])
     soon_edge = _iso(now + timedelta(seconds=SOON_SECONDS))
@@ -381,6 +398,13 @@ def normalize_matches(payload, now):
                       key=lambda m: (favour(m), [-ord(char) for char in m["start"]]))
     kept = live[:KEPT_PER_STATE] + soon[:KEPT_PER_STATE] + later[:2] + finished[:KEPT_PER_STATE]
     return {"matches": kept}
+
+
+def last_result(match, name):
+    """A finished ``match`` as ``name`` saw it: {"won", "score" (own figure first), "opponent"}."""
+    own, other = ("home", "away") if match["home"] == name else ("away", "home")
+    return {"won": match[f"{own}_score"] > match[f"{other}_score"],
+            "score": f"{match[f'{own}_score']}-{match[f'{other}_score']}", "opponent": match[other]}
 
 
 def fetch_matches(column, now, context):
@@ -446,6 +470,190 @@ def pick_matches(by_competition, now, rows=MATCH_ROWS):
     return sorted(chosen, key=lambda match: (rank[match["bucket"]],
                                              match["start"] if match["bucket"] != "result" else "",
                                              [-ord(char) for char in match["start"]]))
+
+
+MATCH_STAT = "https://matchweb.sports.qq.com/kbs/matchStat"
+MATCH_DETAIL = "https://app.sports.qq.com/match/detail"
+DETAIL_MAX_BYTES = 96 * 1024
+# The club competitions whose rows are filled in from Tencent's match pages, and how many a refresh asks.
+DETAILED = ("cba",)
+DETAIL_MATCHES = 3
+FORM_GAMES = 5
+_MID = re.compile(r"^\d{3,9}:\d{1,12}$")
+_RANK = re.compile(r"排名第\s*(\d{1,2})")
+_SCORE = re.compile(r"^\s*(\d{1,3})\s*-\s*(\d{1,3})\s*$")
+
+
+def _team_results(rows, team):
+    """Tencent's result rows ([date, round, home, "83-95", away], newest first) as ``team``'s last
+    FORM_GAMES games, oldest first: True for a win."""
+    results = []
+    for row in rows if isinstance(rows, list) else []:
+        score = _SCORE.match(str(row[3])) if isinstance(row, list) and len(row) >= 5 else None
+        if not score or team not in (row[2], row[4]) or score.group(1) == score.group(2):
+            continue
+        results.append((int(score.group(1)) > int(score.group(2))) == (row[2] == team))
+        if len(results) >= FORM_GAMES:
+            break
+    return results[::-1]
+
+
+def normalize_match_stat(payload):
+    """What kbs/matchStat adds to a club match: {"form": {side: [win, ...]}, "meetings": [home's
+    wins, away's wins] over their last games, "scorers": {side: {"name", "points", "icon"}}}, each
+    only when the answer carries it. ValueError for an answer about no match."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    info = data.get("teamInfo") if isinstance(data, dict) else None
+    if not isinstance(info, dict) or not info.get("leftName") or not info.get("rightName"):
+        raise ValueError("Tencent returned no match statistics")
+    names = {"home": str(info["leftName"]), "away": str(info["rightName"])}
+    detail = {}
+    form = {}
+    for block in data.get("finishMatches") if isinstance(data.get("finishMatches"), list) else []:
+        head = block.get("head") if isinstance(block, dict) else None
+        team = head[0].get("badge") if isinstance(head, list) and head and isinstance(head[0], dict) else None
+        side = next((side for side, name in names.items() if name == team), None)
+        results = _team_results(block.get("rows"), team) if side else []
+        if results:
+            form[side] = results
+    if form:
+        detail["form"] = form
+    history = data.get("historyVs") if isinstance(data.get("historyVs"), dict) else {}
+    meetings = _team_results(history.get("rows"), names["home"])
+    if meetings:
+        detail["meetings"] = [sum(meetings), len(meetings) - sum(meetings)]
+    scorers = {}
+    for entry in data.get("maxPlayers") if isinstance(data.get("maxPlayers"), list) else []:
+        if not isinstance(entry, dict) or entry.get("text") != "得分":
+            continue
+        for side, key in (("home", "left"), ("away", "right")):
+            player = entry.get(f"{key}Player") if isinstance(entry.get(f"{key}Player"), dict) else {}
+            points = _int(entry.get(f"{key}Val"))
+            if player.get("name") and points:
+                scorers[side] = {"name": _clean(player["name"], 16), "points": points,
+                                 "icon": safe_match_image(player.get("icon"))}
+    if scorers:
+        detail["scorers"] = scorers
+    return detail
+
+
+def normalize_match_ranks(payload):
+    """{"home": 3, "away": 17} from match/detail's "主/排名第3" and "客/排名第17" (a side without a
+    place is left out)."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    info = data.get("matchInfo") if isinstance(data, dict) else None
+    ranks = {}
+    for side, key in (("home", "leftTeamDesc"), ("away", "rightTeamDesc")):
+        found = _RANK.search(str((info or {}).get(key) or ""))
+        if found:
+            ranks[side] = int(found.group(1))
+    return ranks
+
+
+def detail_requests(matches):
+    """The picked rows Tencent's match pages can fill in: [[mid, with the table places], ...]. A
+    finished game's places are not asked: its row shows the scorers."""
+    wanted = [[match["id"], match.get("bucket") != "result"] for match in matches
+              if match.get("competition") in DETAILED and _MID.match(str(match.get("id") or ""))]
+    return wanted[:DETAIL_MATCHES]
+
+
+def fetch_match_details(requests_, context):
+    """{"details": {mid: {...}}} for ``requests_`` (see detail_requests). One match's pages failing
+    leaves only that match plain; all of them failing is the feed's failure."""
+    details, failure = {}, None
+    for mid, with_ranks in requests_:
+        try:
+            detail = normalize_match_stat(_get(MATCH_STAT, context, params={"mid": mid}, max_bytes=DETAIL_MAX_BYTES))
+            if with_ranks:
+                ranks = normalize_match_ranks(_get(MATCH_DETAIL, context, params={"mid": mid},
+                                                   max_bytes=DETAIL_MAX_BYTES))
+                if ranks:
+                    detail["ranks"] = ranks
+            details[mid] = detail
+        except (HttpClientError, ValueError) as exc:
+            failure = exc
+    if failure is not None and not details:
+        raise failure
+    return {"details": details}
+
+
+def valid_details(data):
+    return isinstance(data, dict) and isinstance(data.get("details"), dict)
+
+
+WIKI = "https://zh.wikipedia.org/w/api.php"
+WIKI_MAX_BYTES = 96 * 1024
+HEAD_WIDTH = 160
+HEAD_NAMES = 16
+# What a player's page must say of them (Wikidata's description, in either script) before its
+# picture is taken for theirs.
+SPORT_WORDS = {"wtt": ("乒乓", "桌球"), "bwf": ("羽毛球", "羽球"),
+               "snooker": ("斯诺克", "斯諾克", "台球", "撞球", "桌球", "士碌架")}
+_WIKI_THUMB = re.compile(r"^https://(?:thumb|upload)\.wikimedia\.org(/wikipedia/commons/thumb/[^?#\s]+\.(?:jpe?g|png))"
+                         r"(?:\?.*)?$", re.IGNORECASE)
+HEAD_PREFIX = "https://upload.wikimedia.org/wikipedia/commons/thumb/"
+
+
+def side_players(name):
+    """"王楚钦/孙颖莎" -> ["王楚钦", "孙颖莎"]: a side's players, a pair in the order written."""
+    return [part.strip() for part in str(name or "").split("/") if part.strip()][:2]
+
+
+def head_requests(matches):
+    """{player: competition key} for the picked rows that name players, in the rows' order."""
+    wanted = {}
+    for match in matches:
+        if match.get("competition") in SPORT_WORDS:
+            for side in ("home", "away"):
+                for player in side_players(match.get(side)):
+                    if len(wanted) < HEAD_NAMES and not re.search(r"[|#<>\[\]{}]", player):
+                        wanted.setdefault(player, match["competition"])
+    return wanted
+
+
+def safe_head(value):
+    url = str(value or "").strip()
+    return url if url.startswith(HEAD_PREFIX) and _WIKI_THUMB.match(url) else None
+
+
+def normalize_heads(payload, wanted):
+    """{"heads": {player: picture address}} from one Wikipedia query for ``wanted`` (see
+    head_requests): only a page that is no list of namesakes, describes its subject by the player's
+    sport and has a picture."""
+    query = payload.get("query") if isinstance(payload, dict) else None
+    if not isinstance(query, dict):
+        raise ValueError("Wikipedia returned no pages")
+    moved = {}
+    for key in ("normalized", "converted", "redirects"):
+        for item in query.get(key) if isinstance(query.get(key), list) else []:
+            if isinstance(item, dict) and item.get("from") and item.get("to"):
+                moved[str(item["from"])] = str(item["to"])
+    pages = {str(page.get("title")): page for page in (query.get("pages") or {}).values() if isinstance(page, dict)}
+    heads = {}
+    for player, key in wanted.items():
+        title = player
+        for _hop in range(4):
+            title = moved.get(title, title)
+        page = pages.get(title) or {}
+        props = page.get("pageprops") if isinstance(page.get("pageprops"), dict) else {}
+        description = str(page.get("description") or "")
+        thumb = page.get("thumbnail") if isinstance(page.get("thumbnail"), dict) else {}
+        found = _WIKI_THUMB.match(str(thumb.get("source") or ""))
+        if found and "disambiguation" not in props and any(word in description for word in SPORT_WORDS[key]):
+            heads[player] = "https://upload.wikimedia.org" + found.group(1)
+    return {"heads": heads}
+
+
+def fetch_heads(wanted, context):
+    params = {"action": "query", "format": "json", "redirects": 1, "converttitles": 1, "uselang": "zh-cn",
+              "prop": "pageimages|description|pageprops", "ppprop": "disambiguation", "piprop": "thumbnail",
+              "pithumbsize": HEAD_WIDTH, "titles": "|".join(wanted)}
+    return normalize_heads(_get(WIKI, context, params=params, max_bytes=WIKI_MAX_BYTES), wanted)
+
+
+def valid_heads(data):
+    return isinstance(data, dict) and isinstance(data.get("heads"), dict)
 
 
 # --- C 电台此刻 ------------------------------------------------------------------------------------
@@ -797,8 +1005,21 @@ def valid_danger(data):
     return isinstance(data, dict) and data.get("level") in (0, 1, 2, 3, 4, 5)
 
 
+# The avalanche problems' names as the centres write them ("Wet Loose" and "Loose Wet" both occur),
+# most specific first: every word of a mark must be in the name.
+PROBLEM_NAMES = (("deep persistent", "深层雪板"), ("persistent", "持续性雪板"), ("storm slab", "风暴雪板"),
+                 ("wind slab", "风板"), ("wet slab", "湿雪板"), ("wet loose", "湿松雪"), ("dry loose", "干松雪"),
+                 ("loose", "松雪"), ("cornice", "雪檐"), ("glide", "滑移雪崩"))
+
+
+def problem_name(value):
+    words = str(value or "").lower().split()
+    return next((name for mark, name in PROBLEM_NAMES if all(word in words for word in mark.split())), "")
+
+
 def normalize_forecast(payload):
-    """Today's and tomorrow's danger by elevation: {"current": {"upper", "middle", "lower"}, "tomorrow": ...}."""
+    """Today's and tomorrow's danger by elevation: {"current": {"upper", "middle", "lower"},
+    "tomorrow": ..., "problem": the first avalanche problem's name ("" for none named)}."""
     days = {}
     for entry in (payload.get("danger") if isinstance(payload, dict) else None) or []:
         if not isinstance(entry, dict) or entry.get("valid_day") not in ("current", "tomorrow"):
@@ -808,7 +1029,10 @@ def normalize_forecast(payload):
             days[entry["valid_day"]] = levels
     if not days:
         raise ValueError("avalanche.org returned no forecast")
-    return {**days, "expires": _iso(parse_time(payload.get("expires_time")))}
+    problems = sorted((entry for entry in payload.get("forecast_avalanche_problems") or [] if isinstance(entry, dict)),
+                      key=lambda entry: _int(entry.get("rank")) or 99)
+    return {**days, "expires": _iso(parse_time(payload.get("expires_time"))),
+            "problem": problem_name(problems[0].get("name")) if problems else ""}
 
 
 def fetch_forecast(context):
@@ -820,22 +1044,39 @@ def valid_forecast(data):
     return isinstance(data, dict) and isinstance(data.get("current") or data.get("tomorrow"), dict)
 
 
+def _celsius(fahrenheit):
+    return None if fahrenheit is None else round((fahrenheit - 32) / 1.8)
+
+
 def normalize_snotel(payload):
-    """Each station's newest daily snow depth and its change on the day before, in centimetres."""
+    """Each station's newest daily reading: snow depth and its change on the day before (cm), the
+    day's lowest and highest temperature (°C) and its snow water as a percentage of the median for
+    the date; any of the last three None where the station gave none."""
     stations = []
     for entry in payload if isinstance(payload, list) else []:
         name = SNOTEL_STATIONS.get(entry.get("stationTriplet")) if isinstance(entry, dict) else None
-        for series in (entry.get("data") if name else None) or []:
-            element = (series.get("stationElement") or {}).get("elementCode") if isinstance(series, dict) else None
-            values = [(str(v.get("date"))[:10], v.get("value")) for v in series.get("values") or []
-                      if isinstance(v, dict) and isinstance(v.get("value"), (int, float))] if element == "SNWD" else []
-            if not values:
-                continue
-            values.sort()
-            day, depth = values[-1]
-            change = depth - values[-2][1] if len(values) > 1 else None
-            stations.append({"name": name, "day": day, "depth_cm": round(depth * INCH_CM),
-                             "change_cm": None if change is None else round(change * INCH_CM)})
+        series = {}
+        for item in (entry.get("data") if name else None) or []:
+            code = (item.get("stationElement") or {}).get("elementCode") if isinstance(item, dict) else None
+            values = sorted((str(value.get("date"))[:10], value.get("value"), value.get("median"))
+                            for value in item.get("values") or []
+                            if isinstance(value, dict) and isinstance(value.get("value"), (int, float)))
+            if code and values:
+                series[code] = values
+        if "SNWD" not in series:
+            continue
+        depths = series["SNWD"]
+        day, depth, _median = depths[-1]
+        change = depth - depths[-2][1] if len(depths) > 1 else None
+
+        def newest(code, index=1):
+            return series[code][-1][index] if code in series and series[code][-1][0] == day else None
+
+        water, median = newest("WTEQ"), newest("WTEQ", 2)
+        normal = round(water / median * 100) if water is not None and isinstance(median, (int, float)) and median > 0 else None
+        stations.append({"name": name, "day": day, "depth_cm": round(depth * INCH_CM),
+                         "change_cm": None if change is None else round(change * INCH_CM),
+                         "low_c": _celsius(newest("TMIN")), "high_c": _celsius(newest("TMAX")), "normal_pct": normal})
     if not stations:
         raise ValueError("SNOTEL returned no snow depth")
     order = list(SNOTEL_STATIONS.values())
@@ -843,13 +1084,55 @@ def normalize_snotel(payload):
 
 
 def fetch_snotel(today, context):
-    params = {"stationTriplets": ",".join(SNOTEL_STATIONS), "elements": "SNWD", "duration": "DAILY",
-              "beginDate": (today - timedelta(days=4)).isoformat(), "endDate": today.isoformat()}
+    params = {"stationTriplets": ",".join(SNOTEL_STATIONS), "elements": "SNWD,WTEQ,TMAX,TMIN", "duration": "DAILY",
+              "beginDate": (today - timedelta(days=4)).isoformat(), "endDate": today.isoformat(),
+              "centralTendencyType": "MEDIAN"}
     return normalize_snotel(_get(SNOTEL, context, params=params))
 
 
 def valid_snotel(data):
     return isinstance(data, dict) and isinstance(data.get("stations"), list) and bool(data["stations"])
+
+
+# The National Weather Service's forecast grid over the crest above Olympic Valley (39.197 N,
+# 120.236 W, 1915 m): 196 KB of JSON, 9 KB as sent.
+SNOWFALL = "https://api.weather.gov/gridpoints/REV/28,94"
+SNOWFALL_MAX_BYTES = 512 * 1024
+SNOWFALL_HOURS = 72
+_PERIOD = re.compile(r"^(?P<start>[^/]+)/P(?:(?P<days>\d+)D)?(?:T(?P<hours>\d+)H)?$")
+
+
+def normalize_snowfall(payload, now):
+    """The snow forecast to fall in the next SNOWFALL_HOURS, in centimetres: {"snow_cm", "hours"}."""
+    properties = payload.get("properties") if isinstance(payload, dict) else None
+    values = (properties.get("snowfallAmount") or {}).get("values") if isinstance(properties, dict) else None
+    if not isinstance(values, list) or not values:
+        raise ValueError("NWS returned no snowfall forecast")
+    now = now.astimezone(timezone.utc)
+    edge = now + timedelta(hours=SNOWFALL_HOURS)
+    total, counted = 0.0, 0
+    for item in values:
+        period = _PERIOD.match(str(item.get("validTime") or "")) if isinstance(item, dict) else None
+        start = parse_time(period.group("start")) if period else None
+        amount = item.get("value") if period else None
+        if start is None or not isinstance(amount, (int, float)):
+            continue
+        end = start + timedelta(days=int(period.group("days") or 0), hours=int(period.group("hours") or 0))
+        if end > now and start < edge:
+            total += amount
+            counted += 1
+    if not counted:
+        raise ValueError("NWS snowfall forecast covers no hour ahead")
+    return {"snow_cm": round(total / 10), "hours": SNOWFALL_HOURS}
+
+
+def fetch_snowfall(now, context):
+    return normalize_snowfall(_get(SNOWFALL, context, max_bytes=SNOWFALL_MAX_BYTES,
+                                   headers={"Accept": "application/geo+json"}), now)
+
+
+def valid_snowfall(data):
+    return isinstance(data, dict) and isinstance(data.get("snow_cm"), int)
 
 
 def snow_map_urls(now):

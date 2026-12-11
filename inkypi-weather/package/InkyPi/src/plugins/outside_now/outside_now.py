@@ -40,7 +40,7 @@ from . import render, sources
 
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "outside_now"
-CACHE_SCHEMA = 1
+CACHE_SCHEMA = 2
 CACHE_BUDGET = CacheBudget(21 * 86400, 40, 2 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 50
@@ -51,6 +51,8 @@ SLOT_SECONDS = 10 * MINUTE
 # its provider fails. Scores and songs are only worth showing while they are current.
 FRESHNESS = {
     "matches": (4 * MINUTE, 6 * HOUR),
+    "details": (10 * MINUTE, 6 * HOUR),
+    "heads": (DAY, 7 * DAY),
     "radio": (3 * MINUTE, 30 * MINUTE),
     "eater": (HOUR, 3 * DAY),
     "trucks": (12 * HOUR, 8 * DAY),
@@ -58,6 +60,7 @@ FRESHNESS = {
     "danger": (HOUR, DAY),
     "forecast": (2 * HOUR, DAY),
     "snotel": (3 * HOUR, 2 * DAY),
+    "snowfall": (3 * HOUR, DAY),
 }
 # A camera frame as it arrives (up to 2688 x 1520, 430 KB) and as it is kept: its view without the
 # burned-in bars, small enough to open quickly at every redraw.
@@ -70,6 +73,7 @@ FRAMES_SHOWN = 3
 FRAME_FETCHES = 6
 MIN_SECONDS_PER_FRAME = 6.0
 BADGE_PIXELS = (64, 64)
+HEAD_PIXELS = (160, 200)
 COVER_PIXELS = (192, 192)
 PHOTO_PIXELS = (330, 240)
 MAP_PIXELS = (445, 604)
@@ -115,7 +119,8 @@ class OutsideNow(BasePlugin):
 
     # --- feeds -------------------------------------------------------------------------------------
 
-    def _payload(self, settings, now, *, allow_network, context):
+    def _loader(self, settings, now, *, allow_network, context):
+        """load(name, kind, identity, fetch, validate, timeout): one feed through its own cache."""
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=128 * 1024,
                           checkpoint=_checkpoint)
@@ -126,6 +131,10 @@ class OutsideNow(BasePlugin):
                                     validate=validate, timeout_seconds=timeout, min_remaining_seconds=3),
                              now, allow_network=allow_network, context=context, force=force)
 
+        return load
+
+    def _payload(self, settings, now, *, allow_network, context):
+        load = self._loader(settings, now, allow_network=allow_network, context=context)
         pacific = now.astimezone(sources.PACIFIC)
         today = pacific.date()
         payload = {
@@ -149,13 +158,31 @@ class OutsideNow(BasePlugin):
                              sources.valid_forecast),
             "snotel": load("snotel", "snotel", {"stations": sorted(sources.SNOTEL_STATIONS)},
                            lambda ctx: sources.fetch_snotel(today, ctx), sources.valid_snotel, timeout=8),
+            "snowfall": load("snowfall", "snowfall", {"grid": sources.SNOWFALL},
+                             lambda ctx: sources.fetch_snowfall(now, ctx), sources.valid_snowfall, timeout=8),
         }
         # Feeds that share a block count as their healthiest member; the food trucks, inspections,
-        # forecast and snow depths are extras beside their block's lead and never mark the page.
+        # forecast, snow depths and snowfall are extras beside their block's lead and never mark the page.
         payload["results"] = [healthiest_result(list(payload["matches"].values())),
                               healthiest_result(list(payload["radio"].values())),
                               payload["eater"], payload["danger"]]
         return payload
+
+    def _match_extras(self, settings, model, now, *, allow_network, context):
+        """What the picked rows of 赛场 can be filled in with, asked only for those rows: the club
+        games' records and scorers, and the players' portraits. Either failing leaves the rows plain."""
+        load = self._loader(settings, now, allow_network=allow_network, context=context)
+        asked = sources.detail_requests(model["matches"])
+        if asked:
+            result = load("match-details", "details", {"matches": asked},
+                          lambda ctx: sources.fetch_match_details(asked, ctx), sources.valid_details, timeout=12)
+            model["details"] = (result.get("data") or {}).get("details") or {}
+        wanted = sources.head_requests(model["matches"])
+        if wanted:
+            result = load("match-heads", "heads", {"players": sorted(wanted.items())},
+                          lambda ctx: sources.fetch_heads(wanted, ctx), sources.valid_heads)
+            model["heads"] = {player: url for player, url in ((result.get("data") or {}).get("heads") or {}).items()
+                              if sources.safe_head(url)}
 
     # --- 湾区之窗's frames --------------------------------------------------------------------------
 
@@ -287,6 +314,12 @@ class OutsideNow(BasePlugin):
         badges = [match.get(side) for match in model["matches"] for side in ("home_badge", "away_badge")]
         images = load_thumbnails([url for url in badges if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
                                  keep_alpha=True, safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options)
+        scorers = [scorer.get("icon") for detail in model.get("details", {}).values()
+                   for scorer in (detail.get("scorers") or {}).values()]
+        images.update(load_thumbnails([url for url in scorers if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
+                                      safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
+        images.update(load_thumbnails(list(model.get("heads", {}).values()), art, size=HEAD_PIXELS, budget=ART_BUDGET,
+                                      safe_url=sources.safe_head, max_bytes=256 * 1024, **options))
         covers = [play.get("cover") for play in model["plays"].values() if sources.on_air(play, now)]
         images.update(load_thumbnails([url for url in covers if url], art, size=COVER_PIXELS, budget=ART_BUDGET,
                                       safe_url=sources.safe_cover, max_bytes=768 * 1024, **options))
@@ -317,7 +350,9 @@ class OutsideNow(BasePlugin):
                 "trucks": data(payload["trucks"]) if payload["trucks"].get("state") != UNAVAILABLE else None,
                 "inspections": data(payload["inspections"]).get("items") or [],
                 "danger": data(payload["danger"]) if payload["danger"].get("state") != UNAVAILABLE else None,
-                "forecast": data(payload["forecast"]), "snow": data(payload["snotel"]).get("stations") or []}
+                "forecast": data(payload["forecast"]), "snow": data(payload["snotel"]).get("stations") or [],
+                "snowfall": data(payload["snowfall"]) if sources.valid_snowfall(data(payload["snowfall"])) else None,
+                "details": {}, "heads": {}}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(settings, device_config, theme_render_only=True,
@@ -336,6 +371,8 @@ class OutsideNow(BasePlugin):
         _checkpoint(context)
         payload = self._payload(settings, now, allow_network=not cache_only, context=context)
         model = self._model(payload, now)
+        _checkpoint(context)
+        self._match_extras(settings, model, now, allow_network=not cache_only, context=context)
         _checkpoint(context)
         frames = self._frames(now, slot, allow_network=not cache_only, context=context)
         images = {}

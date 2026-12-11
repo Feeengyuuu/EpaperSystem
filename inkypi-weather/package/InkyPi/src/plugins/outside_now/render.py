@@ -1,10 +1,13 @@
 """800 x 480 窗外此刻 page: five blocks, each under a solid band of its own colour.
 
 Header: the title, today's date and the page's sources. Above, 湾区之窗 (cobalt) with a live still
-that runs to the block's edges and two smaller ones, beside 赛场 (crimson) with five matches. Below,
+that runs to the block's edges and two smaller ones, beside 赛场 (crimson) with four matches, each
+with its sides' crests or portraits and a line of what went before (a club's place and last five
+games, a player's last match; during a club game its top scorers). Below,
 电台此刻 (violet) with a station's cover and track and two more stations, 湾区吃什么 (amber) with
 Eater SF's newest story, today's food trucks and an inspection worth knowing, and Tahoe 雪况 (teal)
-with the avalanche danger on its official colour, snow depths and the snow map round the lake.
+with the avalanche danger on its official colour and by elevation, the snow forecast to fall, three
+stations' depths and temperatures and the snow map round the lake.
 
 The page is white (black by night) with neutral grey rules; small text is pure ink and colour sits
 on bands, figures and the danger scale's own chip. A block with nothing to show says so quietly.
@@ -16,7 +19,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageEnhance, ImageOps, ImageStat
+from PIL import Image, ImageDraw, ImageEnhance, ImageOps, ImageStat
 
 from utils.content_fonts import content_font
 from utils.fonts import load_font
@@ -70,9 +73,14 @@ SIDE_W = 108
 # gamma); under SCENE_NIGHT it is a night view and is left as it is.
 SCENE_MEAN, SCENE_NIGHT, SCENE_GAMMA = 118.0, 45.0, 0.6
 SIDE_CAPTION = 16
-# 赛场: five rows.
-ROW_H = 43
-CREST = (24, 18)
+# 赛场: four rows of three lines; each side's crest, portrait or flag stands ART px tall beside the
+# lower two. A pair's two portraits are PAIR px each and overlap.
+ROW_H = 54
+ART = 30
+PAIR = 26
+PAIR_STEP = 17
+FLAG = (15, 10)
+SCORER = 16
 # NOHRSC's map is 445 x 604; this square of it is Lake Tahoe and the crest round it.
 MAP_CROP = (136, 158, 236, 258)
 MAP_SIDE = 90
@@ -270,20 +278,133 @@ def match_state(match, now):
     return clock_label(start, now) if start else ""
 
 
-def _crest(canvas, images, url, x, middle, *, right=False):
-    """A crest or flag at ``x`` (its right edge with ``right``), straight on the page; its width."""
-    art = images.get(url) if url else None
-    if art is None:
+@lru_cache(maxsize=8)
+def _round_mask(side):
+    mask = Image.new("L", (side * 4, side * 4), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, side * 4 - 1, side * 4 - 1), radius=side * 4 // 5, fill=255)
+    return mask.resize((side, side), Image.Resampling.LANCZOS)
+
+
+def portrait(picture, side):
+    """A person's picture cut square about the face (the upper middle of a portrait) with soft corners."""
+    tile = ImageOps.fit(picture.convert("RGB"), (side, side), Image.Resampling.LANCZOS, centering=(0.5, 0.2))
+    tile.putalpha(_round_mask(side))
+    return tile
+
+
+def flag(picture, box, rule):
+    """A flag within ``box`` with a hairline round it: a white field (Japan's, Korea's) has no edge
+    of its own on white paper."""
+    art = ImageOps.contain(picture.convert("RGBA"), box, Image.Resampling.LANCZOS)
+    ImageDraw.Draw(art).rectangle((0, 0, art.width - 1, art.height - 1), outline=(*rule, 255))
+    return art
+
+
+def side_art(match, side, model, images, rule):
+    """The pictures that stand for one side of a match, outermost first: its players' portraits when
+    every one of them has one, else its crest or flag."""
+    if match["competition"] in sources.SPORT_WORDS:
+        players = sources.side_players(match.get(side))
+        heads = [images.get((model.get("heads") or {}).get(player)) for player in players]
+        if heads and all(head is not None for head in heads):
+            size = ART if len(heads) == 1 else PAIR
+            return [portrait(head, size) for head in heads], True
+    badge = images.get(match.get(f"{side}_badge"))
+    if badge is None:
+        return [], False
+    if match["competition"] in sources.SPORT_WORDS:
+        return [flag(badge, (ART, ART), rule)], False
+    return [ImageOps.contain(badge, (ART, ART), Image.Resampling.LANCZOS)], False
+
+
+def _place_art(canvas, arts, x, middle, *, right):
+    """``arts`` from the row's edge at ``x`` inwards (a pair overlapping); the width they take."""
+    if not arts:
         return 0
-    art = ImageOps.contain(art, CREST, Image.Resampling.LANCZOS)
-    _paste(canvas, art, (x - art.width if right else x, middle - art.height / 2))
-    return art.width
+    width = arts[0].width + PAIR_STEP * (len(arts) - 1)
+    for index, art in enumerate(arts):
+        offset = index * PAIR_STEP
+        _paste(canvas, art, (x - offset - art.width if right else x + offset, middle - art.height / 2))
+    return width
 
 
-def _match_row(canvas, match, box, now, images):
+def side_notes(match, side, model, images, portraits, rule):
+    """What stands under one side's name: [("art", picture) | ("dots", [win, ...]) | ("text",
+    words, colour, bold)], pictures first (they stand at the row's edge), then the words in reading
+    order. A club: its top scorer once the game is on, before it its place in the table and last
+    games (the away side's mirrored). A player: the flag (when a portrait took its place) and the
+    last match played."""
+    notes = []
+    if match["competition"] in sources.DETAILED:
+        detail = (model.get("details") or {}).get(match.get("id")) or {}
+        scorer = (detail.get("scorers") or {}).get(side)
+        if scorer and match["bucket"] in ("live", "result"):
+            icon = images.get(scorer.get("icon"))
+            if icon is not None:
+                notes.append(("art", portrait(icon, SCORER)))
+            return [*notes, ("text", scorer["name"], "ink", False), ("text", f"{scorer['points']}分", "ink", True)]
+        rank = (detail.get("ranks") or {}).get(side)
+        if rank:
+            notes.append(("text", f"第{rank}", "ink", True))
+        form = (detail.get("form") or {}).get(side)
+        if form:
+            notes.append(("dots", form))
+        return notes[::-1] if side == "away" else notes
+    if portraits:
+        badge = images.get(match.get(f"{side}_badge"))
+        if badge is not None:
+            notes.append(("art", flag(badge, FLAG, rule)))
+    last = match.get(f"{side}_last")
+    if last:
+        notes += [("text", "胜" if last["won"] else "负", "up" if last["won"] else "down", True),
+                  ("text", last["score"], "ink", True), ("text", last["opponent"], "ink", False)]
+    return notes
+
+
+def _notes_run(canvas, notes, x, y, room, *, right):
+    """One side's notes on a line within ``room`` px of the row's edge at ``x``: the pictures at
+    the edge, then the words as they read (on the right-hand side they end at the pictures); the
+    last words give way when the line is short."""
+    gap, size = 4, 11
+
+    def width(note, words=None):
+        if note[0] == "art":
+            return note[1].width
+        if note[0] == "dots":
+            return len(note[1]) * 8 - 2
+        return canvas.width(note[1] if words is None else words, size, bold=note[3])
+
+    notes = list(notes)
+    if notes and notes[-1][0] == "text":
+        fixed = sum(width(note) + gap for note in notes[:-1])
+        last = notes[-1]
+        notes[-1] = (last[0], canvas.fit(last[1], size, max(0, room - fixed), bold=last[3]), *last[2:])
+        if not notes[-1][1]:
+            notes.pop()
+    while notes and sum(width(note) + gap for note in notes) - gap > room:
+        notes.pop()
+    arts = [note for note in notes if note[0] == "art"]
+    rest = [note for note in notes if note[0] != "art"]
+    cursor = x
+    for note in arts:
+        _paste(canvas, note[1], (cursor - note[1].width if right else cursor, y - note[1].height / 2))
+        cursor += -(note[1].width + gap) if right else note[1].width + gap
+    if right:
+        cursor -= sum(width(note) + gap for note in rest) - gap if rest else 0
+    for note in rest:
+        if note[0] == "dots":
+            for step, won in enumerate(note[1]):
+                dot = cursor + 3 + step * 8
+                canvas.draw.ellipse((dot - 3, y - 3, dot + 3, y + 3), fill=canvas.color("up" if won else "down"))
+        else:
+            canvas.text((cursor, y), note[1], size, note[2], anchor="lm", bold=note[3])
+        cursor += width(note) + gap
+
+
+def _match_row(canvas, match, box, now, images, model):
     left, top, right, _bottom = box
     key = match["competition"]
-    line = top + 10
+    line = top + 9
     x = left + canvas.text((left, line), TAGS.get(key, ""), 12, f"tag-{key}", anchor="lm") + 6
     state = match_state(match, now)
     live = match["bucket"] == "live"
@@ -293,9 +414,9 @@ def _match_row(canvas, match, box, now, images):
         canvas.draw.ellipse((dot - 3, line - 3, dot + 3, line + 3), fill=canvas.color("live"))
         state_w += 14
     canvas.text((x, line), match.get("desc"), 12, anchor="lm", bold=False, width=right - state_w - 8 - x)
-    middle = top + 30
+    middle, under = top + 28, top + 44
     centre = (left + right) / 2
-    font = _figure_font(19)
+    font = _figure_font(20)
     home, away = match.get("home_score"), match.get("away_score")
     if match["bucket"] in ("live", "result") and home is not None and away is not None:
         colours = ("ink", "ink")
@@ -310,14 +431,22 @@ def _match_row(canvas, match, box, now, images):
     else:
         canvas.text((centre, middle), "vs", 12, "muted", anchor="mm", bold=False)
         inner_left, inner_right = centre - 16, centre + 16
-    # Each side: its name beside the score, its crest or flag outside the name.
-    name_room = inner_left - left - CREST[0] - 5
-    name = canvas.fit(match["home"], 14, name_room)
-    name_w = canvas.text((inner_left, middle), name, 14, anchor="rm")
-    _crest(canvas, images, match.get("home_badge"), inner_left - name_w - 5, middle, right=True)
-    name = canvas.fit(match["away"], 14, right - inner_right - CREST[0] - 5)
-    name_w = canvas.text((inner_right, middle), name, 14, anchor="lm")
-    _crest(canvas, images, match.get("away_badge"), inner_right + name_w + 5, middle)
+    # The two clubs' last meetings stand under the score, in the row's own order.
+    meetings = ((model.get("details") or {}).get(match.get("id")) or {}).get("meetings")
+    centre_w = 0
+    if meetings and match["bucket"] not in ("live", "result"):
+        centre_w = canvas.text((centre, under), f"交锋 {meetings[0]}-{meetings[1]}", 11, anchor="mm", bold=False) + 12
+    # Each side: its picture at the row's edge, its name beside the score, its notes under the name.
+    for side, edge, inner, is_right in (("home", left, inner_left, False), ("away", right, inner_right, True)):
+        arts, portraits = side_art(match, side, model, images, canvas.color("rule"))
+        art_w = _place_art(canvas, arts, edge, top + 36, right=is_right)
+        start = edge + (-(art_w + 6) if is_right else art_w + 6) if art_w else edge
+        room = abs(inner - start)
+        # A long club name goes a size down before it is cut.
+        size = 14 if canvas.width(match[side], 14) <= room else 13
+        canvas.text((inner, middle), canvas.fit(match[side], size, room), size, anchor="lm" if is_right else "rm")
+        notes = side_notes(match, side, model, images, portraits, canvas.color("rule"))
+        _notes_run(canvas, notes, start, under, abs(centre - start) - centre_w / 2 - 4, right=is_right)
 
 
 def _arena(canvas, night, model, now, images):
@@ -331,7 +460,7 @@ def _arena(canvas, night, model, now, images):
         y = top + index * ROW_H
         if index:
             canvas.rule((left, y, right, y))
-        _match_row(canvas, match, (left + 2, y, right - 2, y + ROW_H), now, images)
+        _match_row(canvas, match, (left + 2, y + 1, right - 2, y + ROW_H), now, images, model)
 
 
 # --- 电台此刻 --------------------------------------------------------------------------------------
@@ -456,20 +585,44 @@ def tahoe_map(picture, side, *, night):
     return ImageEnhance.Brightness(tile).enhance(0.9) if night else tile
 
 
-def _danger_chip(canvas, box, level):
-    """The danger scale's own colour as a chip with the level's number: the one filled chip here."""
+def _danger_chip(canvas, box, level, size=30):
+    """The danger scale's own colour as a chip with the level's number: the scale's chips are the
+    only filled ones here."""
     name, colour = sources.DANGER_SCALE[level]
-    canvas.draw.rounded_rectangle(box, radius=7, fill=colour,
+    canvas.draw.rounded_rectangle(box, radius=max(2, (box[2] - box[0]) // 6), fill=colour,
                                   outline=canvas.color("rule") if level == 5 else None)
     ink = (255, 255, 255) if level >= 4 else (18, 26, 32)
-    canvas.draw.text(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2 - 1), str(level), font=_figure_font(34), fill=ink,
+    canvas.draw.text(((box[0] + box[2]) / 2, (box[1] + box[3]) / 2 - 1), str(level), font=_figure_font(size), fill=ink,
                      anchor="mm")
     return name
+
+
+BANDS = (("upper", "高山"), ("middle", "林线"), ("lower", "林下"))
+
+
+def snowfall_words(snowfall):
+    """"新雪约 12 cm" or "无新雪" for the days the forecast covers."""
+    return f"新雪约 {snowfall['snow_cm']} cm" if snowfall["snow_cm"] > 0 else "无新雪"
+
+
+def snowpack_normal(stations):
+    """The stations' snow water against the median for the date, averaged: a percentage, or None."""
+    values = [station["normal_pct"] for station in stations if isinstance(station.get("normal_pct"), int)]
+    return round(sum(values) / len(values)) if values else None
+
+
+def temperature_words(station):
+    low, high = station.get("low_c"), station.get("high_c")
+    if low is None or high is None:
+        return ""
+    return f"{low}/{high}°".replace("-", "−")
 
 
 def _snow(canvas, night, model, now, images):
     danger = model.get("danger")
     stations = model.get("snow") or []
+    forecast = model.get("forecast") or {}
+    snowfall = model.get("snowfall")
     snow_map = images.get("snow_map")
     end = _local((danger or {}).get("end"), now)
     rated = bool(danger and danger.get("level") and not danger.get("off_season"))
@@ -484,50 +637,69 @@ def _snow(canvas, night, model, now, images):
         text_right = right - MAP_SIDE - 8
         # The map's key under it, right-aligned: a swatch and the depth each colour reaches.
         x, y = right, top + MAP_SIDE + 13
-        x -= canvas.text((x, y), "cm", 11, anchor="rm", bold=False) + 3
         for limit, colour in reversed(MAP_KEY):
             x -= canvas.text((x, y), f"{limit}", 11, anchor="rm", bold=False) + 3
             canvas.draw.rectangle((x - 8, y - 4, x, y + 4), fill=colour)
             x -= 8 + 6
-        canvas.text((right, y + 15), "NOHRSC 积雪深度", 11, anchor="rm", bold=False)
-        figures_right = x
-    else:
-        figures_right = right
-    chip = (left, top + 2, left + 46, top + 48)
+        canvas.text((right, y + 15), "NOHRSC 积雪 cm", 11, anchor="rm", bold=False)
+    today = forecast.get("current") if isinstance(forecast.get("current"), dict) else None
     if rated:
+        chip = (left, top + 2, left + 42, top + 44)
         name = _danger_chip(canvas, chip, danger["level"])
-        x = chip[2] + 9
-        canvas.text((x, top + 9), "雪崩危险", 12, anchor="lm", bold=False, width=text_right - x)
-        canvas.draw.text((x, top + 27), name, font=_title_font(19), fill=canvas.color("ink"), anchor="lm")
-        tomorrow = ((model.get("forecast") or {}).get("tomorrow") or {})
-        if tomorrow:
-            worst = max(tomorrow.values())
-            canvas.text((x, top + 45), f"明日 {worst} {sources.DANGER_SCALE[worst][0]}", 12, anchor="lm", bold=False,
-                        width=text_right - x)
+        x = chip[2] + 8
+        words_right = text_right
+        if today:
+            # The danger by elevation, each on the scale's own colour, at the right of the rating.
+            words_right = text_right - 40
+            for index, (band, label) in enumerate(BANDS):
+                y = top + 9 + index * 15
+                canvas.text((words_right + 4, y), label, 11, anchor="lm", bold=False)
+                _danger_chip(canvas, (text_right - 12, y - 6, text_right, y + 6), today[band], 10)
+        canvas.text((x, top + 8), "雪崩危险", 12, anchor="lm", bold=False, width=words_right - x)
+        canvas.draw.text((x, top + 24), name, font=_title_font(19), fill=canvas.color("ink"), anchor="lm")
+        tomorrow = forecast.get("tomorrow") or {}
+        worst = max(tomorrow.values()) if tomorrow else danger["level"]
+        if worst != danger["level"]:
+            third = f"明日 {worst} {sources.DANGER_SCALE[worst][0]}"
+        else:
+            third = forecast.get("problem") or ("明日持平" if tomorrow else "")
+        canvas.text((x, top + 40), third, 12, anchor="lm", bold=False, width=words_right - x)
     else:
         # Out of season the centre says so; in season its rating lapses in the small hours ("no
-        # rating", seen 2026-12-11 05:50) until the day's forecast is published.
+        # rating", seen 2026-12-11 05:50) until the day's forecast is published. The forecast it
+        # last published is then still at hand, and is named as the one before.
         waiting = bool(danger) and not danger.get("off_season")
-        canvas.draw.text((left, top + 18), "今日预报待发布" if waiting else sources.snow_season(now),
+        canvas.draw.text((left, top + 14), "今日预报待发布" if waiting else sources.snow_season(now),
                          font=_title_font(19), fill=canvas.color("ink"), anchor="lm")
-        canvas.text((left, top + 42), "雪崩中心清晨更新" if waiting else "雪崩中心暂不发布预报", 12, anchor="lm",
-                    bold=False, width=text_right - left)
-    # Snow depths at the ski areas' SNOTEL stations: the day's figure, and its change on the day before.
-    shown = stations[:3 if snow_map is None else 2]
-    if not shown:
+        note = "雪崩中心清晨更新" if waiting else "雪崩中心暂不发布预报"
+        if waiting and today:
+            worst = max(today.values())
+            note = f"上一期 {worst} {sources.DANGER_SCALE[worst][0]} · 清晨更新"
+        canvas.text((left, top + 36), note, 12, anchor="lm", bold=False, width=text_right - left)
+    # What is to fall, and the snowpack against a usual year.
+    if snowfall:
+        _labelled(canvas, left, top + 57, f"未来{snowfall['hours'] // 24}天", snowfall_words(snowfall), text_right)
+    normal = snowpack_normal(stations)
+    if normal is not None:
+        _labelled(canvas, left, top + 72, "雪水当量", f"常年同期 {normal}%", text_right)
+    # The ski areas' SNOTEL stations: snow depth, its change on the day before, the day's low and high.
+    if not stations:
         return
-    column = (figures_right - left) / len(shown)
-    base = bottom - 36
-    for index, station in enumerate(shown):
-        x = left + index * column
-        width = canvas.draw.textlength(str(station["depth_cm"]), font=_figure_font(24))
-        canvas.draw.text((x, base + 10), str(station["depth_cm"]), font=_figure_font(24), fill=canvas.color("ink"),
-                         anchor="lm")
-        canvas.text((x + width + 3, base + 14), "cm", 11, anchor="lm", bold=False)
-        name_w = canvas.text((x, base + 29), station["name"], 12, anchor="lm", bold=False, width=column - 4)
+    canvas.rule((left, top + 82, text_right, top + 82))
+    depth_right = left + round((text_right - left) * 0.64)
+    for index, station in enumerate(stations[:3]):
+        y = top + 93 + index * 14
+        if y + 6 > bottom:
+            break
+        depth_w = canvas.text((depth_right, y), f"{station['depth_cm']} cm", 12, anchor="rm")
+        canvas.text((left, y), station["name"], 12, anchor="lm", bold=False, width=depth_right - depth_w - 4 - left)
         change = station.get("change_cm")
-        if change and name_w + 26 <= column:
-            canvas.text((x + name_w + 4, base + 29), f"{change:+d}", 12, "up" if change > 0 else "down", anchor="lm")
+        change_w = 0
+        if change:
+            change_w = canvas.text((depth_right + 4, y), f"{change:+d}", 12, "up" if change > 0 else "down",
+                                   anchor="lm") + 4
+        canvas.text((text_right, y), temperature_words(station), 12, anchor="rm", bold=False,
+                    width=text_right - depth_right - change_w - 4)
 
 
 # --- page ------------------------------------------------------------------------------------------

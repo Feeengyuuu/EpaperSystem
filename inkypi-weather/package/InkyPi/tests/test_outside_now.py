@@ -135,13 +135,72 @@ AVALANCHE_FORECAST = {"published_time": "2026-12-10T14:37:00+00:00", "expires_ti
                       "bottom_line": "<p>Avalanches remain unlikely today.</p>",
                       "danger": [{"lower": 1, "upper": 1, "middle": 1, "valid_day": "current"},
                                  {"lower": 1, "upper": 3, "middle": 2, "valid_day": "tomorrow"}]}
-SNOTEL = [{"stationTriplet": "784:CA:SNTL", "data": [{"stationElement": {"elementCode": "SNWD", "storedUnitCode": "in"},
-                                                     "values": [{"date": "2026-12-08", "value": 31},
-                                                                {"date": "2026-12-09", "value": 30}]}]},
+AVALANCHE_FORECAST["forecast_avalanche_problems"] = [
+    {"rank": 2, "name": "Loose Wet", "likelihood": "possible"}, {"rank": 1, "name": "Wind Slab", "likelihood": "unlikely"}]
+SNOTEL = [{"stationTriplet": "784:CA:SNTL", "data": [
+    {"stationElement": {"elementCode": "SNWD", "storedUnitCode": "in"},
+     "values": [{"date": "2026-12-08", "value": 31}, {"date": "2026-12-09", "value": 30}]},
+    {"stationElement": {"elementCode": "WTEQ"}, "values": [{"date": "2026-12-09", "value": 9.7, "median": 10.0}]},
+    {"stationElement": {"elementCode": "TMIN"}, "values": [{"date": "2026-12-09", "value": 27.0}]},
+    {"stationElement": {"elementCode": "TMAX"}, "values": [{"date": "2026-12-09", "value": 44.1}]}]},
           {"stationTriplet": "652:NV:SNTL", "data": [{"stationElement": {"elementCode": "SNWD"},
                                                      "values": [{"date": "2026-12-09", "value": 36}]}]},
           {"stationTriplet": "999:XX:SNTL", "data": [{"stationElement": {"elementCode": "SNWD"},
                                                      "values": [{"date": "2026-12-09", "value": 99}]}]}]
+
+
+# kbs/matchStat before a game (2026-12-11, for 北京首钢 v 天津先行者 of 12-12) and after one (12-10).
+STAT_BEFORE = {"code": 0, "data": {
+    "teamInfo": {"leftName": "南京同曦宙光", "rightName": "山西汾酒", "leftRank": "", "rightRank": ""},
+    "historyVs": {"head": ["历史对阵", "赛事", "主队", "比分", "客队"], "rows": [
+        ["2026.03.16", "CBA常规赛第26轮", "山西汾酒", "75-88", "南京同曦宙光"],
+        ["2026.01.28", "CBA常规赛第21轮", "南京同曦宙光", "78-93", "山西汾酒"],
+        ["2025.03.31", "CBA常规赛", "南京同曦宙光", "110-92", "山西汾酒"]]},
+    "finishMatches": [
+        {"head": [{"badge": "南京同曦宙光", "teamId": "40319", "text": "近期战绩"}, "赛事", "主队", "比分", "客队"],
+         "rows": [["2026.12.10", "CBA常规赛第11轮", "长白山恩都里", "83-95", "南京同曦宙光"],
+                  ["2026.12.07", "CBA常规赛第10轮", "南京同曦宙光", "84-91", "山西汾酒"],
+                  ["2026.12.05", "CBA常规赛第9轮", "南京同曦宙光", "92-89", "北京控股"],
+                  ["2026.11.03", "CBA常规赛第8轮", "宁波町渥", "88-120", "南京同曦宙光"],
+                  ["2026.11.01", "CBA常规赛第7轮", "浙江浙商证券", "76-114", "南京同曦宙光"],
+                  ["2026.10.29", "CBA常规赛第6轮", "南京同曦宙光", "105-86", "青岛崂山啤酒"]]},
+        {"head": [{"badge": "山西汾酒", "teamId": "40316", "text": "近期战绩"}, "赛事", "主队", "比分", "客队"],
+         "rows": [["2026.12.10", "CBA常规赛第11轮", "辽宁本钢", "92-106", "山西汾酒"],
+                  ["2026.12.07", "CBA常规赛第10轮", "上海久事", "89-91", "山西汾酒"],
+                  ["bad row"], ["2026.12.05", "CBA常规赛第9轮", "山西汾酒", "81-85", "浙江稠州金租"]]}]}}
+SCORER_ICON = "https://sports3.gtimg.com/tidesMatchPic/9a81fa4ea5eb46419a3dd948257df659.png/0"
+STAT_AFTER = {"code": 0, "data": {
+    "teamInfo": {"leftName": "北京首钢", "rightName": "长白山恩都里"},
+    "maxPlayers": [
+        {"leftVal": "28", "rightVal": "26", "text": "得分",
+         "leftPlayer": {"name": "桑普森", "icon": SCORER_ICON},
+         "rightPlayer": {"name": "姜伟泽", "icon": "https://example.org/face.png"}},
+        {"leftVal": "5", "rightVal": "5", "text": "助攻", "leftPlayer": {"name": "周琦"}, "rightPlayer": {"name": "珀塞尔"}}]}}
+MATCH_DETAIL = {"code": 0, "data": {"matchInfo": {"leftTeamDesc": "主/排名第3", "rightTeamDesc": "客/排名第17"}}}
+HEAD_SUN = ("https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f6/Sun_Yingsha.jpg/250px-Sun_Yingsha.jpg"
+            "?utm_source=api")
+WIKI = {"query": {
+    "converted": [{"from": "韦尔斯", "to": "韋爾斯"}],
+    "redirects": [{"from": "雨果", "to": "维克多·雨果"}, {"from": "孙颖莎", "to": "孫穎莎"}],
+    "pages": {
+        "1": {"title": "孫穎莎", "description": "中國女子乒乓球運動員", "thumbnail": {"source": HEAD_SUN}},
+        "2": {"title": "维克多·雨果", "description": "法國作家（1802－1885）",
+              "thumbnail": {"source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e6/Victor_Hugo.jpg/250px-Victor_Hugo.jpg"}},
+        "3": {"title": "韋爾斯", "description": "维基媒体消歧义页", "pageprops": {"disambiguation": ""}},
+        "4": {"title": "王楚钦", "description": "中国乒乓球运动员",
+              "thumbnail": {"source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7d/Wang_Chuqin.jpg/250px-Wang_Chuqin.jpg"}},
+        "5": {"title": "石宇奇", "description": "中国男子羽毛球运动员"},
+        "6": {"title": "安东森", "description": "丹麦羽毛球运动员",
+              "thumbnail": {"source": "https://evil.example/wikipedia/commons/thumb/a/ab/x.jpg/250px-x.jpg"}},
+        "-1": {"title": "高桥布鲁娜", "missing": ""}}}}
+# api.weather.gov's grid: millimetres of snow by period, some past and some beyond three days.
+SNOWFALL = {"properties": {"snowfallAmount": {"uom": "wmoUnit:mm", "values": [
+    {"validTime": "2026-12-10T12:00:00+00:00/PT6H", "value": 90},
+    {"validTime": "2026-12-11T00:00:00+00:00/PT6H", "value": 25.4},
+    {"validTime": "2026-12-12T06:00:00+00:00/PT6H", "value": 50.8},
+    {"validTime": "2026-12-13T12:00:00+00:00/P1DT6H", "value": 41},
+    {"validTime": "2026-12-14T06:00:00+00:00/PT6H", "value": 300},
+    {"validTime": "nonsense", "value": 5}, {"validTime": "2026-12-12T12:00:00+00:00/PT6H", "value": None}]}}}
 
 
 # --- 赛场 ------------------------------------------------------------------------------------------
@@ -215,14 +274,13 @@ def _picked():
     return sources.pick_matches(by_competition, NOW)
 
 
-def test_the_five_rows_are_live_then_soon_then_results_two_a_competition():
+def test_the_four_rows_are_live_then_soon_then_results_two_a_competition():
     rows = _picked()
 
     assert [(row["competition"], row["bucket"]) for row in rows] == [
-        ("bwf", "live"), ("bwf", "soon"), ("wtt", "soon"), ("cba", "soon"), ("wtt", "soon")]
+        ("bwf", "live"), ("bwf", "soon"), ("wtt", "soon"), ("cba", "soon")]
     # Within table tennis the semi-final comes before the round of 16.
-    wtt = [row["desc"] for row in rows if row["competition"] == "wtt"]
-    assert wtt == ["总决赛混双半决赛", "总决赛男单1/8决赛"]
+    assert [row["desc"] for row in rows if row["competition"] == "wtt"] == ["总决赛混双半决赛"]
     assert sum(row["competition"] == "bwf" for row in rows) <= sources.PER_COMPETITION
 
 
@@ -233,10 +291,104 @@ def test_one_competition_alone_may_fill_the_rows_and_results_follow():
 
     rows = sources.pick_matches({"cba": [], "wtt": [], "bwf": [], "snooker": snooker}, NOW)
 
-    assert len(rows) == 5 and {row["competition"] for row in rows} == {"snooker"}
-    assert [row["bucket"] for row in rows] == ["result"] * 5
+    assert len(rows) == 4 and {row["competition"] for row in rows} == {"snooker"}
+    assert [row["bucket"] for row in rows] == ["result"] * 4
     # China's players first, then the newest results.
     assert rows[0]["home"] == "赵心童"
+
+
+def test_each_side_carries_its_last_match_in_the_list():
+    rows = {row["id"]: row for row in _matches({"code": 0, "data": {"2026-12-10": [
+        _row("100979:1", "WTT总决赛女单1/8决赛", "2026-12-10 12:00:00", "2", "陈幸同", "孙颖莎", ("3", "4")),
+        _row("100979:2", "WTT总决赛女单1/8决赛", "2026-12-10 13:00:00", "2", "王曼昱", "早田希娜", ("4", "1")),
+        _row("100979:3", "WTT总决赛女单1/4决赛", "2026-12-11 12:00:00", "0", "孙颖莎", "王曼昱", quarter="未开始")]}})}
+
+    assert rows["100979:3"]["home_last"] == {"won": True, "score": "4-3", "opponent": "陈幸同"}
+    assert rows["100979:3"]["away_last"] == {"won": True, "score": "4-1", "opponent": "早田希娜"}
+    # A match is never its own "last", and a first match has none.
+    assert rows["100979:1"]["home_last"] is None and rows["100979:1"]["away_last"] is None
+
+
+def test_a_club_game_is_filled_in_from_tencents_match_pages():
+    before = sources.normalize_match_stat(STAT_BEFORE)
+
+    # The last five games, oldest first; the meetings as (home's wins, away's wins).
+    assert before["form"] == {"home": [True, True, True, False, True], "away": [False, True, True]}
+    assert before["meetings"] == [2, 1] and "scorers" not in before
+    after = sources.normalize_match_stat(STAT_AFTER)
+    assert after == {"scorers": {"home": {"name": "桑普森", "points": 28, "icon": SCORER_ICON},
+                                 "away": {"name": "姜伟泽", "points": 26, "icon": None}}}
+    assert sources.normalize_match_ranks(MATCH_DETAIL) == {"home": 3, "away": 17}
+    assert sources.normalize_match_ranks({"data": {"matchInfo": {"leftTeamDesc": "中国"}}}) == {}
+    with pytest.raises(ValueError):
+        sources.normalize_match_stat({"code": 0, "data": {}})
+
+
+def test_only_club_rows_are_asked_for_and_one_failing_leaves_the_rest(monkeypatch):
+    rows = [{"id": "100008:1", "competition": "cba", "bucket": "result"},
+            {"id": "100008:2", "competition": "cba", "bucket": "soon"},
+            {"id": "100979:3", "competition": "wtt", "bucket": "soon"},
+            {"id": "../etc", "competition": "cba", "bucket": "soon"}]
+    asked = sources.detail_requests(rows)
+    assert asked == [["100008:1", False], ["100008:2", True]]
+    calls = []
+
+    def fake_get(url, context, **kwargs):
+        calls.append((url, kwargs["params"]["mid"]))
+        if kwargs["params"]["mid"] == "100008:1":
+            raise HttpClientError("offline")
+        return STAT_BEFORE if url == sources.MATCH_STAT else MATCH_DETAIL
+
+    monkeypatch.setattr(sources, "_get", fake_get)
+    details = sources.fetch_match_details(asked, _context())["details"]
+    assert list(details) == ["100008:2"] and details["100008:2"]["ranks"] == {"home": 3, "away": 17}
+    # The finished game's table places are not asked.
+    assert (sources.MATCH_DETAIL, "100008:1") not in calls
+    with pytest.raises(HttpClientError):
+        sources.fetch_match_details(asked[:1], _context())
+
+
+def test_a_portrait_is_taken_only_from_a_page_about_the_players_sport():
+    rows = [{"competition": "wtt", "home": "雨果/高桥布鲁娜", "away": "王楚钦/孙颖莎"},
+            {"competition": "snooker", "home": "韦尔斯", "away": "廖予生"},
+            {"competition": "bwf", "home": "石宇奇", "away": "安东森"},
+            {"competition": "cba", "home": "北京首钢", "away": "山西汾酒"}]
+    wanted = sources.head_requests(rows)
+    assert wanted == {"雨果": "wtt", "高桥布鲁娜": "wtt", "王楚钦": "wtt", "孙颖莎": "wtt", "韦尔斯": "snooker",
+                      "廖予生": "snooker", "石宇奇": "bwf", "安东森": "bwf"}
+
+    heads = sources.normalize_heads(WIKI, wanted)["heads"]
+
+    # Hugo the writer, a list of namesakes, a page without a picture and a picture off Wikimedia are left out.
+    assert heads == {
+        "王楚钦": "https://upload.wikimedia.org/wikipedia/commons/thumb/7/7d/Wang_Chuqin.jpg/250px-Wang_Chuqin.jpg",
+        "孙颖莎": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/f6/Sun_Yingsha.jpg/250px-Sun_Yingsha.jpg"}
+    assert all(sources.safe_head(url) for url in heads.values())
+    assert sources.safe_head(HEAD_SUN) is None and sources.safe_head("https://upload.wikimedia.org/x.jpg") is None
+    with pytest.raises(ValueError):
+        sources.normalize_heads({"error": {}}, wanted)
+
+
+def test_what_stands_under_a_side_follows_the_game(monkeypatch):
+    model = {"details": {"100008:1": {**sources.normalize_match_stat(STAT_BEFORE), "ranks": {"home": 3, "away": 17}},
+                         "100008:2": sources.normalize_match_stat(STAT_AFTER)}, "heads": {}}
+    coming = {"id": "100008:1", "competition": "cba", "bucket": "soon"}
+    rule = (166, 166, 166)
+
+    home = render.side_notes(coming, "home", model, {}, False, rule)
+    away = render.side_notes(coming, "away", model, {}, False, rule)
+    # The place and the last games before the game, the away side's mirrored.
+    assert home == [("text", "第3", "ink", True), ("dots", [True, True, True, False, True])]
+    assert away == [("dots", [False, True, True]), ("text", "第17", "ink", True)]
+    played = {"id": "100008:2", "competition": "cba", "bucket": "result"}
+    assert render.side_notes(played, "home", model, {}, False, rule) == [
+        ("text", "桑普森", "ink", False), ("text", "28分", "ink", True)]
+    # A player: the last match, won in green and lost in red.
+    player = {"id": "100979:3", "competition": "wtt", "bucket": "soon", "home": "孙颖莎",
+              "home_last": {"won": False, "score": "2-3", "opponent": "王曼昱"}, "away_last": None}
+    assert render.side_notes(player, "home", model, {}, False, rule) == [
+        ("text", "负", "down", True), ("text", "2-3", "ink", True), ("text", "王曼昱", "ink", False)]
+    assert render.side_notes(player, "away", model, {}, False, rule) == []
 
 
 def test_with_nothing_in_the_window_each_competition_shows_its_next_match():
@@ -429,10 +581,34 @@ def test_avalanche_levels_follow_the_official_scale():
 def test_snow_depths_come_in_centimetres_with_the_days_change():
     stations = sources.normalize_snotel(SNOTEL)["stations"]
 
-    assert stations == [{"name": "Palisades", "day": "2026-12-09", "depth_cm": 76, "change_cm": -3},
-                        {"name": "Mt Rose", "day": "2026-12-09", "depth_cm": 91, "change_cm": None}]
+    assert stations == [{"name": "Palisades", "day": "2026-12-09", "depth_cm": 76, "change_cm": -3, "low_c": -3,
+                         "high_c": 7, "normal_pct": 97},
+                        {"name": "Mt Rose", "day": "2026-12-09", "depth_cm": 91, "change_cm": None, "low_c": None,
+                         "high_c": None, "normal_pct": None}]
+    assert render.temperature_words(stations[0]) == "−3/7°" and render.temperature_words(stations[1]) == ""
+    assert render.snowpack_normal(stations) == 97 and render.snowpack_normal(stations[1:]) is None
     with pytest.raises(ValueError):
         sources.normalize_snotel([])
+
+
+def test_the_snow_to_fall_is_summed_over_the_next_three_days():
+    # NOW is 2026-12-11 00:35 UTC: the period that ended, and the one starting past three days, are left out.
+    snowfall = sources.normalize_snowfall(SNOWFALL, NOW)
+
+    assert snowfall == {"snow_cm": 12, "hours": 72} and sources.valid_snowfall(snowfall)
+    assert render.snowfall_words(snowfall) == "新雪约 12 cm"
+    assert render.snowfall_words({"snow_cm": 0, "hours": 72}) == "无新雪"
+    with pytest.raises(ValueError):
+        sources.normalize_snowfall({"properties": {"snowfallAmount": {"values": []}}}, NOW)
+    with pytest.raises(ValueError):
+        sources.normalize_snowfall({"properties": {"snowfallAmount": {"values": [
+            {"validTime": "2026-12-01T00:00:00+00:00/PT6H", "value": 3}]}}}, NOW)
+
+
+def test_the_forecast_names_its_first_avalanche_problem():
+    assert sources.normalize_forecast(AVALANCHE_FORECAST)["problem"] == "风板"
+    assert sources.problem_name("Deep Persistent Slab") == "深层雪板" and sources.problem_name("Loose Wet") == "湿松雪"
+    assert sources.problem_name("Something New") == ""
 
 
 def test_the_snow_map_is_asked_by_date_newest_first():
@@ -579,7 +755,9 @@ class _Feeds:
         answers = {sources.KEXP_PLAYS: KEXP, sources.KEXP_SHOWS: KEXP_SHOW, sources.KCRW: KCRW, sources.BBC6: BBC6,
                    sources.NTS: NTS, sources.SOMA: SOMA, sources.EATER: EATER, sources.TRUCKS: TRUCKS,
                    sources.INSPECTIONS: INSPECTIONS, sources.AVALANCHE_MAP: AVALANCHE_MAP,
-                   sources.AVALANCHE_FORECAST: AVALANCHE_FORECAST, sources.SNOTEL: SNOTEL}
+                   sources.AVALANCHE_FORECAST: AVALANCHE_FORECAST, sources.SNOTEL: SNOTEL,
+                   sources.SNOWFALL: SNOWFALL, sources.MATCH_STAT: STAT_BEFORE, sources.MATCH_DETAIL: MATCH_DETAIL,
+                   sources.WIKI: WIKI}
         if url == sources.MATCHES:
             return MATCH_PAYLOADS[params["columnId"]]
         return answers[url]
@@ -631,6 +809,7 @@ def _stub(monkeypatch, tmp_path, feeds=None, pictures=None):
 def _draw(plugin, *, network=True, now=NOW, slot=SLOT, mode="day"):
     payload = plugin._payload({}, now, allow_network=network, context=_context())
     model = plugin._model(payload, now)
+    plugin._match_extras({}, model, now, allow_network=network, context=_context())
     frames = plugin._frames(now, slot, allow_network=network, context=_context())
     images = plugin._images(model, now, allow_network=network, context=_context())
     model.update(frames=frames, slot=slot)
@@ -674,6 +853,10 @@ def test_the_whole_page_draws_five_blocks_from_stubbed_sources(monkeypatch, tmp_
     # The crests of the rows shown, the covers on air, the story's photo and the snow map.
     assert "snow_map" in drawn.images and KEXP_COVER in drawn.images and EATER_PHOTO + sources.EATER_IMAGE_QUERY in drawn.images
     assert "https://sports3.gtimg.com/nationalFlag/26.png/0" in drawn.images
+    # The club row's record and the portraits of the players Wikipedia vouches for, asked once.
+    assert drawn.model["details"]["100008:100110650"]["ranks"] == {"home": 3, "away": 17}
+    assert set(drawn.model["heads"]) == {"王楚钦", "孙颖莎"} and all(url in drawn.images for url in drawn.model["heads"].values())
+    assert feeds.calls.count(sources.WIKI) == 1 and drawn.model["snowfall"] == {"snow_cm": 12, "hours": 72}
     night = _draw(plugin, mode="night")
     assert night.page.getpixel((2, 2)) == (0, 0, 0) and _band(night.page, render.SNOW, "snow", night=True)
 
