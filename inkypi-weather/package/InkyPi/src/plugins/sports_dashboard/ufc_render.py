@@ -19,6 +19,8 @@ WEEKDAYS_ZH = "一二三四五六日"
 BANNER_HEIGHT = 38
 FACE_OFF_HEIGHT = 92
 HEADSHOT_WIDTH = 110
+# The undercard rows' result column: wide enough for "R3 1:28" and a start time, up to "KO/TKO R2 3:41".
+RESULT_WIDTH, RESULT_MAX_WIDTH = 64, 92
 
 
 def local_label(value, now):
@@ -68,13 +70,15 @@ class UfcRenderMixin:
         face = (left, top + BANNER_HEIGHT + 5, right, top + BANNER_HEIGHT + 5 + FACE_OFF_HEIGHT)
         self._draw_ufc_face_off(image, draw, face, event["fights"][0], accent)
         rows_top = face[3] + 5
-        rows = event["fights"][1:]
         row_h = 20
+        rows = event["fights"][1:][:max(0, (bottom - rows_top + 2) // (row_h + 2))]
+        # One result column for the rows shown, widened for the longest ("KO/TKO R2 3:41").
+        result_font = self._ufc_font(10, True)
+        result_w = min(RESULT_MAX_WIDTH, max([RESULT_WIDTH] + [self._text_width(draw, ufc.result_label(fight), result_font) + 2
+                                                               for fight in rows]))
         for index, fight in enumerate(rows):
             y = rows_top + index * (row_h + 2)
-            if y + row_h > bottom:
-                break
-            self._draw_ufc_row(image, draw, (left, y, right, y + row_h), fight, now)
+            self._draw_ufc_row(image, draw, (left, y, right, y + row_h), fight, now, result_w)
 
     def _draw_ufc_banner(self, image, draw, box, event, status, now, accent):
         x1, y1, x2, y2 = [int(value) for value in box]
@@ -136,12 +140,19 @@ class UfcRenderMixin:
         weight = fight.get("weight_zh") or fight.get("weight") or ""
         weight, weight_font = self._ufc_fit(draw, weight, centre[2] - centre[0] - 4, 14, bold=True, min_size=11)
         self._draw_centered_in_box(draw, (centre[0], y1 + 8, centre[2], y1 + 26), weight, weight_font, COLORS["text"])
+        # Once over, how it ended stands in the middle and the round and time, or the judges' cards
+        # (the winner's score first), take the line that named the scheduled rounds.
+        how, detail = ufc.result_parts(fight)
         if decided or fight.get("state") == "in":
-            result = ufc.result_label(fight)
+            result = how if decided else ufc.result_label(fight)
             text, font = self._ufc_fit(draw, result, centre[2] - centre[0] - 8, 20, bold=True, min_size=12)
             self._draw_centered_in_box(draw, (centre[0], y1 + 28, centre[2], y1 + 58), text, font, accent)
         else:
             self._draw_centered_in_box(draw, (centre[0], y1 + 26, centre[2], y1 + 60), "VS", self._ufc_font(28, True), accent)
+        if detail:
+            text, font = self._ufc_fit(draw, detail, centre[2] - centre[0], 11, bold=True, min_size=8)
+            self._draw_centered_in_box(draw, (centre[0], y2 - 24, centre[2], y2 - 6), text, font, COLORS["text"])
+            return
         rounds = f"{fight.get('rounds') or 3} 回合 · 主赛"
         self._draw_centered_in_box(draw, (centre[0], y2 - 24, centre[2], y2 - 6), rounds, self._ufc_font(11, False), COLORS["text"])
 
@@ -193,7 +204,7 @@ class UfcRenderMixin:
                                    outline=COLORS["border"], width=1)
             self._draw_centered_in_box(draw, (bx1, y1 + 70, bx1 + badge_w, y1 + 84), "胜", self._ufc_font(11, True), (255, 255, 255))
 
-    def _draw_ufc_row(self, image, draw, box, fight, now):
+    def _draw_ufc_row(self, image, draw, box, fight, now, result_w=RESULT_WIDTH):
         x1, y1, x2, y2 = [int(value) for value in box]
         draw.rounded_rectangle((x1, y1, x2, y2), radius=4, fill=COLORS["panel"], outline=COLORS["line"], width=1)
         weight = fight.get("weight_zh") or fight.get("weight") or ""
@@ -204,13 +215,12 @@ class UfcRenderMixin:
         self._draw_centered_in_box(draw, (x1 + 3, y1 + 3, x1 + chip_w, y2 - 3), weight, weight_font, COLORS["text"])
         result = ufc.result_label(fight)
         result_font = self._ufc_font(10, True)
-        result_w = 64
         if result:
             self._draw_text_in_box(draw, (x2 - result_w - 6, y1, x2 - 6, y2), result, result_font,
                                    COLORS["red"] if fight.get("state") == "in" else COLORS["text"], align="right")
         else:
             clock = local_label(fight.get("date"), now).split(" ")[-1]
-            self._draw_icon_text(draw, "CLOCK", (x2 - result_w + 14, y1, x2 - 6, y2), clock, result_font, COLORS["text"])
+            self._draw_icon_text(draw, "CLOCK", (x2 - RESULT_WIDTH + 14, y1, x2 - 6, y2), clock, result_font, COLORS["text"])
         middle = (x1 + chip_w + x2 - result_w) // 2
         decided = fight.get("state") == "post"
         self._draw_centered_in_box(draw, (middle - 12, y1, middle + 12, y2), "vs", self._ufc_font(9, False), COLORS["muted"])

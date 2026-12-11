@@ -2,8 +2,9 @@
 last card and the next few).
 
 Each card is read main event first: every bout's weight class (in Chinese), scheduled rounds, state
-and, once over, its winner with the round and time of a finish or a decision; each fighter's name,
-record, country flag and ESPN headshot. The panel shows the card in progress, else the one that
+and, once over, its winner with how it ended (KO/TKO or submission with the round and time, a
+decision with the judges' tally and scorecards, as the bout's own details and line scores have
+them); each fighter's name, record, country flag and ESPN headshot. The panel shows the card in progress, else the one that
 ended within a day and a half, else the next one; a numbered card (UFC 334) ranks with the
 leagues' big games on fight night, a Fight Night with their regular ones.
 """
@@ -17,7 +18,8 @@ from . import event_ranking, extra_feeds
 
 SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/mma/ufc/scoreboard"
 HEADSHOT_URL = "https://a.espncdn.com/i/headshots/mma/players/full/{id}.png"
-VERSION = "ufc-scoreboard-v1"
+# 2: how a bout ended ("method") and each fighter's scorecards ("cards").
+VERSION = "ufc-scoreboard-v2"
 MAX_BYTES = 768 * 1024
 DAYS_BACK, DAYS_AHEAD = 10, 35
 RECENT_WINDOW = timedelta(hours=36)
@@ -27,6 +29,10 @@ NUMBERED = re.compile(r"^UFC\s+\d+$", re.IGNORECASE)
 WEIGHTS_ZH = {"heavyweight": "重量级", "light heavyweight": "轻重量级", "middleweight": "中量级",
               "welterweight": "次中量级", "lightweight": "轻量级", "featherweight": "羽量级", "bantamweight": "雏量级",
               "flyweight": "蝇量级", "strawweight": "草量级", "catchweight": "协议体重"}
+# ESPN's play-by-play names the ending "Unofficial Winner <Decision | Kotko | Submission>".
+METHOD_PREFIX = "unofficial winner "
+METHODS = {"decision": "decision", "kotko": "ko", "ko": "ko", "tko": "ko", "submission": "sub"}
+METHOD_LABELS = {"ko": "KO/TKO", "sub": "降服"}
 
 
 def _date(value):
@@ -49,7 +55,11 @@ def _fighter(raw):
     record = next((item.get("summary") for item in raw.get("records") or []
                    if isinstance(item, dict) and item.get("name") == "overall"), "")
     fighter_id = str(raw.get("id") or "")
-    return {"id": fighter_id, "name": str(athlete.get("displayName") or athlete.get("fullName") or "TBD")[:40],
+    # The judges' totals for this fighter, one per judge, under the bout's single line score.
+    total = next((line for line in raw.get("linescores") or [] if isinstance(line, dict)), {})
+    cards = [int(judge["value"]) for judge in total.get("linescores") or []
+             if isinstance(judge, dict) and isinstance(judge.get("value"), (int, float))][:5]
+    return {"id": fighter_id, "cards": cards, "name": str(athlete.get("displayName") or athlete.get("fullName") or "TBD")[:40],
             "short": str(athlete.get("shortName") or "")[:24], "record": str(record or "")[:12],
             "country": str(flag.get("alt") or "")[:30], "flag": str(flag.get("href") or ""),
             "headshot": HEADSHOT_URL.format(id=fighter_id) if fighter_id.isdigit() else "",
@@ -71,9 +81,17 @@ def _fight(raw):
                                                      if isinstance(fighter, dict)))
     broadcast = next((name for item in raw.get("broadcasts") or [] if isinstance(item, dict)
                       for name in item.get("names") or []), "")
+    method = ""
+    if state == "post":
+        ending = next((text for text in (str((item.get("type") or {}).get("text") or "").strip().lower()
+                                         for item in raw.get("details") or []
+                                         if isinstance(item, dict) and isinstance(item.get("type"), dict))
+                       if text.startswith(METHOD_PREFIX)), "")
+        method = METHODS.get(ending[len(METHOD_PREFIX):].strip(), "")
+        decision = method == "decision" or (decision and not method)
     return {"weight": weight, "weight_zh": weight_zh(weight), "rounds": rounds if isinstance(rounds, int) else 3,
             "date": str(raw.get("date") or ""), "state": state, "period": period, "clock": clock,
-            "decision": bool(decision), "detail": str(kind.get("detail") or ""), "broadcast": str(broadcast)[:20],
+            "decision": bool(decision), "method": method, "detail": str(kind.get("detail") or ""), "broadcast": str(broadcast)[:20],
             "fighters": [{key: value for key, value in fighter.items() if key != "order"} for fighter in fighters[:2]]}
 
 
@@ -100,12 +118,45 @@ def parse_scoreboard(payload):
     return {"events": sorted(events, key=lambda event: _date(event["start"]) or datetime.max.replace(tzinfo=timezone.utc))}
 
 
+def _scorecards(fight):
+    """[(winner's, loser's)] per judge for a decided bout with both fighters' cards, else []."""
+    fighters = fight.get("fighters") or []
+    winner = next((fighter for fighter in fighters if fighter.get("winner")), None)
+    loser = next((fighter for fighter in fighters if fighter is not winner), None)
+    if not winner or not loser or len(fighters) != 2:
+        return []
+    mine, theirs = winner.get("cards") or [], loser.get("cards") or []
+    return list(zip(mine, theirs)) if mine and len(mine) == len(theirs) else []
+
+
+def result_parts(fight):
+    """(how, detail) for a finished bout: ("KO/TKO", "R2 3:41"), ("降服", "R1 3:23"), a decision
+    with the judges' tally and their cards, the winner's score first ("判定 2-1", "29-28 29-28
+    28-29"), or ("判定胜", "") without cards; a finish whose manner the feed does not name is
+    ("R3 1:28", ""). ("", "") before the bout ends."""
+    if fight.get("state") != "post":
+        return "", ""
+    finish = f"R{fight['period']} {fight['clock']}" if fight.get("period") else ""
+    if fight.get("decision"):
+        if not any(fighter.get("winner") for fighter in fight.get("fighters") or []):
+            return "平局", ""
+        cards = _scorecards(fight)
+        if not cards:
+            return "判定胜", ""
+        tally = f"{sum(mine > theirs for mine, theirs in cards)}-{sum(mine < theirs for mine, theirs in cards)}"
+        return f"判定 {tally}", " ".join(f"{mine}-{theirs}" for mine, theirs in cards)
+    how = METHOD_LABELS.get(fight.get("method") or "", "")
+    if how:
+        return how, finish
+    return finish or "已结束", ""
+
+
 def result_label(fight):
-    """"R3 1:28" for a finish (or the round under way), "判定胜" for a decision, "" before the bout."""
+    """One line for a bout: "KO/TKO R2 3:41" / "降服 R1 3:23" / "判定 3-0" once over ("R3 1:28" or
+    "判定胜" when the feed says no more), the round and clock of one under way, "" before it."""
     if fight.get("state") == "post":
-        if fight.get("decision"):
-            return "判定胜"
-        return f"R{fight['period']} {fight['clock']}" if fight.get("period") else "已结束"
+        how, detail = result_parts(fight)
+        return how if fight.get("decision") or not detail else f"{how} {detail}"
     if fight.get("state") == "in":
         return f"R{fight['period']} {fight['clock']}".strip() if fight.get("period") else "进行中"
     return ""

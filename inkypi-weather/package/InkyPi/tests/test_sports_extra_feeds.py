@@ -67,6 +67,51 @@ def test_ufc_cards_lead_with_their_main_event_and_read_results():
     assert ufc.result_label(decision) == "判定胜"
 
 
+def _ended(fight, how, cards=None):
+    """A finished bout as ESPN ends it: the ending in its play-by-play details, the judges' totals
+    under each fighter's line score (as on the 2026-12-05 card)."""
+    fight["details"] = [{"type": {"id": "23", "text": "Results"}}, {"type": {"id": "22", "text": f"Unofficial Winner {how}"}},
+                        {"type": {"id": "19", "text": "Fight Over"}}]
+    for fighter, scores in zip(fight["competitors"], cards or ((), ())):
+        fighter["linescores"] = [{"value": float(sum(scores)), "linescores": [{"value": float(score)} for score in scores]}] \
+            if scores else []
+    return ufc._fight(fight)
+
+
+def test_a_finished_ufc_bout_says_how_it_ended():
+    def bout(period, clock, first_wins=False):
+        return _fight("Welterweight", "2026-12-05T18:00Z", 3, "post", _fighter("31", "Ian Garry", "18-2-0", "Ireland", "irl",
+                                                                                winner=first_wins),
+                      _fighter("32", "Yaroslav Amosov", "30-2-0", "Ukraine", "ukr", winner=not first_wins, order=2), period, clock)
+
+    knockout = _ended(bout(2, "3:41"), "Kotko")
+    assert (knockout["method"], knockout["decision"]) == ("ko", False)
+    assert ufc.result_parts(knockout) == ("KO/TKO", "R2 3:41") and ufc.result_label(knockout) == "KO/TKO R2 3:41"
+    submission = _ended(bout(4, "3:48"), "Submission")
+    assert ufc.result_label(submission) == "\u964d\u670d R4 3:48"
+    # A decision counts the judges and lists their cards, the winner's score first whichever corner won.
+    split = _ended(bout(3, "5:00"), "Decision", ((28, 28, 29), (29, 29, 28)))
+    assert split["fighters"][0]["cards"] == [28, 28, 29] and split["decision"]
+    assert ufc.result_parts(split) == ("\u5224\u5b9a 2-1", "29-28 29-28 28-29") and ufc.result_label(split) == "\u5224\u5b9a 2-1"
+    unanimous = _ended(bout(3, "5:00", first_wins=True), "Decision", ((30, 30, 30), (27, 26, 27)))
+    assert ufc.result_parts(unanimous) == ("\u5224\u5b9a 3-0", "30-27 30-26 30-27")
+    majority = _ended(bout(3, "5:00"), "Decision", ((28, 28, 28), (29, 29, 28)))
+    assert ufc.result_parts(majority)[0] == "\u5224\u5b9a 2-0"
+    # Cards without the detail are still a decision; nothing named keeps the round and time alone;
+    # an ending the panel has no word for does too.
+    unnamed = bout(3, "5:00")
+    for fighter, scores in zip(unnamed["competitors"], ((28, 28, 29), (29, 29, 28))):
+        fighter["linescores"] = [{"value": 85.0, "linescores": [{"value": float(score)} for score in scores]}]
+    assert ufc.result_label(ufc._fight(unnamed)) == "\u5224\u5b9a 2-1"
+    assert ufc.result_parts(ufc._fight(bout(1, "0:44"))) == ("R1 0:44", "")
+    assert ufc.result_label(_ended(bout(2, "1:10"), "Disqualification")) == "R2 1:10"
+    # A reading kept from before the method was stored reads as it did.
+    old = {"state": "post", "decision": True, "period": 3, "clock": "5:00",
+           "fighters": [{"name": "A", "winner": True}, {"name": "B", "winner": False}]}
+    assert ufc.result_parts(old) == ("\u5224\u5b9a\u80dc", "")
+    assert ufc.result_parts({"state": "pre"}) == ("", "") and ufc.result_label({"state": "pre"}) == ""
+
+
 def test_the_ufc_card_shows_the_fight_night_in_progress_then_the_result_then_the_next_card():
     events = ufc.parse_scoreboard(UFC)["events"]
 
