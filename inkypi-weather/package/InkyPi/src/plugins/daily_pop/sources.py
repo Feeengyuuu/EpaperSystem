@@ -22,6 +22,11 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 USER_AGENT = "InkyPi DailyPop/1.0 (personal e-paper display)"
 REQUEST_TIMEOUT = (3, 9)
 BILIBILI_URL = "https://api.bilibili.com/x/web-interface/popular"
+# The whole-site ranking (100 videos, the same fields): the stand-in for a refresh whose popular
+# list fails. Bilibili answers 412 to a client it has had enough of, and then the ranking is not
+# asked either: a second request would only prolong the refusal.
+BILIBILI_RANKING_URL = "https://api.bilibili.com/x/web-interface/ranking/v2"
+BILIBILI_REFUSED = 412
 BANGUMI_URL = "https://api.bgm.tv/calendar"
 # A shown show's own record (genres, episode count) and its episodes' air dates (Bangumi asks for
 # a User-Agent naming the client, which USER_AGENT does).
@@ -152,11 +157,11 @@ def fetch_artist_photo(page, context):
     return artist_photo_url(response.data)
 
 
-def _get(url, context, *, max_bytes, params=None, timeout=REQUEST_TIMEOUT):
+def _get(url, context, *, max_bytes, params=None, timeout=REQUEST_TIMEOUT, headers=None):
     context.raise_if_cancelled()
     response = get_http_client().request_json("GET", url, context=context, timeout=timeout,
                                               max_bytes=max_bytes, params=params,
-                                              headers={"User-Agent": USER_AGENT})
+                                              headers={"User-Agent": USER_AGENT, **(headers or {})})
     context.raise_if_cancelled()
     return response.data
 
@@ -192,7 +197,19 @@ def normalize_bilibili(payload):
 
 
 def fetch_bilibili(context):
-    return normalize_bilibili(_get(BILIBILI_URL, context, max_bytes=512 * 1024, params={"ps": 10, "pn": 1}))
+    """The popular list; the whole-site ranking's first videos ("chart": "ranking") when it fails
+    for any reason but Bilibili's refusal."""
+    try:
+        return normalize_bilibili(_get(BILIBILI_URL, context, max_bytes=512 * 1024, params={"ps": 10, "pn": 1}))
+    except TaskCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any failure but a refusal tries the ranking once.
+        if getattr(exc, "status", None) == BILIBILI_REFUSED:
+            raise
+        logger.info("Bilibili popular unavailable (%s); using the site ranking", type(exc).__name__)
+    ranking = _get(BILIBILI_RANKING_URL, context, max_bytes=768 * 1024, params={"rid": 0, "type": "all"},
+                   headers={"Referer": "https://www.bilibili.com/"})
+    return {**normalize_bilibili(ranking), "chart": "ranking"}
 
 
 def valid_bilibili(data):

@@ -271,7 +271,8 @@ def _bilibili(canvas, payload, images):
     history = (payload.get("history") or {}).get("bilibili") or {}
     moves = chart_moves(videos, history.get("previous"), "title") if history.get("previous") else {}
     previous_views = {row.get("title"): row.get("views") for row in history.get("previous") or []}
-    top = _card(canvas, "bilibili", "热门推荐 TOP 6")
+    # The stand-in list is named for what it is: the whole-site ranking, not the popular feed.
+    top = _card(canvas, "bilibili", "全站排行 TOP 6" if data.get("chart") == "ranking" else "热门推荐 TOP 6")
     _doodles(canvas, "bilibili", top)
     left, _top, right, bottom = CARDS["bilibili"]
     if not videos:

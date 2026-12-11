@@ -672,3 +672,53 @@ def test_spotifys_chart_is_kept_through_a_cached_redraw_and_a_failed_refresh(tmp
     cached = plugin._payload({}, NOW, allow_network=False, context=context)
     later = plugin._payload({}, NOW + timedelta(days=1), allow_network=True, context=context)
     assert cached["spotify"]["data"] == later["spotify"]["data"] == first["spotify"]["data"]
+
+
+def test_bilibilis_site_ranking_stands_in_when_popular_fails_but_not_after_a_refusal(monkeypatch):
+    from plugins.daily_pop import render
+    from utils.http_client import HttpStatusError
+
+    row = {"title": "排行第一", "owner": {"name": "UP"}, "tname": "鬼畜剧场", "stat": {"view": 6066676},
+           "pic": "http://i2.hdslb.com/bfs/archive/a.jpg"}
+    asked = []
+
+    def answers(popular):
+        def fake_get(url, context, **kwargs):
+            asked.append((url, kwargs.get("headers")))
+            if url == sources.BILIBILI_URL:
+                if isinstance(popular, Exception):
+                    raise popular
+                return popular
+            return {"code": 0, "data": {"list": [row] * 100}}
+        return fake_get
+
+    # A working popular list is the only request.
+    monkeypatch.setattr(sources, "_get", answers({"data": {"list": [dict(row, title="热门第一")]}}))
+    data = sources.fetch_bilibili(None)
+    assert data["videos"][0]["title"] == "热门第一" and "chart" not in data and len(asked) == 1
+    # A failed one (a transport error, or an answer without its list) asks the ranking once.
+    for failure in (RuntimeError("timeout"), {"code": -352, "message": "风控"}):
+        asked.clear()
+        monkeypatch.setattr(sources, "_get", answers(failure))
+        data = sources.fetch_bilibili(None)
+        assert [url for url, _headers in asked] == [sources.BILIBILI_URL, sources.BILIBILI_RANKING_URL]
+        assert asked[1][1] == {"Referer": "https://www.bilibili.com/"}
+        assert (data["chart"], data["videos"][0]["title"], len(data["videos"])) == ("ranking", "排行第一", sources.MAX_VIDEOS)
+    # Bilibili's refusal is not answered with a second request.
+    asked.clear()
+    monkeypatch.setattr(sources, "_get", answers(HttpStatusError("GET", sources.BILIBILI_URL, 412)))
+    with pytest.raises(HttpStatusError):
+        sources.fetch_bilibili(None)
+    assert len(asked) == 1
+
+    # The card names the list it shows.
+    texts = []
+    original = render.PageCanvas.text
+    monkeypatch.setattr(render.PageCanvas, "text", lambda self, xy, text, *a, **k: (
+        texts.append(str(text)), original(self, xy, text, *a, **k))[1])
+    payload = _payload()
+    render_page((800, 480), payload, {"themeMode": "day"}, NOW, {})
+    assert "热门推荐 TOP 6" in texts and "全站排行 TOP 6" not in texts
+    payload["bilibili"]["data"]["chart"] = "ranking"
+    render_page((800, 480), payload, {"themeMode": "day"}, NOW, {})
+    assert "全站排行 TOP 6" in texts
