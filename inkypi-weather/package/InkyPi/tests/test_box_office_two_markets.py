@@ -453,3 +453,58 @@ def test_north_america_rows_show_their_rank_move_and_weekly_change(mode, monkeyp
     rose = image.crop((600, 456 - 54 + 30, 612, 456 - 54 + 42)).convert("RGB")
     assert colors["down"] in set(fell.get_flattened_data()) and colors["up"] in set(rose.get_flattened_data())
     assert "4" in texts
+
+
+def expected_movies():
+    rows = [("复仇者联盟5", 1412509, "12月16日 周三"), ("流浪地球3", 812910, "2027年2月6日 周六"),
+            ("五月天 5525 大电影：昨日重现", 56086, "12月31日 周四"), ("沙丘3", 165586, "12月31日 周四")]
+    return [BoxOfficeMovie(rank=index, title=title, extra={"maoyan_wish": wish, "release_text": release})
+            for index, (title, wish, release) in enumerate(rows, start=1)]
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_the_most_expected_strip_takes_turns_with_the_mainland_columns_last_two_rows(monkeypatch, mode):
+    from datetime import timedelta
+
+    from PIL import ImageDraw
+
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    china = snapshot(china_movies(), "中国电影票房")
+    china.upcoming = expected_movies()
+    america = snapshot(america_movies(), "The Numbers")
+    strip_turn = NOW.replace(minute=10)
+    assert two_markets.upcoming.strip_turn(strip_turn) and not two_markets.upcoming.strip_turn(NOW)
+    drawn = []
+    original = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", lambda self, xy, text, *a, **k: drawn.append((str(text), xy)) or
+                        original(self, xy, text, *a, **k))
+    settings = {"_inkypi_theme": {"mode": mode}}
+
+    def texts(now, snapshot_=china):
+        del drawn[:]
+        monkeypatch.setattr(plugin, "_source_now", lambda: now)
+        image = two_markets.render_two_markets(plugin, (800, 480), snapshot_, america, settings)
+        assert image.size == (800, 480)
+        return {text for text, _xy in drawn}
+
+    # The chart's turn: all five mainland films, no strip.
+    chart = texts(NOW)
+    assert {"八仙！", "小羊肖恩3：怪兽来袭"} <= chart and "最受期待" not in chart
+    # The strip's turn: the first three rows stay, the strip shows three films with their figures.
+    strip = texts(strip_turn)
+    assert {"生化危机：爆发夜", "神探之痕迹", "什么意思夫妇", "最受期待", "即将上映", "复仇者联盟5", "流浪地球3",
+            "12月16日", "明年2月6日", "141.3万", "81.3万", "5.6万", "想看"} <= strip
+    assert not {"八仙！", "小羊肖恩3：怪兽来袭", "沙丘3", "16.6万"} & strip
+    # Everything the strip draws stays inside the mainland column, clear of its foot.
+    below = [(text, xy) for text, xy in drawn if two_markets.EXPECTED_TOP <= xy[1] < 458 and xy[0] < 394]
+    assert len(below) >= 15 and all(8 < xy[0] < 394 and xy[1] <= 438 for _text, xy in below)
+    # A film that has reached the chart leaves the strip to the next one.
+    on_chart = snapshot(china_movies(), "中国电影票房")
+    on_chart.movies[1].extra["official_chinese_title"] = "复仇者联盟5"
+    on_chart.upcoming = expected_movies()
+    assert {"沙丘3", "16.6万"} <= texts(strip_turn, on_chart)
+    # A chart too short for those rows shows the strip on every turn; without films, never.
+    short = snapshot(china_movies()[:3], "中国电影票房")
+    short.upcoming = expected_movies()
+    assert "最受期待" in texts(NOW, short)
+    assert "最受期待" not in texts(strip_turn + timedelta(minutes=20), snapshot(china_movies(), "中国电影票房"))

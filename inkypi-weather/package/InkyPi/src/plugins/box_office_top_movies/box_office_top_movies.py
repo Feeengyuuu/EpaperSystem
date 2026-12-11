@@ -32,7 +32,7 @@ from utils.glyph_text import glyph_safe_text
 from utils.http_client import get_http_session
 from utils.safe_image import safe_open_image_response
 from plugins.box_office_top_movies.poster_store import PosterStore
-from plugins.box_office_top_movies import two_markets
+from plugins.box_office_top_movies import two_markets, upcoming
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,8 @@ class MarketSnapshot:
     stale: bool
     provenance: SourceProvenance
     media_ready: int
+    # The mainland column's most-expected films (upcoming.py); empty for any other chart.
+    upcoming: list = field(default_factory=list)
 
 
 @dataclass
@@ -278,7 +280,8 @@ class BoxOfficeTopMovies(BasePlugin):
         return self._cache_dir() / "posters" / f"{key}.jpg"
 
     def _protected_poster_urls(self):
-        return [movie.poster_url for movie in getattr(self, "_poster_movies", []) if movie.poster_url]
+        movies = [*getattr(self, "_poster_movies", []), *getattr(self, "_upcoming_films", [])]
+        return [movie.poster_url for movie in movies if movie.poster_url]
 
     def _record_poster_status(self, movies, settings, device_config):
         cache = self._read_cache()
@@ -467,6 +470,7 @@ class BoxOfficeTopMovies(BasePlugin):
                     self._write_cache({**cache, "movies": repaired})
         else:
             try:
+                self._upcoming_reading = None
                 movies, source_label = self._load_and_enrich_movies(settings, items_count, device_config)
                 generated_at = self._now_for_device(device_config)
                 provenance = (
@@ -482,6 +486,7 @@ class BoxOfficeTopMovies(BasePlugin):
                         "source_label": source_label,
                         "source_metadata": (movies[0].extra or {}).get("source_metadata") if movies else None,
                         "movies": [movie.to_dict() for movie in movies],
+                        **({upcoming.CACHE_KEY: self._upcoming_reading} if self._upcoming_reading else {}),
                     })
             except TaskCancelled:
                 raise
@@ -503,6 +508,12 @@ class BoxOfficeTopMovies(BasePlugin):
 
         movies = movies[:items_count]
         self._poster_movies = movies
+        expected = []
+        if str(settings.get("sourceMode") or "").strip().lower() == "official_china":
+            # Before the poster store is tidied below: the strip's posters count as in use.
+            expected = upcoming.films_for_page(
+                self, self._read_cache(quiet=True), self._source_now(),
+                touch=not theme_render_only and provenance in {SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE})
         if not theme_render_only and provenance in {SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE}:
             for movie in movies:
                 if movie.poster_url:
@@ -512,7 +523,7 @@ class BoxOfficeTopMovies(BasePlugin):
             media_ready = sum(bool(movie.poster_path and Path(movie.poster_path).is_file()) for movie in movies)
         if provenance is not SourceProvenance.LOCAL_FALLBACK:
             self._write_box_office_context(movies, source_label, generated_at, stale)
-        return MarketSnapshot(movies, source_label, generated_at, stale, provenance, media_ready)
+        return MarketSnapshot(movies, source_label, generated_at, stale, provenance, media_ready, expected)
 
     def _legacy_mainland_fallback_ready(self, cache, settings, dimensions, items_count, device_config):
         """After a source-only migration, retain old mainland data as STALE only."""
@@ -543,6 +554,10 @@ class BoxOfficeTopMovies(BasePlugin):
                     self._reuse_official_media(movies, cache.get("movies") or [])
                 self._complete_official_posters(movies, settings, device_config, budget)
                 self._enrich_official_with_maoyan(movies, budget)
+                # Maoyan's most-expected films ride on the same budget, read once every few hours.
+                self._upcoming_reading = upcoming.refresh(
+                    self, budget, cache, self._source_now(),
+                    [movie.extra.get("official_chinese_title") or movie.title for movie in movies])
                 return movies, label
         movies, label = self._load_movies(settings, items_count)
         self._poster_movies = movies

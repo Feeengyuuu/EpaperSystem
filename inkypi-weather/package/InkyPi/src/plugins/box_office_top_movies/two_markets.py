@@ -16,6 +16,7 @@ import re
 from PIL import Image, ImageDraw
 
 from plugins.base_plugin.render_provenance import SourceProvenance
+from plugins.box_office_top_movies import upcoming
 from utils.doodle_backdrop import paint_doodles
 from utils.image_badges import draw_image_badge
 from utils.local_wordmark import load_source_logo, paste_local_wordmark
@@ -329,7 +330,7 @@ class _Page:
 def render_two_markets(plugin, dimensions, china, america, settings):
     page = _Page(plugin, dimensions, settings)
     _draw_header(page, china, america)
-    _draw_column(page, 8, 394, "china", china)
+    _draw_column(page, 8, 394, "china", china, expected=expected_films(china, plugin._source_now()))
     _draw_column(page, 406, 792, "america", america)
     page.draw.line((page.x(400), page.y(50), page.x(400), page.y(456)), fill=page.colors["rule"], width=1)
     _draw_footer(page, china, america)
@@ -371,7 +372,17 @@ def _header_meta(plugin, china, america):
     return " · ".join(parts)
 
 
-def _draw_column(page, left, right, market, snapshot):
+def expected_films(snapshot, now):
+    """The most-expected films the mainland column shows now in place of its last two rows: on
+    the strip's turn, or whenever the chart is too short to fill those rows."""
+    films = upcoming.shown(getattr(snapshot, "upcoming", None) or [],
+                           [(movie.extra or {}).get("official_chinese_title") or movie.title for movie in snapshot.movies])
+    if films and (len(snapshot.movies) <= 3 or upcoming.strip_turn(now)):
+        return films
+    return []
+
+
+def _draw_column(page, left, right, market, snapshot, expected=()):
     colors = page.colors
     roles = colors[market]
     page.draw.rounded_rectangle((page.x(left), page.y(48), page.x(right), page.y(456)), radius=page.x(8),
@@ -385,8 +396,77 @@ def _draw_column(page, left, right, market, snapshot):
     movies = snapshot.movies
     _draw_hero(page, left, right, market, movies[0], movies[1] if len(movies) > 1 else None)
     leader = _metric_value(market, movies[0]) or 0
-    for index, movie in enumerate(movies[1:5]):
+    for index, movie in enumerate(movies[1:3 if expected else 5]):
         _draw_row(page, left, right, market, movie, 240 + index * 54, leader, first=index == 0)
+    if expected:
+        _draw_expected(page, left, right, market, expected)
+
+
+# 即将上映 · 最受期待, in the place of the column's last two rows (y 345-456): a heading line, then
+# the films side by side, each poster with its title, release day and 想看 count beside it.
+EXPECTED_TOP = 348
+EXPECTED_POSTER = (50, 73)
+
+
+def _wrap_title(page, text, font, width, lines=2):
+    """``text`` broken by characters into at most ``lines`` lines of ``width`` (design px), the
+    last one shortened with an ellipsis."""
+    limit, rows, rest = page.x(width), [], str(text or "")
+    while rest and len(rows) < lines:
+        if len(rows) == lines - 1 or page.draw.textlength(rest, font=font) <= limit:
+            rows.append(page.plugin._fit_text(page.draw, rest, font, limit))
+            break
+        count = next((size for size in range(len(rest), 0, -1)
+                      if page.draw.textlength(rest[:size], font=font) <= limit), 1)
+        rows.append(rest[:count])
+        rest = rest[count:].lstrip()
+    return rows
+
+
+def _draw_expected(page, left, right, market, films):
+    colors = page.colors
+    accent = colors[market]["accent"]
+    top = EXPECTED_TOP
+    page.draw.line((page.x(left + 8), page.y(top - 3), page.x(right - 8), page.y(top - 3)), fill=colors["rule"], width=1)
+    icon = paste_icon(page.canvas, "calendar", page.x(left + 10), page.y(top + 3), page.y(13), accent,
+                      max_width=page.x(14)) / page.sx
+    used = page.text((left + 10 + icon + 5, top), "最受期待", 14, colors["text"])
+    page.text((left + 10 + icon + 5 + used + 6, top + 3), "即将上映", 11, colors["text"], bold=False)
+    # Whose count it is: Maoyan's logo closes the heading (its name in type without the file).
+    ink = colors["text"] if colors is PALETTES["night"] else None
+    logo = load_source_logo(LOGO_DIR / "maoyan.png", page.y(14), ink)
+    label_right = right - 10
+    if logo is not None:
+        page.canvas.paste(logo, (page.x(right - 10) - logo.width, round(page.y(top + 9) - logo.height / 2)), logo)
+        label_right -= logo.width / page.sx + 5
+    page.text_right(label_right, top + 3, "想看人数" if logo is not None else "猫眼想看人数", 11, colors["text"], bold=False)
+    poster_w, poster_h = EXPECTED_POSTER
+    from plugins.box_office_top_movies.china_source import SHANGHAI
+
+    year = page.plugin._source_now().astimezone(SHANGHAI).year
+    cell = (right - left - 16) / upcoming.UPCOMING_SHOWN
+    poster_top = top + 24
+    for index, film in enumerate(films[:upcoming.UPCOMING_SHOWN]):
+        x = left + 8 + index * cell
+        page.poster(film, x, poster_top, poster_w, poster_h)
+        text_x = x + poster_w + 6
+        width = cell - poster_w - 10
+        # The title whole on one line at the largest size that holds it, else on two lines.
+        font = next((font for font in map(page.font, (13, 12, 11))
+                     if page.draw.textlength(film.title, font=font) <= page.x(width)), None)
+        lines = [film.title] if font is not None else _wrap_title(page, film.title, page.font(12), width)
+        font = font or page.font(12)
+        y = poster_top - 2
+        for line in lines:
+            page.draw.text((page.x(text_x), page.y(y)), line, font=font, fill=colors["text"])
+            y += 16
+        extra = film.extra or {}
+        page.text((text_x, y + 1), upcoming.release_label(extra.get("release_text"), year), 10, colors["text"],
+                  bold=False, max_width=width)
+        wish = upcoming.wish_text(extra.get("maoyan_wish"))
+        if wish:
+            page.text((text_x, poster_top + 47), "想看", 10, colors["text"], bold=False)
+            page.text((text_x, poster_top + 58), wish, 15, accent, max_width=width, sizes=(14, 13, 12))
 
 
 def _draw_banner(page, left, right, market, snapshot=None):

@@ -478,7 +478,9 @@ def test_a_full_load_reads_maoyans_list_once_for_the_poster_and_the_scores(tmp_p
 
     assert read_source_provenance(image) is SourceProvenance.LIVE
     assert len(budgets) == 1
-    assert [url.rsplit("/", 1)[-1] for url, _params in budgets[0].calls] == ["movieOnInfoList", "detailmovie"]
+    # The list, the headliner's detail page, then the small most-expected list (upcoming.py).
+    assert [url.rsplit("/", 1)[-1] for url, _params in budgets[0].calls] == ["movieOnInfoList", "detailmovie",
+                                                                              "mostExpected"]
     saved = _saved_movies(plugin)[0]
     # The #1 film TMDB has nothing for takes Maoyan's poster on this first refresh, with its score.
     assert saved["poster_url"] == plugin._maoyan_poster_url(MAOYAN_POSTER) and fetched == [saved["poster_url"]]
@@ -580,7 +582,8 @@ def test_a_failed_read_of_maoyans_list_is_not_repeated_within_the_refresh_and_ma
     image = plugin.generate_image(FULL_LOAD, DummyDeviceConfig())
 
     assert read_source_provenance(image) is SourceProvenance.LIVE
-    assert len(budgets) == 1 and len(budgets[0].calls) == 1
+    # One failed read of the now-showing list, and one of the most-expected list.
+    assert len(budgets) == 1 and _listing_requests(budgets) == 1 and len(budgets[0].calls) == 2
     saved = _saved_movies(plugin)[0]
     assert not saved["poster_url"] and not any(key.startswith("maoyan") for key in saved["extra"])
 
@@ -639,3 +642,99 @@ def test_the_maoyan_miss_mark_survives_the_cache_and_a_new_chart_and_a_broken_ma
                    {"day": "2026-09-03", "retry_at": (NOW + 2 * MAOYAN_POSTER_RECHECK).isoformat()}):
         new[0].extra["maoyan_poster_miss"] = broken
         assert not plugin._maoyan_poster_miss_stands(new[0], NOW)
+
+
+# --- 即将上映 · 最受期待: Maoyan's most-expected list, read with the chart every few hours ---------
+
+EXPECTED = {"coming": [
+    {"id": 1474442, "img": MAOYAN_POSTER + "?imageMogr2/quality/80", "wish": 1412509, "nm": "复仇者联盟5",
+     "comingTitle": "12月16日 周三"},
+    {"id": 1893808, "img": "https://p0.pipi.cn/a.jpg", "wish": 56086, "nm": "五月天 5525 大电影：昨日重现",
+     "comingTitle": "12月31日 周四"},
+    {"id": 1491711, "img": "https://p0.pipi.cn/b.jpg", "wish": 812910, "nm": "流浪地球3", "comingTitle": "2027年2月6日 周六"},
+    {"id": 1503101, "img": "http://evil.example/c.jpg", "wish": 165586, "nm": "沙丘3", "comingTitle": "12月31日 周四"},
+    {"id": 1258319, "img": "https://p0.pipi.cn/d.jpg", "wish": 2236, "nm": "如何大赚一笔", "comingTitle": "2027年 待定"},
+    {"id": 1, "img": "https://p0.pipi.cn/e.jpg", "wish": 0, "nm": "没人想看"}, {"nm": "", "wish": 9}, "junk"]}
+
+
+def _expected_requests(budgets):
+    return sum(url.endswith("mostExpected") for budget in budgets for url, _params in budget.calls)
+
+
+def test_the_most_expected_films_are_sorted_by_their_wish_count_and_read_in_the_strips_words():
+    from plugins.box_office_top_movies import upcoming
+
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    films = upcoming.normalize(EXPECTED, plugin._maoyan_poster_url)
+
+    assert [(film["title"], film["wish"], film["release"]) for film in films] == [
+        ("复仇者联盟5", 1412509, "12月16日 周三"), ("流浪地球3", 812910, "2027年2月6日 周六"), ("沙丘3", 165586, "12月31日 周四"),
+        ("五月天 5525 大电影：昨日重现", 56086, "12月31日 周四"), ("如何大赚一笔", 2236, "2027年 待定")]
+    # The strip's narrow line: this year's day, next year's, a later year's month, no day yet.
+    assert [upcoming.release_label(text, 2026) for text in (
+        "12月16日 周三", "2027年2月6日 周六", "2028年7月21日 周五", "2027年 待定", "2026年 待定", "12月", "", "敬请期待")] == [
+        "12月16日", "明年2月6日", "2028年7月", "明年待定", "待定", "12月", "待定", "敬请期待"]
+    # Maoyan's own picture host only, at the size the plugin asks its posters at.
+    assert films[0]["poster_url"] == plugin._maoyan_poster_url(MAOYAN_POSTER) and films[2]["poster_url"] == ""
+    assert [upcoming.wish_text(value) for value in (1412509, 56086, 2236, 0, None, True)] == [
+        "141.3万", "5.6万", "2236", "", "", ""]
+    assert upcoming.normalize({"coming": "soon"}, plugin._maoyan_poster_url) == []
+
+
+def test_the_most_expected_list_is_read_once_in_six_hours_and_kept_with_the_chart(tmp_path, monkeypatch):
+    from plugins.box_office_top_movies import upcoming
+
+    maoyan = {"listing": [], "expected": EXPECTED}
+    plugin, budgets, clock, fetched = _official_page_plugin(tmp_path, monkeypatch, ["沙丘3", "在映"], maoyan)
+    answer = _MaoyanBudget.get
+
+    def get(self, url, *, params=None, headers=None, timeout=None):
+        if not url.endswith("mostExpected") or maoyan.get("fail_expected"):
+            if url.endswith("mostExpected"):
+                self.calls.append((url, params))
+                raise requests.ConnectionError("down")
+            return answer(self, url, params=params, headers=headers, timeout=timeout)
+        self.calls.append((url, params))
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(maoyan["expected"]).encode("utf-8")
+        return response
+
+    monkeypatch.setattr(_MaoyanBudget, "get", get)
+    snapshots = []
+    original = plugin._market_snapshot
+    monkeypatch.setattr(plugin, "_market_snapshot", lambda *args: snapshots.append(original(*args)) or snapshots[-1])
+
+    plugin.generate_image(FULL_LOAD, DummyDeviceConfig())
+    saved = json.loads(plugin._cache_path().read_text(encoding="utf-8"))[upcoming.CACHE_KEY]
+    assert _expected_requests(budgets) == 1 and budgets[0].calls[-1][1] == upcoming.MAOYAN_EXPECTED_PARAMS
+    assert [film["title"] for film in saved["films"]][:3] == ["复仇者联盟5", "流浪地球3", "沙丘3"]
+    assert saved["films"][0]["extra"] == {"source": "maoyan_expected", "maoyan_movie_id": "1474442",
+                                          "maoyan_wish": 1412509, "release_text": "12月16日 周三"}
+    # Posters for the three films the strip will show: 沙丘3 is on the chart, the next one takes its place.
+    assert fetched[-3:] == [film["poster_url"] for film in saved["films"] if film["title"] in
+                            ("复仇者联盟5", "流浪地球3", "五月天 5525 大电影：昨日重现")]
+    assert [film.title for film in snapshots[-1].upcoming][:2] == ["复仇者联盟5", "流浪地球3"]
+    # Their posters count as in use when the poster store is tidied.
+    assert saved["films"][0]["poster_url"] in plugin._protected_poster_urls()
+
+    # Cached redraws, repair passes and full loads inside the interval leave Maoyan's list alone.
+    clock[0] = NOW + timedelta(hours=1)
+    plugin.generate_image(CACHED_REDRAW, DummyDeviceConfig())
+    plugin.generate_image({**CACHED_REDRAW, "_theme_render_only": True}, DummyDeviceConfig())
+    plugin.generate_image(FULL_LOAD, DummyDeviceConfig())
+    assert _expected_requests(budgets) == 1
+    assert all(len(snapshot.upcoming) == upcoming.UPCOMING_KEPT for snapshot in snapshots[-3:])
+
+    # Due again, but Maoyan is down: the kept films stand, and the failed read is not repeated.
+    maoyan["fail_expected"] = True
+    clock[0] = NOW + upcoming.UPCOMING_FRESH
+    plugin.generate_image(FULL_LOAD, DummyDeviceConfig())
+    clock[0] = NOW + upcoming.UPCOMING_FRESH + timedelta(hours=1)
+    plugin.generate_image(FULL_LOAD, DummyDeviceConfig())
+    assert _expected_requests(budgets) == 2 and len(snapshots[-1].upcoming) == upcoming.UPCOMING_KEPT
+
+    # A reading too old to trust is no longer shown.
+    clock[0] = NOW + upcoming.UPCOMING_USABLE + timedelta(hours=1)
+    plugin.generate_image({**CACHED_REDRAW, "_theme_render_only": True}, DummyDeviceConfig())
+    assert snapshots[-1].upcoming == []
