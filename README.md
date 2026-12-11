@@ -6,7 +6,7 @@
 
 **把天气、日程、赛事、新闻和你在意的一切，装进一块会自己换页的彩色墨水屏。**
 
-Raspberry Pi + 六色墨水屏 · 76 个插件自动轮播 · 局域网网页管理 · **一行命令安装** · 可选字体 DLC
+Raspberry Pi + 六色墨水屏 · 77 个插件自动轮播 · 局域网网页管理 · **一行命令安装** · 可选字体 DLC
 
 </div>
 
@@ -216,4 +216,4 @@ sudo bash install.sh --lang zh-CN
 
 基于开源项目 [InkyPi](https://github.com/fatihak/InkyPi) 构建，感谢原作者与社区。InkyPi 部分以 **GPL-3.0** 发布，见 [LICENSE](inkypi-weather/package/InkyPi/LICENSE)。字体 DLC 中的字体版权归各自所有者，开源字体按各自许可（SIL OFL 1.1）使用。
 
-<sub>An open-source Raspberry Pi colour e-paper dashboard: 76 plugins for weather, calendars, sports, news, games, space and local life, auto-rotating with a web UI. Install with the one command above (`--lang en` for English). Optional fonts install as a font DLC: `sudo inkypi fonts list`.</sub>
+<sub>An open-source Raspberry Pi colour e-paper dashboard: 77 plugins for weather, calendars, sports, news, games, space and local life, auto-rotating with a web UI. Install with the one command above (`--lang en` for English). Optional fonts install as a font DLC: `sudo inkypi fonts list`.</sub>

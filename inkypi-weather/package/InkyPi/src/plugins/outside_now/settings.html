@@ -1,0 +1,26 @@
+<input type="hidden" name="refreshOnDisplay" id="refreshOnDisplay" value="false">
+<div class="form-group">
+  <small>一页看窗外此刻的五件事：湾区之窗（ALERTCalifornia 瞭望相机、利克天文台、优胜美地的实时画面，每十分钟换一处；起雾、入夜的黑画面自动跳过）；赛场（腾讯体育的 CBA、乒乓、羽毛球、斯诺克：正在打的、12 小时内开打的、今天的赛果）；电台此刻（KEXP、KCRW、BBC 6 Music、NTS、SomaFM 正在放的歌）；湾区吃什么（Eater SF 最新一篇、旧金山今日餐车、未直接通过的卫生检查）；Tahoe 雪况（Sierra 雪崩中心危险等级、SNOTEL 雪深、NOHRSC 积雪图）。每个来源单独缓存，某个来源暂时取不到时只让它自己的那一块安静下来。全部为公开接口，无需密钥。</small>
+</div>
+<div class="form-group">
+  <label class="form-label" for="fontFamily">字体</label>
+  <select name="fontFamily" id="fontFamily">
+    {% for font_name in available_fonts %}<option value="{{ font_name }}">{{ font_name }}</option>{% endfor %}
+  </select>
+</div>
+<div class="form-group">
+  <label><input type="checkbox" name="forceRefresh" id="forceRefresh"> 下次刷新重新获取全部来源</label>
+  <small>画面、比分与电台每次刷新更新（建议 10 分钟）；新闻每小时、雪况每 1–3 小时、餐车排班每 12 小时更新一次；轮播重绘使用本地缓存，不请求网络。</small>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  for (const key of ['fontFamily', 'forceRefresh']) {
+    const el = document.getElementById(key);
+    const value = typeof pluginSettings !== 'undefined' ? pluginSettings[key] : undefined;
+    if (value !== undefined) {
+      if (el.type === 'checkbox') el.checked = [true, 'true', 'on', '1'].includes(value);
+      else el.value = value;
+    } else if (key === 'fontFamily') el.value = 'Microsoft YaHei';
+  }
+});
+</script>

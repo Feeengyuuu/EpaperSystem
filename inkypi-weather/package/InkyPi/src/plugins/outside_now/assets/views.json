@@ -1,0 +1,16 @@
+{
+  "about": "湾区之窗's shortlist: scenic live stills looked at on 2026-12-10 (day, dusk and night). 'crop' is the share of the frame cut from its top and bottom (burned-in logos, name and time bars). 'night' marks a view with city lights worth showing after dark. ALERTCalifornia cameras pan, so a view names its place, not a fixed direction.",
+  "views": [
+    {"id": "sutro1", "kind": "alert", "stream": "Axis-SutroTower1", "name": "旧金山", "place": "Sutro Tower", "crop": [0.13, 0.03], "night": true},
+    {"id": "wolfback", "kind": "alert", "stream": "Axis-WolfbackRidge", "name": "马林岬", "place": "Wolfback Ridge", "crop": [0.13, 0.03], "night": true},
+    {"id": "hamcam", "kind": "still", "url": "https://mthamilton.ucolick.org/hamcam/Cam1.ts.JPG", "name": "利克天文台", "place": "Mt. Hamilton", "crop": [0.06, 0.0], "night": true},
+    {"id": "tam", "kind": "alert", "stream": "Axis-TamEast", "name": "塔玛佩斯山", "place": "Mt. Tamalpais", "crop": [0.13, 0.03], "night": false},
+    {"id": "halfdome", "kind": "still", "url": "https://pixelcaster.com/yosemite/webcams/ahwahnee2.jpg", "name": "优胜美地半穹顶", "place": "Yosemite", "crop": [0.0, 0.1], "night": false},
+    {"id": "sutro2", "kind": "alert", "stream": "Axis-SutroTower2", "name": "旧金山北望", "place": "Sutro Tower", "crop": [0.13, 0.03], "night": true},
+    {"id": "diablo", "kind": "alert", "stream": "Axis-MtDiabloNorth", "name": "迪亚波罗山", "place": "Mt. Diablo", "crop": [0.13, 0.03], "night": false},
+    {"id": "pacifica", "kind": "alert", "stream": "Axis-SkylineCollege", "name": "太平洋岸", "place": "Skyline College", "crop": [0.13, 0.03], "night": false},
+    {"id": "martis", "kind": "alert", "stream": "Axis-MartisPeak2", "name": "太浩 Martis Peak", "place": "Lake Tahoe", "crop": [0.13, 0.03], "night": false},
+    {"id": "oakland", "kind": "alert", "stream": "Axis-OaklandClorox", "name": "奥克兰市区", "place": "Oakland", "crop": [0.13, 0.03], "night": true},
+    {"id": "bodega", "kind": "alert", "stream": "Axis-Bodega1", "name": "博德加湾", "place": "Bodega Bay", "crop": [0.13, 0.03], "night": false}
+  ]
+}

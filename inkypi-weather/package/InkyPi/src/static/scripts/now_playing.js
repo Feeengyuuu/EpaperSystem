@@ -156,6 +156,7 @@
         nature_nearby: "湾区德鲁伊",
         newspaper: "今日报纸",
         orbital_signal: "轨道信号",
+        outside_now: "窗外此刻",
         pixiv_r18_ranking: "Pixiv 排行",
         planet_now: "环球此刻",
         reddit_rule34_hot: "Reddit 热帖",

@@ -99,6 +99,7 @@ INLINE_PLUGINS = frozenset(
         "moon_phase",
         "morning_read",
         "nature_nearby",
+        "outside_now",
         "simple_calendar",
         "species_radar",
         "tech_play",

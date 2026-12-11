@@ -1,0 +1,858 @@
+"""窗外此刻's sources: small keyless feeds, each fetched and cached on its own.
+
+A 湾区之窗 (live stills; the pictures are fetched by the plugin, this module names and judges them):
+  ALERTCalifornia's fire-watch cameras (cameras.alertcalifornia.org/public-camera-data/<stream>/
+  latest-frame.jpg answers 302 to a dated JPEG on the same host, whose name carries the time it was
+  taken), Lick Observatory's HamCam and Yosemite Conservancy's Half Dome camera. NDBC's buoy camera
+  (a 2880 x 300 strip of six views) was looked at and left out: too thin for the slot.
+B 赛场: Tencent Sports' matchUnion/list, one request per competition (CBA, snooker, WTT, BWF). The
+  interface is undocumented. What its samples of 2026-12-10/11 showed: ``startTime`` is Beijing
+  time; ``matchPeriod`` is "0" before a match (``quarter`` "未开始"), "1" while it is played
+  (``quarter`` the running period, ``quarterTime`` its clock where the sport has one), "2" once it
+  is over (``quarter`` stays at the last period played, "第4节" or "第1局", or is empty) and "6" for
+  a match put off without a date ("比赛待定"); ``livePeriod`` follows it. Anything else is skipped.
+C 电台此刻: KEXP's plays, KCRW's tracklist, BBC Radio 6 Music's latest segments, NTS's live
+  channels and SomaFM's Groove Salad songs.
+D 湾区吃什么: Eater SF's Atom feed, San Francisco's mobile food schedule and its restaurant
+  inspections (Socrata, data.sf.gov; the inspections carry rows dated years ahead, so every
+  request bounds its dates).
+E Tahoe 雪况: the Sierra Avalanche Center's danger rating and forecast (api.avalanche.org), NRCS
+  SNOTEL snow depths at three ski-area stations, and NOHRSC's modelled snow-depth map.
+
+Every fetcher returns a small normalised dict and raises on anything it cannot read, so a failing
+provider only quiets its own block.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+import re
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import feedparser
+import requests
+from PIL import ImageChops, ImageFilter, ImageStat
+
+from utils.http_client import HttpClientError, get_http_client
+
+
+PACIFIC = ZoneInfo("America/Los_Angeles")
+BEIJING = ZoneInfo("Asia/Shanghai")
+USER_AGENT = "InkyPi OutsideNow/1.0 (personal e-paper display)"
+REQUEST_TIMEOUT = (3, 8)
+JSON_MAX_BYTES = 256 * 1024
+ASSETS = Path(__file__).resolve().parent / "assets"
+
+
+def local_now(now=None, zone=PACIFIC):
+    value = now or datetime.now(zone)
+    return value.replace(tzinfo=zone) if value.tzinfo is None else value.astimezone(zone)
+
+
+def device_zone(name):
+    """The device's configured time zone, Pacific when it names none the system knows."""
+    try:
+        return ZoneInfo(str(name)) if name else PACIFIC
+    except (ZoneInfoNotFoundError, ValueError):
+        return PACIFIC
+
+
+def parse_time(value):
+    """An ISO time as an aware UTC datetime (a naive one is taken as UTC), or None."""
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def _iso(moment):
+    return moment.astimezone(timezone.utc).isoformat() if moment else None
+
+
+def _clean(text, limit=120):
+    value = html.unescape(str(text or ""))
+    value = re.sub(r"<[^>]+>", " ", value)
+    return " ".join(value.split())[:limit].strip()
+
+
+def _int(value):
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _get(url, context, *, kind="json", max_bytes=JSON_MAX_BYTES, params=None, headers=None):
+    context.raise_if_cancelled()
+    request = {"context": context, "timeout": REQUEST_TIMEOUT, "max_bytes": max_bytes, "params": params,
+               "headers": {"User-Agent": USER_AGENT, **(headers or {})}}
+    client = get_http_client()
+    if kind == "json":
+        data = client.request_json("GET", url, **request).data
+    else:
+        data = client.request_text("GET", url, **request).data
+    context.raise_if_cancelled()
+    return data
+
+
+# --- A 湾区之窗 ------------------------------------------------------------------------------------
+
+ALERT_HOST = "cameras.alertcalifornia.org"
+ALERT_FRAME = "https://" + ALERT_HOST + "/public-camera-data/{stream}/latest-frame.jpg"
+STILL_HOSTS = ("mthamilton.ucolick.org", "pixelcaster.com")
+_STREAM = re.compile(r"^[A-Za-z0-9-]{3,48}$")
+# The dated JPEG a camera's latest-frame address redirects to: .../image/2026-12-11T00/2026-12-11T00-32-25_000Z-ff72.jpg
+_ALERT_STAMP = re.compile(r"/(\d{4})-(\d{2})-(\d{2})T(\d{2})-(\d{2})-(\d{2})_\d+Z")
+# San Francisco, for telling day from night; the sun this far under the horizon is night.
+BAY = (37.77, -122.42)
+NIGHT_ELEVATION = -4.0
+# A frame judged on a small grey copy of its view. Night without lights, a lens cap or a dead feed
+# is dark all over; fog, a white-out or a blank card has nearly no variation. A night view of city
+# lights is dark on average but keeps bright points, and so passes.
+PROBE_SIZE = (64, 36)
+DARK_MEAN = 16.0
+DARK_PEAK = 70
+FLAT_SPREAD = 9.0
+# Fog and haze keep a soft gradient but no detail: the mean difference between the view (grey,
+# 256 x 144) and its own blur. The fogged views of 2026-12-10 measured 0.85-1.1, the clear ones
+# 2.2-10. Only a bright frame is judged this way: a night view is dark between its lights.
+DETAIL_SIZE = (256, 144)
+FOG_DETAIL = 1.5
+FOG_MEAN = 60.0
+# A card in place of the picture ("camera offline"): a few flat tones and little else.
+CARD_TONES = 6
+CARD_SHARE = 0.92
+# A still older than this is not "now": the page shows it only as the last frame it has.
+FRAME_FRESH_SECONDS = 45 * 60
+
+
+def load_views(path=None):
+    """The shortlist of views (assets/views.json): [{id, kind, url, name, place, crop, night}]."""
+    try:
+        raw = json.loads((path or ASSETS / "views.json").read_text(encoding="utf-8")).get("views") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    views = []
+    for item in raw:
+        if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
+            continue
+        if item.get("kind") == "alert":
+            if not _STREAM.match(str(item.get("stream") or "")):
+                continue
+            url = ALERT_FRAME.format(stream=item["stream"])
+        else:
+            url = safe_still_url(item.get("url"))
+            if not url:
+                continue
+        crop = item.get("crop") if isinstance(item.get("crop"), list) and len(item["crop"]) == 2 else [0, 0]
+        views.append({"id": str(item["id"]), "kind": "alert" if item.get("kind") == "alert" else "still",
+                      "url": url, "name": str(item["name"]), "place": str(item.get("place") or ""),
+                      "crop": (max(0.0, min(0.3, float(crop[0]))), max(0.0, min(0.3, float(crop[1])))),
+                      "night": bool(item.get("night"))})
+    return views
+
+
+def safe_still_url(value):
+    url = str(value or "").strip()
+    parts = urlsplit(url)
+    return url if parts.scheme == "https" and parts.hostname in STILL_HOSTS and not parts.username else None
+
+
+def same_host_redirects(host, limit=1):
+    """A ``requests`` response hook that lets a request follow at most ``limit`` redirects, and
+    only to https addresses on ``host``: a camera's latest-frame address answers 302 to its dated
+    JPEG on the same host, and nothing else is followed."""
+    followed = []
+
+    def hook(response, *_args, **_kwargs):
+        if getattr(response, "is_redirect", False):
+            target = urlsplit(urljoin(str(response.url), str(response.headers.get("Location") or "")))
+            followed.append(target.hostname)
+            if target.scheme != "https" or target.hostname != host or target.username or len(followed) > limit:
+                raise requests.exceptions.TooManyRedirects("camera redirect leaves its host")
+        return response
+
+    return hook
+
+
+def frame_taken(view, final_url, headers):
+    """When a still was taken (UTC): ALERTCalifornia names its JPEG by the time, the others say
+    it in Last-Modified. None when neither does."""
+    match = _ALERT_STAMP.search(str(final_url or "")) if view.get("kind") == "alert" else None
+    if match:
+        try:
+            return datetime(*(int(part) for part in match.groups()), tzinfo=timezone.utc)
+        except ValueError:
+            return None
+    value = (headers or {}).get("Last-Modified") or (headers or {}).get("last-modified")
+    try:
+        stamp = parsedate_to_datetime(value) if value else None
+    except (TypeError, ValueError):
+        return None
+    if stamp is None or stamp.year < 2000:
+        return None
+    return (stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def view_window(image, view):
+    """The frame without the bars and logos burned into its top and bottom."""
+    width, height = image.size
+    top, bottom = view.get("crop") or (0, 0)
+    return image.crop((0, round(height * top), width, height - round(height * bottom)))
+
+
+def frame_fault(image):
+    """Why a view cannot be shown: "dark" (night without lights, a dead feed), "flat" (fog, a
+    white-out, a blank frame) or "card" (a notice in place of the picture); "" for a usable view."""
+    small = image.convert("L").resize(PROBE_SIZE)
+    stat = ImageStat.Stat(small)
+    counts = small.histogram()
+    total = sum(counts) or 1
+    peak = next((level for level in range(255, -1, -1) if sum(counts[level:]) >= total * 0.01), 0)
+    if stat.mean[0] < DARK_MEAN and peak < DARK_PEAK:
+        return "dark"
+    if stat.stddev[0] < FLAT_SPREAD:
+        return "flat"
+    if stat.mean[0] >= FOG_MEAN:
+        fine = image.convert("L").resize(DETAIL_SIZE)
+        detail = ImageStat.Stat(ImageChops.difference(fine, fine.filter(ImageFilter.GaussianBlur(3)))).mean[0]
+        if detail < FOG_DETAIL:
+            return "flat"
+    tones = sorted((sum(counts[start:start + 8]) for start in range(0, 256, 8)), reverse=True)
+    if sum(tones[:CARD_TONES]) >= total * CARD_SHARE and tones[0] >= total * 0.5:
+        return "card"
+    return ""
+
+
+def sun_elevation(moment, place=BAY):
+    """The sun's height over the horizon at ``place`` in degrees (to about a degree: no equation
+    of time), enough to tell day from night."""
+    utc = moment.astimezone(timezone.utc)
+    day = utc.timetuple().tm_yday + utc.hour / 24
+    declination = math.radians(-23.44) * math.cos(2 * math.pi * (day + 10) / 365)
+    hour_angle = math.radians((utc.hour + utc.minute / 60 + place[1] / 15 - 12) * 15)
+    latitude = math.radians(place[0])
+    return math.degrees(math.asin(math.sin(latitude) * math.sin(declination)
+                                  + math.cos(latitude) * math.cos(declination) * math.cos(hour_angle)))
+
+
+def is_night(moment):
+    return sun_elevation(moment) < NIGHT_ELEVATION
+
+
+def view_order(views, slot, night):
+    """The views in the order to try them for this ten-minute ``slot``: the list turned by the
+    slot, so the lead changes every slot and comes round only after all the others; after dark the
+    views with city lights go first, in the same turn."""
+    if not views:
+        return []
+    start = slot % len(views)
+    turned = views[start:] + views[:start]
+    if night:
+        lit = [view for view in views if view["night"]]
+        start = slot % len(lit) if lit else 0
+        lit = lit[start:] + lit[:start]
+        turned = lit + [view for view in turned if not view["night"]]
+    return turned
+
+
+# --- B 赛场 ----------------------------------------------------------------------------------------
+
+MATCHES = "https://matchweb.sports.qq.com/matchUnion/list"
+MATCH_MAX_BYTES = 768 * 1024
+# The competitions in the page's order: column id -> (key, the tag the row wears).
+COMPETITIONS = {"100008": ("cba", "CBA"), "100979": ("wtt", "乒乓"), "100506": ("bwf", "羽毛球"),
+                "100607": ("snooker", "斯诺克")}
+MATCH_IMAGE_HOST = re.compile(r"^sports\d*\.gtimg\.com$")
+# Tencent's flag for China: its players' matches are the ones this household follows first.
+CHINA_FLAG = "/nationalFlag/26.png"
+MATCH_STATES = {"0": "upcoming", "1": "live", "2": "finished"}
+_LABELS = ("CBA", "WCBA", "WTT", "BWF", "斯诺克")
+SOON_SECONDS = 12 * 3600
+RESULT_SECONDS = 24 * 3600
+# A match still "upcoming" this long after its start has begun, whatever its state says.
+STARTED_GRACE = 20 * 60
+KEPT_PER_STATE = 10
+MATCH_ROWS = 5
+PER_COMPETITION = 2
+
+
+def safe_match_image(value):
+    url = str(value or "").strip()
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not MATCH_IMAGE_HOST.match(parts.hostname or "") or parts.username:
+        return None
+    return url
+
+
+def match_stage(desc):
+    """How late in its competition a match is, from its description: 5 a final, 4 a semi-final,
+    3 a quarter-final, 2 a round of 16, 1 anything else ("总决赛" is the event's name, not a round)."""
+    text = str(desc or "").replace("总决赛", "")
+    for mark, rank in (("半决赛", 4), ("1/4决赛", 3), ("1/8决赛", 2), ("决赛", 5)):
+        if mark in text:
+            return rank
+    return 1
+
+
+def short_stage(desc):
+    """"CBA常规赛第11轮" -> "常规赛第11轮": the row's tag already names the competition."""
+    text = _clean(desc, 40)
+    for label in _LABELS:
+        if text.upper().startswith(label):
+            return text[len(label):].strip() or text
+    return text
+
+
+def _beijing(value):
+    try:
+        return datetime.strptime(str(value).strip(), "%Y-%m-%d %H:%M:%S").replace(tzinfo=BEIJING)
+    except (TypeError, ValueError):
+        return None
+
+
+def normalize_matches(payload, now):
+    """Tencent's day-grouped list as {"matches": [...]}: what is being played, the next matches and
+    the latest results, each list cut to the ones the page could show (China's players and later
+    rounds first). ValueError for an answer that is no match list."""
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or (isinstance(payload, dict) and payload.get("code") not in (0, "0", None)):
+        raise ValueError("Tencent returned no match list")
+    now = now.astimezone(timezone.utc)
+    matches = []
+    for rows in data.values():
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            start = _beijing(row.get("startTime"))
+            home, away = _clean(row.get("leftName"), 24), _clean(row.get("rightName"), 24)
+            state = MATCH_STATES.get(str(row.get("matchPeriod") or "").strip(), "other")
+            if start is None or not home or not away or state == "other":
+                continue
+            started = (now - start).total_seconds()
+            if state == "finished" and started < 0:
+                state = "upcoming"
+            home_score, away_score = _int(row.get("leftGoal")), _int(row.get("rightGoal"))
+            if state == "upcoming" and started > STARTED_GRACE and (home_score or away_score):
+                state = "live"
+            period = _clean(row.get("quarter"), 12)
+            clock = _clean(row.get("quarterTime"), 8)
+            badges = [str(row.get("leftBadge") or ""), str(row.get("rightBadge") or "")]
+            matches.append({
+                "id": _clean(row.get("mid"), 40), "desc": short_stage(row.get("matchDesc")),
+                "stage": match_stage(row.get("matchDesc")), "start": _iso(start), "state": state,
+                "home": home, "away": away, "home_score": home_score, "away_score": away_score,
+                "home_badge": safe_match_image(badges[0]), "away_badge": safe_match_image(badges[1]),
+                "china": any(CHINA_FLAG in badge for badge in badges),
+                "period": "" if period in ("未开始", "比赛待定") else period,
+                "clock": "" if clock in ("00:00", "0:00") else clock,
+            })
+
+    def favour(match):
+        return (-int(match["china"]), -match["stage"])
+
+    live = sorted((m for m in matches if m["state"] == "live"), key=lambda m: (favour(m), m["start"]))
+    upcoming = sorted((m for m in matches if m["state"] == "upcoming"), key=lambda m: m["start"])
+    soon_edge = _iso(now + timedelta(seconds=SOON_SECONDS))
+    soon = sorted((m for m in upcoming if m["start"] <= soon_edge), key=lambda m: (favour(m), m["start"]))
+    later = [m for m in upcoming if m["start"] > soon_edge]
+    result_edge = _iso(now - timedelta(seconds=RESULT_SECONDS))
+    finished = sorted((m for m in matches if m["state"] == "finished" and m["start"] >= result_edge),
+                      key=lambda m: (favour(m), [-ord(char) for char in m["start"]]))
+    kept = live[:KEPT_PER_STATE] + soon[:KEPT_PER_STATE] + later[:2] + finished[:KEPT_PER_STATE]
+    return {"matches": kept}
+
+
+def fetch_matches(column, now, context):
+    """One competition's matches from Beijing's yesterday to three days on."""
+    today = now.astimezone(BEIJING).date()
+    params = {"today": today.isoformat(), "startTime": (today - timedelta(days=1)).isoformat(),
+              "endTime": (today + timedelta(days=3)).isoformat(), "columnId": column, "index": 3, "isInit": "true"}
+    return normalize_matches(_get(MATCHES, context, params=params, max_bytes=MATCH_MAX_BYTES), now)
+
+
+def valid_matches(data):
+    return isinstance(data, dict) and isinstance(data.get("matches"), list)
+
+
+def pick_matches(by_competition, now, rows=MATCH_ROWS):
+    """The rows 赛场 shows, from {competition key: [match, ...]}: what is live first, then what
+    starts within twelve hours, then the day's latest results; at most two rows a competition while
+    another still has something to show. With room left (or nothing at all) each competition's next
+    scheduled match follows, marked "next". Each row is the match with its "competition" and "bucket"."""
+    now = now.astimezone(timezone.utc)
+    buckets = {"live": {}, "soon": {}, "result": {}, "next": {}}
+    for key, matches in by_competition.items():
+        for match in matches or []:
+            start = parse_time(match.get("start"))
+            if start is None:
+                continue
+            delta = (start - now).total_seconds()
+            state = match.get("state")
+            if state == "live":
+                bucket = "live"
+            elif state == "upcoming" and -STARTED_GRACE <= delta <= SOON_SECONDS:
+                bucket = "soon"
+            elif state == "upcoming" and delta > SOON_SECONDS:
+                bucket = "next"
+            elif state == "finished" and -RESULT_SECONDS <= delta <= 0:
+                bucket = "result"
+            else:
+                continue
+            favour = (-int(bool(match.get("china"))), -int(match.get("stage") or 1))
+            order = {"live": (favour, delta), "soon": (favour, delta), "next": (delta,), "result": (favour, -delta)}
+            buckets[bucket].setdefault(key, []).append((order[bucket], {**match, "competition": key, "bucket": bucket}))
+    for per_competition in buckets.values():
+        for key in per_competition:
+            per_competition[key] = [match for _order, match in sorted(per_competition[key], key=lambda item: item[0])]
+    buckets["next"] = {key: matches[:1] for key, matches in buckets["next"].items()}
+    chosen, counts = [], {}
+    for cap in (PER_COMPETITION, rows):
+        for bucket in ("live", "soon", "result", "next"):
+            depth = 0
+            per_competition = buckets[bucket]
+            while len(chosen) < rows and any(len(matches) > depth for matches in per_competition.values()):
+                for key in by_competition:
+                    matches = per_competition.get(key) or []
+                    if len(chosen) >= rows or depth >= len(matches):
+                        continue
+                    match = matches[depth]
+                    if match in chosen or counts.get(key, 0) >= cap:
+                        continue
+                    chosen.append(match)
+                    counts[key] = counts.get(key, 0) + 1
+                depth += 1
+    rank = {"live": 0, "soon": 1, "result": 2, "next": 3}
+    return sorted(chosen, key=lambda match: (rank[match["bucket"]],
+                                             match["start"] if match["bucket"] != "result" else "",
+                                             [-ord(char) for char in match["start"]]))
+
+
+# --- C 电台此刻 ------------------------------------------------------------------------------------
+
+KEXP_PLAYS = "https://api.kexp.org/v2/plays/?limit=5"
+KEXP_SHOWS = "https://api.kexp.org/v2/shows/?limit=1"
+KCRW = "https://tracklist-api.kcrw.com/Music/"
+BBC6 = "https://rms.api.bbc.co.uk/v2/services/bbc_6music/segments/latest?experience=domestic&offset=0&limit=4"
+NTS = "https://www.nts.live/api/v2/live"
+SOMA = "https://somafm.com/songs/groovesalad.json"
+# The stations in the page's order, with the call letters written until a logo is built.
+STATIONS = {"kexp": "KEXP", "kcrw": "KCRW", "bbc6": "BBC 6 Music", "nts": "NTS", "somafm": "SomaFM"}
+STATION_PLACES = {"kexp": "西雅图", "kcrw": "洛杉矶", "bbc6": "伦敦", "nts": "伦敦", "somafm": "旧金山"}
+# A play older than this is not what the station is playing now.
+NOW_SECONDS = 15 * 60
+COVER_HOST = re.compile(r"^([a-z0-9-]+\.(us|ca)\.archive\.org|i\.scdn\.co|media\d*\.ntslive\.co\.uk)$")
+_MINUTES_AGO = re.compile(r"(\d+)\s+minutes?\s+ago", re.IGNORECASE)
+
+
+def safe_cover(value):
+    url = str(value or "").strip()
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not COVER_HOST.match(parts.hostname or "") or parts.username:
+        return None
+    return url
+
+
+def _play(station, *, title="", artist="", album="", cover=None, played_at=None, ends_at=None, show="",
+          kind="track"):
+    return {"station": station, "kind": kind, "title": _clean(title, 100), "artist": _clean(artist, 80),
+            "album": _clean(album, 80), "cover": safe_cover(cover), "played_at": _iso(played_at),
+            "ends_at": _iso(ends_at), "show": _clean(show, 80)}
+
+
+def normalize_kexp(plays, shows=None):
+    """KEXP's newest track (air breaks are skipped) and the show on air."""
+    show = ""
+    results = (shows or {}).get("results") if isinstance(shows, dict) else None
+    if isinstance(results, list) and results and isinstance(results[0], dict):
+        show = results[0].get("program_name") or ""
+    for item in (plays.get("results") if isinstance(plays, dict) else None) or []:
+        if isinstance(item, dict) and item.get("play_type") == "trackplay" and item.get("song"):
+            return _play("kexp", title=item["song"], artist=item.get("artist"), album=item.get("album"),
+                         cover=item.get("thumbnail_uri") or item.get("image_uri"),
+                         played_at=parse_time(item.get("airdate")), show=show)
+    if show:
+        return _play("kexp", show=show)
+    raise ValueError("KEXP returned no track")
+
+
+def fetch_kexp(context):
+    plays = _get(KEXP_PLAYS, context)
+    try:
+        shows = _get(KEXP_SHOWS, context, max_bytes=32 * 1024)
+    except (HttpClientError, ValueError):
+        shows = None  # the track stands without its show's name
+    return normalize_kexp(plays, shows)
+
+
+def normalize_kcrw(payload):
+    if not isinstance(payload, dict) or not (payload.get("title") or payload.get("program_title")):
+        raise ValueError("KCRW returned no track")
+    return _play("kcrw", title=payload.get("title"), artist=payload.get("artist"), album=payload.get("album"),
+                 cover=payload.get("albumImage"), played_at=parse_time(payload.get("datetime")),
+                 show=payload.get("program_title"))
+
+
+def normalize_bbc6(payload, now):
+    """6 Music's newest music segment. It carries no clock time, only "now playing" or "N minutes
+    ago", which is turned into a time from ``now`` (the moment of the request). Its picture is the
+    station's stock image, not a cover, and is left out."""
+    for item in (payload.get("data") if isinstance(payload, dict) else None) or []:
+        titles = item.get("titles") if isinstance(item, dict) else None
+        if not isinstance(titles, dict) or item.get("segment_type") != "music" or not titles.get("secondary"):
+            continue
+        offset = item.get("offset") if isinstance(item.get("offset"), dict) else {}
+        label = str(offset.get("label") or "")
+        ago = _MINUTES_AGO.search(label)
+        if offset.get("now_playing") or "now" in label.lower():
+            played = now
+        elif ago:
+            played = now - timedelta(minutes=int(ago.group(1)))
+        else:
+            played = None  # "1 hour ago" and the like: not now
+        return _play("bbc6", title=titles["secondary"], artist=titles.get("primary"), played_at=played)
+    raise ValueError("BBC returned no music segment")
+
+
+def normalize_nts(payload):
+    """NTS 1's show on air: NTS names shows, not tracks."""
+    for channel in (payload.get("results") if isinstance(payload, dict) else None) or []:
+        current = channel.get("now") if isinstance(channel, dict) else None
+        if not isinstance(current, dict) or not current.get("broadcast_title"):
+            continue
+        details = (current.get("embeds") or {}).get("details") or {}
+        media = details.get("media") if isinstance(details.get("media"), dict) else {}
+        genres = [str(genre.get("value")) for genre in details.get("genres") or []
+                  if isinstance(genre, dict) and genre.get("value")]
+        return _play("nts", kind="show", show=current["broadcast_title"],
+                     title=current["broadcast_title"], artist=" · ".join(genres[:2]) or details.get("location_long"),
+                     cover=media.get("picture_medium") or media.get("background_medium"),
+                     played_at=parse_time(current.get("start_timestamp")),
+                     ends_at=parse_time(current.get("end_timestamp")))
+    raise ValueError("NTS returned no live show")
+
+
+def normalize_soma(payload):
+    for song in (payload.get("songs") if isinstance(payload, dict) else None) or []:
+        if isinstance(song, dict) and song.get("title"):
+            stamp = _int(song.get("date"))
+            played = datetime.fromtimestamp(stamp, timezone.utc) if stamp else None
+            return _play("somafm", title=song["title"], artist=song.get("artist"), album=song.get("album"),
+                         played_at=played, show="Groove Salad")
+    raise ValueError("SomaFM returned no song")
+
+
+def fetch_station(station, now, context):
+    if station == "kexp":
+        return fetch_kexp(context)
+    if station == "kcrw":
+        return normalize_kcrw(_get(KCRW, context))
+    if station == "bbc6":
+        return normalize_bbc6(_get(BBC6, context), now)
+    if station == "nts":
+        return normalize_nts(_get(NTS, context))
+    return normalize_soma(_get(SOMA, context))
+
+
+def valid_play(data):
+    return isinstance(data, dict) and data.get("station") in STATIONS and bool(data.get("title") or data.get("show"))
+
+
+def on_air(play, now):
+    """True while ``play`` is what its station has on: a track for NOW_SECONDS after it began, a
+    show until it ends."""
+    played = parse_time(play.get("played_at"))
+    if played is None:
+        return False
+    age = (now - played).total_seconds()
+    if play.get("kind") == "show":
+        ends = parse_time(play.get("ends_at"))
+        return age >= -300 and (ends is None or now <= ends + timedelta(minutes=5))
+    return -300 <= age <= NOW_SECONDS and bool(play.get("title"))
+
+
+def pick_stations(plays, now, slot, covers=()):
+    """(lead, [two others]) from {station: play}: the lead is a station whose cover is at hand
+    (``covers`` holds their addresses), KEXP first and the others in turn by ``slot``; without any
+    cover the first station with a track on. Each entry is the play with "now" set."""
+    entries = [{**play, "now": on_air(play, now)} for station in STATIONS
+               if (play := plays.get(station)) and valid_play(play)]
+    if not entries:
+        return None, []
+    with_art = [entry for entry in entries if entry["now"] and entry.get("cover") in covers]
+    lead = with_art[slot % len(with_art)] if with_art else next((entry for entry in entries if entry["now"]),
+                                                                 entries[0])
+    rest = [entry for entry in entries if entry is not lead]
+    start = slot % len(rest) if rest else 0
+    rest = sorted(rest[start:] + rest[:start], key=lambda entry: not entry["now"])
+    return lead, rest[:2]
+
+
+# --- D 湾区吃什么 ----------------------------------------------------------------------------------
+
+EATER = "https://sf.eater.com/rss/index.xml"
+EATER_MAX_BYTES = 512 * 1024
+EATER_IMAGE_HOST = "platform.sf.eater.com"
+# Eater's image host resizes on request; a 480 px copy is about 43 KB (the original runs to megabytes).
+EATER_IMAGE_QUERY = "?quality=80&strip=all&w=480"
+EATER_ITEMS = 4
+TRUCKS = "https://data.sf.gov/resource/jjew-r69b.json"
+INSPECTIONS = "https://data.sf.gov/resource/tvy3-wexg.json"
+SOCRATA_MAX_BYTES = 512 * 1024
+WEEKDAY_NAMES = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+# A permit row whose note says it is not approved is not a truck on the street.
+_NOT_APPROVED = re.compile(r"do not approve|under review|denied|expired", re.IGNORECASE)
+_IMG = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECASE)
+INSPECTION_DAYS = 3
+RATING_NAMES = {"conditional pass": "有条件通过", "closure": "勒令停业", "fail": "未通过"}
+
+
+def eater_image(value):
+    """Eater's picture at 480 px over https, or None for one off its image host."""
+    parts = urlsplit(html.unescape(str(value or "").strip()))
+    if parts.scheme != "https" or parts.hostname != EATER_IMAGE_HOST or parts.username:
+        return None
+    return f"https://{EATER_IMAGE_HOST}{parts.path}{EATER_IMAGE_QUERY}"
+
+
+def safe_eater_image(value):
+    url = str(value or "").strip()
+    return url if url.startswith(f"https://{EATER_IMAGE_HOST}/") and url.endswith(EATER_IMAGE_QUERY) else None
+
+
+def normalize_eater(text):
+    """Eater SF's newest stories: [{title, published, image}], headlines as written (English)."""
+    feed = feedparser.parse(text)
+    items = []
+    for entry in feed.entries:
+        title = _clean(entry.get("title"), 140)
+        if not title:
+            continue
+        body = " ".join(str(part.get("value") or "") for part in entry.get("content") or [] if isinstance(part, dict))
+        found = _IMG.search(body)
+        items.append({"title": title, "published": _iso(parse_time(entry.get("published"))),
+                      "image": eater_image(found.group(1)) if found else None})
+        if len(items) >= EATER_ITEMS:
+            break
+    if not items:
+        raise ValueError("Eater SF returned no stories")
+    return {"items": items}
+
+
+def fetch_eater(context):
+    return normalize_eater(_get(EATER, context, kind="text", max_bytes=EATER_MAX_BYTES))
+
+
+def valid_items(data):
+    return isinstance(data, dict) and isinstance(data.get("items"), list) and bool(data["items"])
+
+
+def _minutes(value):
+    match = re.match(r"^(\d{1,2}):(\d{2})$", str(value or "").strip())
+    return int(match.group(1)) * 60 + int(match.group(2)) if match else None
+
+
+def street_name(location):
+    """"353 BAY SHORE BLVD" -> "Bay Shore Blvd": the street without its house number."""
+    words = re.sub(r"^\s*\d+[A-Za-z]?\s+", "", str(location or "")).split()
+    return " ".join(word.capitalize() if not word[:1].isdigit() else word.lower() for word in words)[:28]
+
+
+def normalize_trucks(rows):
+    """The day's permitted stops as {"stops": [[start minute, end minute, street], ...]}."""
+    if not isinstance(rows, list):
+        raise ValueError("Socrata returned no schedule")
+    stops, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict) or _NOT_APPROVED.search(str(row.get("optionaltext") or "")):
+            continue
+        start, end = _minutes(row.get("start24")), _minutes(row.get("end24"))
+        key = (row.get("applicant"), row.get("location"), start)
+        if start is None or end is None or end <= start or key in seen or not row.get("location"):
+            continue
+        seen.add(key)
+        stops.append([start, end, street_name(row["location"])])
+    return {"stops": stops}
+
+
+def fetch_trucks(weekday, context):
+    params = {"$limit": 500, "dayofweekstr": WEEKDAY_NAMES[weekday],
+              "$select": "applicant,location,optionaltext,start24,end24"}
+    return normalize_trucks(_get(TRUCKS, context, params=params, max_bytes=SOCRATA_MAX_BYTES))
+
+
+def valid_trucks(data):
+    return isinstance(data, dict) and isinstance(data.get("stops"), list)
+
+
+def trucks_now(data, minute):
+    """What the schedule says for ``minute`` of the day: {"open": stops serving now, "street": the
+    street with most of them, "street_count", "next": minute the next stops open, "next_count"}."""
+    stops = [stop for stop in (data or {}).get("stops") or [] if isinstance(stop, list) and len(stop) == 3]
+    serving = [stop for stop in stops if stop[0] <= minute < stop[1]]
+    later = sorted(stop[0] for stop in stops if stop[0] > minute)
+    streets = {}
+    for stop in serving:
+        streets[stop[2]] = streets.get(stop[2], 0) + 1
+    street = max(streets, key=lambda name: (streets[name], name)) if streets else ""
+    return {"open": len(serving), "street": street, "street_count": streets.get(street, 0),
+            "next": later[0] if later else None, "next_count": later.count(later[0]) if later else 0}
+
+
+def inspection_params(today):
+    """The inspections request: the last few days' places that did not simply pass. The upper date
+    bound is not optional: the dataset holds rows dated years ahead."""
+    first = today - timedelta(days=INSPECTION_DAYS)
+    return {"$limit": 20, "$order": "inspection_date DESC",
+            "$select": "inspection_date,dba,facility_rating_status,analysis_neighborhood",
+            "$where": (f"inspection_date between '{first.isoformat()}T00:00:00' and '{today.isoformat()}T23:59:59'"
+                       " and facility_rating_status != 'Pass'")}
+
+
+def normalize_inspections(rows, today):
+    if not isinstance(rows, list):
+        raise ValueError("Socrata returned no inspections")
+    items = []
+    for row in rows:
+        day = str(row.get("inspection_date") or "")[:10] if isinstance(row, dict) else ""
+        name = _clean(row.get("dba"), 40) if isinstance(row, dict) else ""
+        rating = RATING_NAMES.get(str(row.get("facility_rating_status") or "").strip().lower()) if name else None
+        if not rating or not re.match(r"^\d{4}-\d{2}-\d{2}$", day) or day > today.isoformat():
+            continue
+        items.append({"day": day, "name": name.title(), "rating": rating,
+                      "area": _clean(row.get("analysis_neighborhood"), 30)})
+    return {"items": items}
+
+
+def fetch_inspections(today, context):
+    return normalize_inspections(_get(INSPECTIONS, context, params=inspection_params(today),
+                                      max_bytes=SOCRATA_MAX_BYTES), today)
+
+
+def valid_inspections(data):
+    return isinstance(data, dict) and isinstance(data.get("items"), list)
+
+
+# --- E Tahoe 雪况 ----------------------------------------------------------------------------------
+
+AVALANCHE_MAP = "https://api.avalanche.org/v2/public/products/map-layer/SAC"
+AVALANCHE_FORECAST = "https://api.avalanche.org/v2/public/product"
+AVALANCHE_ZONE = 2458
+# The North American Public Avalanche Danger Scale: level -> (Chinese name, the scale's own colour).
+DANGER_SCALE = {1: ("低", (80, 184, 72)), 2: ("中等", (255, 242, 0)), 3: ("较高", (247, 148, 30)),
+                4: ("高", (237, 28, 36)), 5: ("极高", (35, 31, 32))}
+SNOTEL = "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1/data"
+# NRCS SNOTEL stations at Tahoe's ski areas: triplet -> the name the page writes.
+SNOTEL_STATIONS = {"784:CA:SNTL": "Palisades", "518:CA:SNTL": "Heavenly", "652:NV:SNTL": "Mt Rose"}
+NOHRSC_HOST = "www.nohrsc.noaa.gov"
+NOHRSC_MAP = ("https://" + NOHRSC_HOST + "/snow_model/images/full/Sierra_Nevada/nsm_depth/{month}/"
+              "nsm_depth_{day}05_Sierra_Nevada.jpg")
+_NOHRSC = re.compile(r"^https://www\.nohrsc\.noaa\.gov/snow_model/images/full/Sierra_Nevada/nsm_depth/"
+                     r"\d{6}/nsm_depth_\d{8}05_Sierra_Nevada\.jpg$")
+INCH_CM = 2.54
+
+
+def normalize_danger(payload):
+    """The Central Sierra zone's rating from the centre's map layer: {level 0-5 (0 = none issued),
+    start, end, off_season}."""
+    features = payload.get("features") if isinstance(payload, dict) else None
+    if not isinstance(features, list):
+        raise ValueError("avalanche.org returned no zones")
+    chosen = next((f for f in features if isinstance(f, dict) and f.get("id") == AVALANCHE_ZONE), None)
+    chosen = chosen or next((f for f in features if isinstance(f, dict) and isinstance(f.get("properties"), dict)), None)
+    if chosen is None or not isinstance(chosen.get("properties"), dict):
+        raise ValueError("avalanche.org returned no zone")
+    properties = chosen["properties"]
+    level = _int(properties.get("danger_level"))
+    return {"level": level if level in DANGER_SCALE else 0, "zone": _clean(properties.get("name"), 40),
+            "start": _iso(parse_time(properties.get("start_date"))), "end": _iso(parse_time(properties.get("end_date"))),
+            "off_season": bool(properties.get("off_season"))}
+
+
+def fetch_danger(context):
+    return normalize_danger(_get(AVALANCHE_MAP, context))
+
+
+def valid_danger(data):
+    return isinstance(data, dict) and data.get("level") in (0, 1, 2, 3, 4, 5)
+
+
+def normalize_forecast(payload):
+    """Today's and tomorrow's danger by elevation: {"current": {"upper", "middle", "lower"}, "tomorrow": ...}."""
+    days = {}
+    for entry in (payload.get("danger") if isinstance(payload, dict) else None) or []:
+        if not isinstance(entry, dict) or entry.get("valid_day") not in ("current", "tomorrow"):
+            continue
+        levels = {band: _int(entry.get(band)) for band in ("upper", "middle", "lower")}
+        if all(level in DANGER_SCALE for level in levels.values()):
+            days[entry["valid_day"]] = levels
+    if not days:
+        raise ValueError("avalanche.org returned no forecast")
+    return {**days, "expires": _iso(parse_time(payload.get("expires_time")))}
+
+
+def fetch_forecast(context):
+    return normalize_forecast(_get(AVALANCHE_FORECAST, context, params={"type": "forecast", "center_id": "SAC",
+                                                                         "zone_id": AVALANCHE_ZONE}))
+
+
+def valid_forecast(data):
+    return isinstance(data, dict) and isinstance(data.get("current") or data.get("tomorrow"), dict)
+
+
+def normalize_snotel(payload):
+    """Each station's newest daily snow depth and its change on the day before, in centimetres."""
+    stations = []
+    for entry in payload if isinstance(payload, list) else []:
+        name = SNOTEL_STATIONS.get(entry.get("stationTriplet")) if isinstance(entry, dict) else None
+        for series in (entry.get("data") if name else None) or []:
+            element = (series.get("stationElement") or {}).get("elementCode") if isinstance(series, dict) else None
+            values = [(str(v.get("date"))[:10], v.get("value")) for v in series.get("values") or []
+                      if isinstance(v, dict) and isinstance(v.get("value"), (int, float))] if element == "SNWD" else []
+            if not values:
+                continue
+            values.sort()
+            day, depth = values[-1]
+            change = depth - values[-2][1] if len(values) > 1 else None
+            stations.append({"name": name, "day": day, "depth_cm": round(depth * INCH_CM),
+                             "change_cm": None if change is None else round(change * INCH_CM)})
+    if not stations:
+        raise ValueError("SNOTEL returned no snow depth")
+    order = list(SNOTEL_STATIONS.values())
+    return {"stations": sorted(stations, key=lambda station: order.index(station["name"]))}
+
+
+def fetch_snotel(today, context):
+    params = {"stationTriplets": ",".join(SNOTEL_STATIONS), "elements": "SNWD", "duration": "DAILY",
+              "beginDate": (today - timedelta(days=4)).isoformat(), "endDate": today.isoformat()}
+    return normalize_snotel(_get(SNOTEL, context, params=params))
+
+
+def valid_snotel(data):
+    return isinstance(data, dict) and isinstance(data.get("stations"), list) and bool(data["stations"])
+
+
+def snow_map_urls(now):
+    """NOHRSC's snow-depth map for today (UTC) and the two days before, newest first: one map a day,
+    named by its date, published some hours into it."""
+    today = now.astimezone(timezone.utc).date()
+    return [NOHRSC_MAP.format(month=f"{day:%Y%m}", day=f"{day:%Y%m%d}")
+            for day in (today - timedelta(days=back) for back in range(3))]
+
+
+def safe_snow_map(value):
+    url = str(value or "").strip()
+    return url if _NOHRSC.match(url) else None
+
+
+def snow_season(now):
+    """What to say when the centre issues no rating: the season has not begun (August to December)
+    or is over."""
+    return "雪季未开始" if now.month >= 8 else "雪季已结束"
