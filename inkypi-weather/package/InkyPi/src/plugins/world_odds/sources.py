@@ -68,6 +68,8 @@ FED_ORDER = ("降息>25", "降息25", "维持", "加息25", "加息>25")
 # for CPI the threshold the market is least sure of (nearest even odds).
 SPARK_SERIES = ("KXFEDDECISION", "KXCPIYOY")
 SPARK_DAYS = 30
+# An untraded market's bid and ask count as its price when they are no further apart than this.
+QUOTE_WIDTH = 0.10
 KALSHI_TICKER = re.compile(r"[A-Z0-9][A-Z0-9.\-]{2,63}")
 
 
@@ -285,12 +287,25 @@ def lead_and_categories(events):
 # --- Kalshi ----------------------------------------------------------------------------------------
 
 def _kalshi_price(market):
-    """A market's chance: its last trade, else the middle of its bid and ask."""
+    """A market's chance: its last trade, else the middle of its bid and ask; None without a price.
+
+    Kalshi reports a market that has never traded with a last price of 0 (its lowest real price
+    is one cent), which is no price rather than a 0% chance: a deep rung of a ladder nobody has
+    needed to trade is quoted 0.99 bid / 1.00 ask. Such a market is read from its quote when the
+    two sides are close enough to be a price (an empty side reads 0 or 1), and has none otherwise."""
     last = _float(market.get("last_price_dollars"), -1)
-    if last >= 0:
+    if 0 < last <= 1:
         return last
     bid, ask = _float(market.get("yes_bid_dollars"), -1), _float(market.get("yes_ask_dollars"), -1)
-    return (bid + ask) / 2 if bid >= 0 and ask >= 0 else None
+    if not (0 <= bid <= ask <= 1) or ask - bid > QUOTE_WIDTH:
+        return None
+    return (bid + ask) / 2
+
+
+def _kalshi_change(market, price):
+    """A market's move since its previous price; 0 where it had none (Kalshi reports that as 0 too)."""
+    previous = _float(market.get("previous_price_dollars"), -1)
+    return price - previous if 0 < previous <= 1 else 0.0
 
 
 def median_of_thresholds(markets):
@@ -343,8 +358,7 @@ def normalize_kalshi_event(event, kind):
             label = FED_OUTCOMES.get(str(market.get("yes_sub_title") or ""))
             price = _kalshi_price(market)
             if label and price is not None:
-                previous = _float(market.get("previous_price_dollars"), price)
-                outcomes[label] = {"chance": price, "change": price - previous, "ticker": _ticker(market)}
+                outcomes[label] = {"chance": price, "change": _kalshi_change(market, price), "ticker": _ticker(market)}
         if not outcomes:
             return None
         return {**base, "outcomes": [{"name": name, **outcomes[name]} for name in FED_ORDER if name in outcomes]}
@@ -352,7 +366,7 @@ def normalize_kalshi_event(event, kind):
         price = _kalshi_price(markets[0]) if markets else None
         if price is None:
             return None
-        return {**base, "chance": price, "change": price - _float(markets[0].get("previous_price_dollars"), price)}
+        return {**base, "chance": price, "change": _kalshi_change(markets[0], price)}
     if any(market.get("strike_type") == "between" for market in markets):
         # Mutually exclusive ranges: the likeliest one.
         ranged = [market for market in markets if market.get("strike_type") == "between"

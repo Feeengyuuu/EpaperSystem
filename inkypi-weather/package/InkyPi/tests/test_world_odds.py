@@ -423,3 +423,32 @@ def test_every_board_row_finds_its_mark_whether_the_page_owns_it_or_shares_it():
     assert render.SHARED_MARKS <= set(render.ROW_MARKS.values())
     assert all(render._logo_file(name).parent == render.SOURCE_LOGO_DIR for name in render.SHARED_MARKS)
     assert render._logo_file("kalshi").parent == render.ASSETS / "logos"
+
+
+def _rung(strike, last, bid, ask, previous="0.0000"):
+    return {"strike_type": "greater", "floor_strike": strike, "last_price_dollars": last, "yes_bid_dollars": bid,
+            "yes_ask_dollars": ask, "previous_price_dollars": previous, "ticker": f"KXBTCD-T{strike}"}
+
+
+def test_a_ladder_rung_that_never_traded_is_read_from_its_quote_not_as_zero():
+    # Kalshi's Bitcoin ladder on 2026-12-10: the deep rungs had never traded (last 0) and stood at 0.99 bid.
+    ladder = sources.normalize_kalshi_event({"sub_title": "On Dec 10, 2026 at 4pm EST", "markets": [
+        _rung(38599.99, "0.0000", "0.9900", "1.0000"), _rung(46699.99, "0.9900", "0.9900", "1.0000"),
+        _rung(47099.99, "0.9700", "0.9700", "0.9800"), _rung(47499.99, "0.3900", "0.3800", "0.3900"),
+        _rung(48299.99, "0.0100", "0.0000", "0.0100"), _rung(48699.99, "0.0000", "0.0000", "0.0100"),
+        _rung(60000.0, "0.0000", "0.0000", "1.0000"), _rung(61000.0, "0.0000", "0.2000", "0.9000")]}, "btc")
+
+    assert ladder["ladder"] == [[38599.99, pytest.approx(0.995)], [46699.99, 0.99], [47099.99, 0.97], [47499.99, 0.39],
+                                [48299.99, 0.01], [48699.99, pytest.approx(0.005)]]
+    assert 47099.99 < ladder["median"] < 47499.99
+    # Without a trade or a quote there is no price: the rung is left out and a yes/no row is not drawn.
+    assert sources.normalize_kalshi_event({"markets": [_rung(1, "0.0000", "0.0000", "1.0000")]}, "yes") is None
+    assert sources.normalize_kalshi_event({"markets": [{"last_price_dollars": "0.0000"}]}, "yes") is None
+
+
+def test_a_market_without_a_previous_price_has_not_moved():
+    fresh = sources.normalize_kalshi_event({"markets": [_rung(1, "0.3000", "0.2900", "0.3100")]}, "yes")
+    moved = sources.normalize_kalshi_event({"markets": [_rung(1, "0.3000", "0.2900", "0.3100", "0.2500")]}, "yes")
+
+    assert (fresh["chance"], fresh["change"]) == (0.3, 0.0)
+    assert moved["change"] == pytest.approx(0.05)
