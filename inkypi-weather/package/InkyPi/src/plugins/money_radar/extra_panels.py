@@ -1,6 +1,7 @@
 """What Money Radar's rotating feeds draw (extras.py says whose turn it is), in the yield-curve
-card's place: the VIX futures curve under the day's put/call ratios, or China's five indices over
-the yuan's central parity, each index led by its exchange's mark. And in the holdings card's right
+card's place: the VIX futures curve under the day's put/call ratios, China's five indices over
+the yuan's central parity, each index led by its exchange's mark, or the household numbers
+(household_card.py). And in the holdings card's right
 half, in turn with the holdings news: r/wallstreetbets' most mentioned tickers, each led by its
 company's logo. Every figure is ink; colour is on the bars, dots, lines and logos.
 """
@@ -228,8 +229,19 @@ def draw_list(canvas, loaded, left, right, top):
     _chatter(canvas, loaded, left, right, top + LIST_PITCH)
 
 
-CARDS = {"volatility": _volatility, "china": _china}
+def _household(canvas, loaded, now, payload=None):
+    from . import household_card
+
+    household_card.draw(canvas, loaded, now, payload)
 
 
-def draw_card(canvas, panel, loaded, now):
-    CARDS[panel](canvas, loaded, now)
+CARDS = {"volatility": _volatility, "china": _china, "household": _household}
+
+
+def draw_card(canvas, panel, loaded, now, payload=None):
+    """``panel``'s card; the household card also reads the page's payload (it leaves out what a
+    macro tile already shows)."""
+    if panel == "household":
+        _household(canvas, loaded, now, payload)
+    else:
+        CARDS[panel](canvas, loaded, now)

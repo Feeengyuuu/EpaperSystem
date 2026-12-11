@@ -682,7 +682,7 @@ def _news(canvas, items, now, left, right, top, rows):
 
 def _rotating_card(canvas, panel, payload, now):
     from .extra_panels import draw_card
-    draw_card(canvas, panel, payload.get("extras"), now)
+    draw_card(canvas, panel, payload.get("extras"), now, payload)
 
 
 def _weekday_date(day):
@@ -921,7 +921,7 @@ def render_page(dimensions, payload, settings, now):
     _fx_tile(canvas, payload, TILES[0])
     _crypto_tiles(canvas, payload)
     _yield_tile(canvas, payload, TILES[3])
-    # The yield curve's card takes turns with the VIX futures curve and China's markets (the
+    # The yield curve's card takes turns with the VIX futures curve, China's markets and the household numbers (the
     # 10-year card above keeps the curve's other points whichever is up).
     card = extras.shown_panel(payload.get("extras"), now)
     if card == "curve":

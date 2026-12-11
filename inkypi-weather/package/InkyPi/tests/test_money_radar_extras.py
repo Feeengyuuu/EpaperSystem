@@ -11,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from plugins.base_plugin.render_provenance import SourceProvenance  # noqa: E402
-from plugins.money_radar import extra_panels, extras, sources  # noqa: E402
+from plugins.money_radar import extra_panels, extras, household, sources  # noqa: E402
 from plugins.money_radar import money_radar as money_module  # noqa: E402
 from plugins.money_radar import render as money_render  # noqa: E402
 from plugins.money_radar.money_radar import MoneyRadar  # noqa: E402
@@ -78,6 +78,35 @@ CHATTER = {"count": 600, "pages": 6, "current_page": 1, "results": [
     {"rank": 6, "ticker": "MU", "name": "Micron", "mentions": 198, "upvotes": 100, "rank_24h_ago": 7, "mentions_24h_ago": 90}]}
 
 
+# The household feeds, cut down from their replies of 2026-12-10.
+# www.freddiemac.com/pmms/docs/PMMS_history.csv, its last bytes: the first line is cut mid-row.
+PMMS_TAIL = ("1/5/2026,7.18,,6.57,,,,,\n11/25/2026,7.21,,6.54,,,,,\n12/3/2026,7.21,,6.5,,,,,\n"
+             "12/10/2026,7.23,,6.51,,,,,\n")
+# www.treasurydirect.gov/TA_WS/securities/auctioned?format=json&type=Bill (100 fields a row).
+TBILLS = [
+    {"type": "Bill", "securityTerm": "4-Week", "issueDate": "2026-12-15T00:00:00", "highRate": "4.105", "investmentRate": "4.175"},
+    {"type": "Bill", "securityTerm": "8-Week", "issueDate": "2026-12-15T00:00:00", "highRate": "4.200", "investmentRate": "4.286"},
+    {"type": "Bill", "securityTerm": "13-Week", "issueDate": "2026-12-10T00:00:00", "highRate": "4.255", "investmentRate": "4.361"},
+    {"type": "Bill", "securityTerm": "26-Week", "issueDate": "2026-12-10T00:00:00", "highRate": "4.390", "investmentRate": ""},
+    {"type": "Bill", "securityTerm": "4-Week", "issueDate": "2026-12-08T00:00:00", "highRate": "4.100", "investmentRate": "4.170"},
+    {"type": "Bill", "securityTerm": "13-Week", "issueDate": "2026-12-03T00:00:00", "highRate": "4.220", "investmentRate": "4.325"},
+    {"type": "Note", "securityTerm": "2-Year", "issueDate": "2026-12-01T00:00:00", "highRate": "4.9"}, "junk"]
+# www.chinamoney.com.cn/ags/ms/cm-u-bk-currency/LprHis (newest first).
+LPR = {"records": [{"5Y": "3.50", "1Y": "3.00", "showDateCN": "2026-11-20"},
+                   {"5Y": "3.60", "1Y": "3.00", "showDateCN": "2026-10-20"}, {"5Y": "x", "1Y": "3.00", "showDateCN": "bad"}]}
+# www.boc.cn/sourcedb/whpj/: the board's rows (currency, 现汇买入, 现钞买入, 现汇卖出, 现钞卖出, 折算价, date, time).
+BOC_BOARD = ("<table><tr data-currency='新台币'> <td>新台币</td> <td></td> <td>19.38</td> <td></td> <td>21.24</td> "
+             "<td>20.22</td> <td class=\"pjrq\">2026/12/11 08:40:28</td> <td>08:40:28</td> </tr>\n"
+             "<tr data-currency='美元'> <td>美元</td> <td>666.85</td> <td>666.85</td> <td>669.66</td> <td>669.66</td> "
+             "<td>670.53</td> <td class=\"pjrq\">2026/12/11 08:40:28</td> <td>08:40:28</td> </tr></table>")
+# datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_WEB_YJ_JH (newest first).
+CN_FUEL = {"result": {"data": [
+    {"DIM_DATE": "2026-11-27 00:00:00", "CITYNAME": "北京", "V92": 8.02, "V95": 8.54, "ZDE92": -0.35},
+    {"DIM_DATE": "2026-11-13 00:00:00", "CITYNAME": "北京", "V92": 8.37, "ZDE92": -0.52}]}, "success": True}
+# hq.sinajs.cn/list=gds_AUTD (GB18030; last, -, bid, ask, high, low, time, previous settlement, open, ...).
+AU_TD = 'var hq_str_gds_AUTD="800.21,0,800.21,801.24,823.12,798.60,02:19:04,811.37,811.20,10982,1.00,3.00,2026-12-11,黄金延期";\n'
+
+
 def _context():
     return money_module.TaskContext.never_cancelled(deadline_monotonic=1e12)
 
@@ -94,6 +123,12 @@ def _all_extras():
         "cn_indices": _result(extras.normalize_cn_indices(CN_INDICES)),
         "parity": _result(extras.normalize_parity(PARITY)),
         "chatter": _result(extras.normalize_chatter(CHATTER)),
+        "pmms": _result(household.normalize_pmms(PMMS_TAIL)),
+        "tbills": _result(household.normalize_tbills(TBILLS)),
+        "lpr": _result(household.normalize_lpr(LPR)),
+        "boc_usd": _result(household.normalize_boc_usd(BOC_BOARD)),
+        "cn_fuel": _result(household.normalize_cn_fuel(CN_FUEL)),
+        "au_td": _result(household.normalize_au_td(AU_TD)),
     }
 
 
@@ -215,13 +250,13 @@ def test_the_yield_curve_card_takes_turns_every_three_hours():
     moments = [NOW + timedelta(seconds=step * extras.SLOT_SECONDS) for step in range(6)]
     scheduled = [extras.slot_panel(moment) for moment in moments]
 
-    assert extras.SLOT_A == ("curve", "volatility", "china")
+    assert extras.SLOT_A == ("curve", "volatility", "china", "household")
     first = extras.SLOT_A.index(scheduled[0])
-    assert scheduled == [extras.SLOT_A[(first + step) % 3] for step in range(6)]
+    assert scheduled == [extras.SLOT_A[(first + step) % 4] for step in range(6)]
     assert extras.slot_panel(moments[0] + timedelta(minutes=30)) in (scheduled[0], scheduled[1])
     # Of the lists that shared the holdings card for a day, only the retail chatter is kept: it
     # takes turns with the holdings news.
-    assert extras.FEEDS == ("put_call", "vix_curve", "cn_indices", "parity", "chatter")
+    assert extras.FEEDS == ("put_call", "vix_curve", "cn_indices", "parity", "chatter", *household.FEEDS)
     assert extras.SLOT_B == ("chatter", "news") and not hasattr(extras, "fetch_wire")
     assert [extras.list_panel(moment) for moment in moments[:4]] in (["chatter", "news"] * 2, ["news", "chatter"] * 2)
 
@@ -295,8 +330,11 @@ def test_a_panel_without_its_data_gives_its_turn_to_the_next(monkeypatch):
     _schedule(monkeypatch, "china")
 
     assert extras.shown_panel(full, NOW) == "china"
-    # Without the indices the yield curve keeps the card.
-    assert extras.shown_panel({**full, "cn_indices": _result({}, "unavailable")}, NOW) == "curve"
+    # Without the indices the turn passes to the next card that has its data: the household
+    # numbers, and without those the yield curve.
+    assert extras.shown_panel({**full, "cn_indices": _result({}, "unavailable")}, NOW) == "household"
+    markets_only = {name: result for name, result in full.items() if name not in household.FEEDS}
+    assert extras.shown_panel({**markets_only, "cn_indices": _result({}, "unavailable")}, NOW) == "curve"
     # Nothing at all: the page is the one it was.
     assert extras.shown_panel({}, NOW) == "curve"
     _schedule(monkeypatch, "volatility")
@@ -388,6 +426,9 @@ def test_a_failing_feed_keeps_its_last_reading_and_waits_before_its_next_try(mon
     monkeypatch.setitem(extras.FRESH_SECONDS, "chatter", 86400)
     book = _book(tmp_path)
     moment = _slot_time("china")
+    # China's markets keep the card for the whole test (three hours on, the next card's feeds
+    # would be the ones on show).
+    _schedule(monkeypatch, "china")
     for step in range(len(extras.FEEDS)):
         extras.load(book, moment + timedelta(minutes=step), allow_network=True, context=_context())
     _fetchers(monkeypatch, calls, failing=("cn_indices",))
@@ -653,8 +694,8 @@ def test_the_page_draws_each_turn_of_the_yield_curve_card(mode):
         image = money_render.render_page((800, 480), payload, {"_inkypi_theme": {"mode": mode}}, moment)
         assert image.size == (800, 480)
         seen.add(image.crop(money_render.CURVE_CARD).tobytes())
-    # Three cards take turns.
-    assert len(seen) == 3
+    # Four cards take turns.
+    assert len(seen) == 4
 
 
 def test_a_refresh_reads_each_feeds_kept_file_once(monkeypatch, tmp_path):
@@ -679,3 +720,88 @@ def test_a_refresh_reads_each_feeds_kept_file_once(monkeypatch, tmp_path):
                          context=_context())
     assert {reads[name] for name in extras.FEEDS} == {1}
     assert {result["state"] for result in cached.values()} <= {"fresh_cache", "stale_cache", "unavailable"}
+
+
+# --- the household numbers ---------------------------------------------------------------------
+
+def test_the_household_feeds_read_their_publishers_replies():
+    assert household.normalize_pmms(PMMS_TAIL) == {"date": "2026-12-10", "rate": 7.23, "previous": 7.21, "rate15": 6.51}
+    bills = household.normalize_tbills(TBILLS)
+    # Each term's newest auction as its investment rate (the high rate where that is missing), with the one before.
+    assert [(bill["label"], bill["rate"], bill["previous"]) for bill in bills["bills"]] == [
+        ("4周", 4.175, 4.17), ("13周", 4.361, 4.325), ("26周", 4.39, None)]
+    assert household.normalize_lpr(LPR) == {"date": "2026-11-20", "one": 3.0, "five": 3.5, "one_before": 3.0,
+                                            "five_before": 3.6}
+    assert household.normalize_boc_usd(BOC_BOARD) == {"date": "2026-12-11", "buy": 666.85, "sell": 669.66}
+    assert household.normalize_cn_fuel(CN_FUEL) == {"date": "2026-11-27", "city": "北京", "price": 8.02, "change": -0.35}
+    assert household.normalize_au_td(AU_TD) == {"date": "2026-12-11", "price": 800.21, "previous": 811.37}
+    for name, reading in _all_extras().items():
+        if name in household.FEEDS:
+            assert household.VALID[name](reading["data"]), name
+            assert not household.VALID[name]({}), name
+
+
+@pytest.mark.parametrize("normalize, reply", [
+    (household.normalize_pmms, "date,pmms30\n"), (household.normalize_tbills, [{"type": "Note"}]),
+    (household.normalize_lpr, {"records": []}), (household.normalize_cn_fuel, {"result": None}),
+    (household.normalize_au_td, 'var hq_str_gds_AUTD="";'),
+    # A board whose dollar row lost a price, or whose prices are crossed, is refused rather than guessed at.
+    (household.normalize_boc_usd, BOC_BOARD.replace("<td>669.66</td> <td>669.66</td>", "<td></td> <td>669.66</td>")),
+    (household.normalize_boc_usd, BOC_BOARD.replace("<td>666.85</td> <td>666.85</td>", "<td>766.85</td> <td>666.85</td>")),
+    (household.normalize_boc_usd, "<html>maintenance</html>")])
+def test_a_household_reply_without_its_figure_is_refused(normalize, reply):
+    with pytest.raises(ValueError):
+        normalize(reply)
+
+
+def test_the_mortgage_survey_is_asked_for_its_last_bytes_only():
+    asked = []
+
+    def get(url, _context, **options):
+        asked.append((url, options))
+        return PMMS_TAIL
+
+    assert household.fetch_pmms(get, _context())["rate"] == 7.23
+    assert asked[0][0] == household.PMMS_URL and asked[0][1]["headers"]["Range"] == "bytes=-1024"
+    assert asked[0][1]["max_bytes"] == household.PMMS_MAX_BYTES
+
+
+def test_the_household_card_takes_its_turn_with_three_rows_and_each_missing_feed_only_loses_its_row(monkeypatch):
+    _schedule(monkeypatch, "household")
+    full = _all_extras()
+    assert extras.shown_panel(full, NOW) == "household"
+    three = {name: full[name] for name in ("lpr", "cn_fuel", "au_td")}
+    assert extras.shown_panel(three, NOW) == "household"
+    assert extras.shown_panel({name: full[name] for name in ("lpr", "au_td")}, NOW) == "curve"
+
+    canvas, drawn = _recording_canvas(monkeypatch)
+    extra_panels.draw_card(canvas, "household", full, NOW, {"macro": {"data": {}}})
+    texts = [text for _x, _y, text in drawn]
+    assert texts[0] == "家用行情"
+    assert [text for text in texts if text in ("30年房贷", "国库券", "LPR", "中行美元", "北京92#汽油", "上海金T+D")] == [
+        "30年房贷", "国库券", "LPR", "中行美元", "北京92#汽油", "上海金T+D"]
+    assert {"7.23", "4.18", "4.36", "4.39", "3.00%", "3.50%", "666.85", "669.66", "8.02", "800.21"} <= set(texts)
+    # Labels and figures are ink; only the changes wear their direction's colour.
+    tones = dict(zip(texts, canvas.tones))
+    assert (tones["0.02"], tones["0.35"], tones["11.16"]) == ("up", "down", "down")
+    assert all(tones[text] == "ink" for text in ("30年房贷", "7.23", "8.02", "800.21", "666.85"))
+
+    # A feed that failed leaves only its own row out.
+    canvas, drawn = _recording_canvas(monkeypatch)
+    extra_panels.draw_card(canvas, "household", {**full, "boc_usd": _result({}, "unavailable")}, NOW, {})
+    texts = [text for _x, _y, text in drawn]
+    assert "中行美元" not in texts and {"30年房贷", "国库券", "LPR", "北京92#汽油", "上海金T+D"} <= set(texts)
+
+    # With FRED's mortgage rate on a macro tile the survey's row stays out.
+    canvas, drawn = _recording_canvas(monkeypatch)
+    extra_panels.draw_card(canvas, "household", full, NOW, {"macro": {"data": {"mortgage30": {"value": 7.23}}}})
+    assert "30年房贷" not in [text for _x, _y, text in drawn]
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_the_household_card_keeps_its_rows_inside_the_card(monkeypatch, mode):
+    canvas, drawn = _recording_canvas(monkeypatch, mode)
+    extra_panels.draw_card(canvas, "household", _all_extras(), NOW, {})
+    left, top, right, bottom = money_render.CURVE_CARD
+    assert all(left < x < right and top < y < bottom for x, y, _text in drawn)
+    assert max(y for _x, y, _text in drawn) <= bottom - 10

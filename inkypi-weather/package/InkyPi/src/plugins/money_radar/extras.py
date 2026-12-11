@@ -1,8 +1,9 @@
 """Money Radar's rotating feeds: small keyless extras that take turns on the yield-curve card.
 
 The card takes turns with CBOE's positioning (the VIX futures curve under the day's put/call
-ratios) and China's markets (five indices and the yuan's central parity), moving on one place
-every SLOT_SECONDS; a panel without its data gives its turn to the next. The central parity also
+ratios), China's markets (five indices and the yuan's central parity) and the household numbers
+(household.py: mortgage, bill, loan prime and posted dollar rates, petrol and gold), moving on one
+place every SLOT_SECONDS; a panel without its data gives its turn to the next. The central parity also
 stands on the dollar/yuan card. The holdings card's right half takes turns, on the same clock,
 between the holdings news and r/wallstreetbets' most mentioned tickers, each with its logo. (For a
 day it also took turns with a market wire, the week's releases and IPO pricings; the owner did not
@@ -27,6 +28,7 @@ from plugins.base_plugin.source_book import CLOCK_SKEW_SECONDS, LIVE, Source
 from utils.http_client import HttpClientError, HttpStatusError, get_http_client
 from utils.safe_image import ImageLimits, safe_open_image
 
+from . import household
 from .sources import REQUEST_TIMEOUT, USER_AGENT, _finite, parse_time
 
 
@@ -35,20 +37,21 @@ SHANGHAI = ZoneInfo("Asia/Shanghai")
 HOUR = 3600
 # What takes turns on the yield-curve card, one place on every SLOT_SECONDS.
 SLOT_SECONDS = 3 * HOUR
-SLOT_A = ("curve", "volatility", "china")
+SLOT_A = ("curve", "volatility", "china", "household")
 # And in the holdings card's right half ("news" is the holdings' own news).
 SLOT_B = ("chatter", "news")
 ALWAYS_READY = frozenset({"curve", "news"})
 # The feeds each panel reads (the first is the one it cannot do without); the parity is also on
 # the dollar/yuan card whatever the slots show.
-PANEL_FEEDS = {"volatility": ("vix_curve", "put_call"), "china": ("cn_indices", "parity"), "chatter": ("chatter",)}
+PANEL_FEEDS = {"volatility": ("vix_curve", "put_call"), "china": ("cn_indices", "parity"), "chatter": ("chatter",),
+               "household": household.FEEDS}
 ALWAYS_SHOWN = ("parity",)
-FEEDS = ("put_call", "vix_curve", "cn_indices", "parity", "chatter")
+FEEDS = ("put_call", "vix_curve", "cn_indices", "parity", "chatter", *household.FEEDS)
 # How long each reading is current, and how long a kept one may still be shown.
 FRESH_SECONDS = {"put_call": 6 * HOUR, "vix_curve": 6 * HOUR, "cn_indices": HOUR, "parity": 6 * HOUR,
-                 "chatter": 2 * HOUR}
+                 "chatter": 2 * HOUR, **household.FRESH_SECONDS}
 USABLE_SECONDS = {"put_call": 6 * 86400, "vix_curve": 6 * 86400, "cn_indices": 4 * 86400, "parity": 6 * 86400,
-                  "chatter": 2 * 86400}
+                  "chatter": 2 * 86400, **household.USABLE_SECONDS}
 # A feed that is not on show is refreshed no more often than this; one that failed waits this long.
 HIDDEN_FRESH_SECONDS = 3 * HOUR
 RETRY_SECONDS = 2 * HOUR
@@ -336,6 +339,32 @@ def rank_move(row):
     return None if not before else before - row["rank"]
 
 
+# --- The household numbers (household.py), each a feed of its own ---------------------------
+
+def fetch_pmms(_now, context):
+    return household.fetch_pmms(_get, context)
+
+
+def fetch_tbills(_now, context):
+    return household.fetch_tbills(_get, context)
+
+
+def fetch_lpr(now, context):
+    return household.fetch_lpr(_get, now, context)
+
+
+def fetch_boc_usd(_now, context):
+    return household.fetch_boc_usd(_get, context)
+
+
+def fetch_cn_fuel(_now, context):
+    return household.fetch_cn_fuel(_get, context)
+
+
+def fetch_au_td(_now, context):
+    return household.fetch_au_td(_get, context)
+
+
 # --- Whose turn it is --------------------------------------------------------------------------
 
 def slot_index(now):
@@ -357,6 +386,8 @@ def panel_ready(panel, loaded, now):
     """Whether ``panel`` has what it needs to be drawn now."""
     if panel in ALWAYS_READY:
         return True
+    if panel == "household":
+        return len(household.ready_rows(lambda name: feed_data(loaded, name))) >= household.MIN_ROWS
     data = feed_data(loaded, PANEL_FEEDS[panel][0])
     if panel == "volatility":
         return valid_vix_curve(data)
@@ -435,6 +466,8 @@ def _sources(read, now, state):
         fetch = globals()[f"fetch_{name}"]
         return source(name, lambda context: fetch(now, context, known, missed), validate)
 
+    home = {name: source(name, lambda context, name=name: globals()[f"fetch_{name}"](now, context),
+                         household.VALID[name]) for name in household.FEEDS}
     return {
         "put_call": dated("put_call", valid_put_call),
         "vix_curve": dated("vix_curve", valid_vix_curve),
@@ -443,6 +476,7 @@ def _sources(read, now, state):
         "chatter": source("chatter", lambda context: fetch_chatter(context, _kept(read, source("chatter", None,
                                                                                                valid_chatter))),
                           valid_chatter),
+        **home,
     }
 
 
