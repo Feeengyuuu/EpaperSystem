@@ -1,5 +1,6 @@
 """环球此刻 (Planet Now): its feeds' parsers, the satellite crop, the rain check and the page."""
 
+import io
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -285,6 +286,118 @@ def test_the_whole_earth_is_cut_from_the_black_of_space():
     assert disc.getpixel((31, 31)) == (30, 90, 170, 255)
     assert disc.getpixel((4, 31))[3] == 255 and disc.getpixel((4, 31))[:3] != (0, 0, 0)
     assert render._earth_disc(None, 62) is None
+
+
+def test_himawari_is_asked_for_its_newest_whole_disc(monkeypatch):
+    from types import SimpleNamespace
+
+    from runtime.refresh_contracts import TaskContext
+
+    asked = []
+    shot = io.BytesIO()
+    Image.new("RGB", (550, 550), (20, 60, 120)).save(shot, format="PNG")
+
+    def request_json(_method, url, **kwargs):
+        asked.append((url, kwargs["max_bytes"]))
+        return SimpleNamespace(data={"date": "2026-12-11 00:10:00", "file": "PI_H09_20261211_0010_TRC_FLDK_R10_PGPFD.png"})
+
+    def request_bytes(_method, url, **kwargs):
+        asked.append((url, kwargs["max_bytes"]))
+        return SimpleNamespace(data=shot.getvalue(), headers={})
+
+    monkeypatch.setattr(sources, "get_http_client", lambda: SimpleNamespace(request_json=request_json,
+                                                                           request_bytes=request_bytes))
+    data = sources.fetch_himawari(TaskContext.never_cancelled(deadline_monotonic=10 ** 9))
+
+    assert asked == [(sources.HIMAWARI_LATEST_URL, 4096),
+                     ("https://himawari8-dl.nict.go.jp/himawari8/img/D531106/1d/550/2026/12/11/001000_0_0.png", 1024 * 1024)]
+    assert data["taken_at"] == "2026-12-11T00:10:00+00:00" and sources.valid_himawari(data)
+    assert sources.decode_image(data["image"]).size == (140, 140)
+    assert not sources.valid_himawari({"image": data["image"]})
+
+
+def test_himawaris_disc_is_shown_only_in_asias_daylight_and_while_recent():
+    noon, midnight = datetime(2026, 12, 11, 3, 0, tzinfo=timezone.utc), datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    # Local noon under the satellite lights nearly the whole disc (the December Sun stands south);
+    # its midnight nearly none; the terminator crosses the middle about six hours either side.
+    assert sources.himawari_lit(noon) > 0.9 > sources.HIMAWARI_MIN_LIT > 0.1 > sources.himawari_lit(midnight)
+    assert 0.4 < sources.himawari_lit(datetime(2026, 12, 10, 21, 0, tzinfo=timezone.utc)) < 0.6
+    kept = {"image": "x", "taken_at": noon.isoformat()}
+    assert sources.himawari_shown(kept, noon.replace(minute=40))
+    assert not sources.himawari_shown(kept, noon.replace(hour=6))  # older than two hours
+    assert not sources.himawari_shown({"image": "x", "taken_at": midnight.isoformat()}, midnight)
+    assert not sources.himawari_shown({}, noon) and not sources.himawari_shown({"image": "x", "taken_at": "?"}, noon)
+    assert not sources.himawari_shown({"taken_at": noon.isoformat()}, noon)
+
+
+def test_the_whole_earth_takes_turns_between_asia_and_the_americas(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from plugins.planet_now import planet_now
+    from runtime.refresh_contracts import TaskContext
+
+    disc = sources.encode_jpeg(Image.new("RGB", (140, 140), (20, 60, 120)))
+    kept, asked = {"epic": {"image": disc, "date": "2026-12-08"}}, {}
+
+    def book_load(source, *_args, **_kwargs):
+        asked[source.name] = source
+        return {"data": kept.get(source.name, {})}
+
+    plugin = planet_now.PlanetNow({"id": "planet_now"})
+    monkeypatch.setattr(plugin, "_book", lambda: SimpleNamespace(load=book_load))
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(planet_now, "combined_provenance", lambda _: {})
+    monkeypatch.setattr(planet_now, "load_thumbnails", lambda *_args, **_kwargs: {})
+    context = TaskContext.never_cancelled(deadline_monotonic=10 ** 9)
+
+    def turn(now):
+        return plugin._refresh({}, now, allow_network=True, context=context)[0]["earth_disc"]
+
+    noon = datetime(2026, 12, 11, 3, 0, tzinfo=timezone.utc)
+    assert turn(noon) == "epic" and asked["himawari"].fetch is sources.fetch_himawari
+    assert (asked["himawari"].fresh_seconds, asked["himawari"].usable_seconds) == (1800, 7200)
+    kept["himawari"] = {"image": disc, "taken_at": noon.isoformat()}
+    turns = {turn(noon.replace(minute=minute)) for minute in (0, 23, 46)}
+    assert turns == {"himawari", "epic"}
+    del kept["epic"]
+    assert {turn(noon.replace(minute=minute)) for minute in (0, 23, 46)} == {"himawari"}
+    # By night in Asia the visible-light feed is not asked at all, and a kept dark disc is not drawn.
+    midnight = datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc)
+    kept["himawari"] = {"image": disc, "taken_at": midnight.isoformat()}
+    assert turn(midnight) == "epic" and asked["himawari"].fetch is None
+    assert "himawari" not in planet_now.CORE_FEEDS
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_each_whole_earth_is_cut_round_and_labelled_with_its_side_and_source(monkeypatch, mode):
+    shot = Image.new("RGB", (140, 140), (0, 0, 0))
+    ImageDraw.Draw(shot).rectangle((70, 0, 139, 139), fill=(40, 110, 200))  # the western half in the dark
+    payload = _payload()
+    payload["himawari"] = {"data": {"image": sources.encode_jpeg(shot), "taken_at": "2026-12-11T00:10:00+00:00"}}
+    settings = {"_inkypi_theme": {"mode": mode}}
+    now = datetime(2026, 12, 10, 16, 36, tzinfo=sources.PACIFIC)
+    chips, original = [], render._chip
+    monkeypatch.setattr(render, "_chip", lambda canvas, xy, text, **kwargs: chips.append(text) or original(
+        canvas, xy, text, **kwargs))
+
+    americas = render.render_page((800, 480), payload, settings, now, {})
+    payload["earth_disc"] = "himawari"
+    asia = render.render_page((800, 480), payload, settings, now, {})
+
+    # The capture time is the reader's own (16:10 Pacific for 00:10 UTC); NICT and EPIC are credited.
+    assert "美洲 10/23 · EPIC" in chips and "亚太 16:10 · NICT" in chips
+    left, top, right, bottom = render.CARDS["earth"]
+    corner = (right - 8 - 8 - 62, bottom - 6 - 18 - 62)
+    assert americas.crop((*corner, corner[0] + 62, corner[1] + 62)).tobytes() != asia.crop(
+        (*corner, corner[0] + 62, corner[1] + 62)).tobytes()
+    # The dark half stays part of the round disc: no box round it, the map shows at its corners.
+    disc = render._earth_disc(shot, 62, whole=True)
+    assert disc.size == (62, 62) and disc.getpixel((0, 0))[3] == 0 and disc.getpixel((61, 61))[3] == 0
+    assert disc.getpixel((6, 31))[3] == 255 and max(disc.getpixel((6, 31))[:3]) < 30
+    assert disc.getpixel((55, 31))[3] == 255 and disc.getpixel((55, 31))[2] > 150
+    # A turn given to Himawari without its picture falls back to the Americas.
+    payload["himawari"] = {"data": {}}
+    assert render.render_page((800, 480), payload, settings, now, {}).tobytes() == americas.tobytes()
 
 
 @pytest.mark.parametrize("night", [False, True])

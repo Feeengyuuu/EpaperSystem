@@ -277,13 +277,14 @@ def _paste(canvas, image, xy, mask=None):
     return image.width
 
 
-def _earth_disc(image, side):
+def _earth_disc(image, side, whole=False):
     """EPIC's Earth cropped to its lit disc and scaled to ``side``, transparent outside a smooth
-    circle just inside the limb; None without an image."""
+    circle just inside the limb; None without an image. ``whole`` is a picture whose frame is the
+    disc itself (Himawari's, part of it in the dark): it is cut round as it stands."""
     if image is None:
         return None
     rgb = image.convert("RGB")
-    box = rgb.convert("L").point(lambda value: 255 if value > 24 else 0).getbbox()
+    box = None if whole else rgb.convert("L").point(lambda value: 255 if value > 24 else 0).getbbox()
     if box:
         x0, y0, x1, y1 = box
         middle_x, middle_y, radius = (x0 + x1) / 2, (y0 + y1) / 2, max(x1 - x0, y1 - y0) / 2
@@ -393,15 +394,25 @@ def _earth(canvas, payload):
         text, fill = ((f"{RAIN_RADIUS_KM} km 内无雨", "dry") if coverage < 0.01 else
                       (f"{RAIN_RADIUS_KM} km 内降雨 {coverage:.0%}", "rain"))
         _chip(canvas, (box[2] - 6, box[1] + 6), text, fill=fill, color=(255, 255, 255), anchor="right")
-    # EPIC's whole Earth at the lower right, cut from the black of space and set straight on the map.
-    disc = _earth_disc(decode_image(epic.get("image")), 62)
+    # The whole Earth at the lower right, cut from the black of space and set straight on the map:
+    # Asia and the Pacific from Himawari-9 (NICT) with its local capture time, or the Americas from
+    # EPIC with its day, whichever the refresh chose.
+    himawari = payload.get("himawari", {}).get("data") or {}
+    disc, label = None, ""
+    if payload.get("earth_disc") == "himawari":
+        disc = _earth_disc(decode_image(himawari.get("image")), 62, whole=True)
+        seen = _local_time(himawari.get("taken_at"))
+        label = f"亚太 {seen:%H:%M} · NICT" if seen is not None else "亚太 · NICT"
+    if disc is None:
+        disc = _earth_disc(decode_image(epic.get("image")), 62)
+        when = str(epic.get("date") or "")[5:].replace("-", "/")
+        label = f"美洲 {when} · EPIC" if when else "美洲 · EPIC"
     if disc is not None:
         side = disc.width
         x, y = box[2] - side - 8, box[3] - side - 18
         _paste(canvas, disc, (x, y), disc.getchannel("A"))
-        when = str(epic.get("date") or "")[5:].replace("-", "/")
-        _chip(canvas, (x + side / 2 + 26, box[3] - 18), f"地球全貌 {when}", size=9, fill=(18, 26, 32),
-              color=(255, 255, 255), anchor="right")
+        _chip(canvas, (box[2] - 6, box[3] - 18), label, size=9, fill=(18, 26, 32), color=(255, 255, 255),
+              anchor="right")
 
 
 # --- California's grid ---------------------------------------------------------------------------

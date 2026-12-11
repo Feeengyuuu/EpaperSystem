@@ -71,6 +71,16 @@ EPIC_URL = "https://epic.gsfc.nasa.gov/api/natural"
 EPIC_THUMB = "https://epic.gsfc.nasa.gov/archive/natural/{date:%Y/%m/%d}/thumbs/{image}.jpg"
 # EPIC photographs Earth through the day; the Americas face it near this longitude.
 EPIC_LONGITUDE = -110
+# Himawari-9's full disc over Asia and the Pacific, from NICT's real-time site (true colour from
+# the visible bands, every 10 minutes; the site allows non-commercial use). latest.json names the
+# newest observation in UTC; its 550 px picture is one whole disc, 175 to 480 KB.
+HIMAWARI_LATEST_URL = "https://himawari8-dl.nict.go.jp/himawari8/img/D531106/latest.json"
+HIMAWARI_IMAGE = "https://himawari8-dl.nict.go.jp/himawari8/img/D531106/1d/550/{taken:%Y/%m/%d/%H%M%S}_0_0.png"
+HIMAWARI_LONGITUDE = 140.7
+# The visible bands show nothing of the night side: the disc is asked for, and drawn, only while
+# at least this share of it is in daylight. An older picture than this is not shown as "now".
+HIMAWARI_MIN_LIT = 0.6
+HIMAWARI_MAX_AGE = timedelta(hours=2)
 TRENDS_URL = "https://trends.google.com/trending/rss?geo=US"
 TRENDS_NS = {"ht": "https://trends.google.com/trending/rss"}
 WIKI_FEED_URL = "https://en.wikipedia.org/api/rest_v1/feed/featured/{date:%Y/%m/%d}"
@@ -419,6 +429,40 @@ def fetch_epic(context):
 
 def valid_epic(data):
     return isinstance(data, dict) and bool(data.get("image"))
+
+
+def himawari_lit(moment):
+    """The share of Himawari's disc in daylight at ``moment`` (0 to 1): the Sun's angle from the
+    point under the satellite, on the equator at HIMAWARI_LONGITUDE."""
+    lat, lon = subsolar_point(moment)
+    cosine = math.cos(math.radians(lat)) * math.cos(math.radians(lon - HIMAWARI_LONGITUDE))
+    return (1 + cosine) / 2
+
+
+def himawari_shown(data, now):
+    """Whether the kept Himawari disc is recent and lit enough to stand for the Earth now."""
+    try:
+        taken = datetime.fromisoformat(str((data or {}).get("taken_at")))
+    except (TypeError, ValueError):
+        return False
+    if taken.tzinfo is None or not (data or {}).get("image"):
+        return False
+    return timedelta(minutes=-10) <= now - taken <= HIMAWARI_MAX_AGE and himawari_lit(taken) >= HIMAWARI_MIN_LIT
+
+
+def fetch_himawari(context):
+    latest = _json(HIMAWARI_LATEST_URL, context, max_bytes=4 * 1024)
+    taken = datetime.strptime(str((latest or {}).get("date")), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    response = _bytes(HIMAWARI_IMAGE.format(taken=taken), context, max_bytes=1024 * 1024)
+    image = safe_open_image(io.BytesIO(response.data), limits=_LIMITS).convert("RGB")
+    if image.width != image.height:
+        raise ValueError("Himawari's picture is not one whole disc")
+    image.thumbnail((140, 140), Image.Resampling.LANCZOS)
+    return {"image": encode_jpeg(image), "taken_at": taken.isoformat()}
+
+
+def valid_himawari(data):
+    return isinstance(data, dict) and bool(data.get("image")) and bool(data.get("taken_at"))
 
 
 # --- What America is searching -------------------------------------------------------------------

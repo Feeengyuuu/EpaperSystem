@@ -121,6 +121,10 @@ class PlanetNow(BasePlugin):
             "goes": load("goes", sources.fetch_goes, 20 * MINUTE, 6 * HOUR, sources.valid_goes, timeout=15),
             "rain": load("rain", sources.fetch_rain, 10 * MINUTE, 3 * HOUR, sources.valid_rain),
             "epic": load("epic", sources.fetch_epic, 6 * HOUR, 4 * DAY, sources.valid_epic),
+            # The other side of the planet, only while it is in daylight there (visible light): by
+            # night in Asia the feed is not asked and NASA's whole Earth keeps the place.
+            "himawari": load("himawari", sources.fetch_himawari if sources.himawari_lit(now) >= sources.HIMAWARI_MIN_LIT
+                             else None, 30 * MINUTE, 2 * HOUR, sources.valid_himawari, timeout=10),
             "trends": load("trends", sources.fetch_trends, HOUR, DAY, sources.valid_trends),
             "wiki": self._load_wiki(book, now, allow_network=allow_network, context=context, force=force),
             "apple": load("apple", sources.fetch_apple, 12 * HOUR, 4 * DAY, sources.valid_apple),
@@ -206,6 +210,12 @@ class PlanetNow(BasePlugin):
             for picture in images.values():
                 picture.close()
             raise
+        # The whole-Earth disc on the sky card takes turns: Asia and the Pacific from Himawari, the
+        # Americas from EPIC. Twenty-three minutes a turn does not fall in step with an hourly redraw.
+        himawari = sources.himawari_shown(payload["himawari"].get("data"), now)
+        epic = bool((payload["epic"].get("data") or {}).get("image"))
+        payload["earth_disc"] = ("himawari" if himawari and (not epic or int(now.timestamp() // (23 * MINUTE)) % 2 == 0)
+                                 else "epic")
         payload["provenance"] = combined_provenance([payload[name] for name in CORE_FEEDS])
         available = [photo for photo in photos[:3] if isinstance(photo, dict) and photo.get("image") in images]
         # The Earth image of the day shares the photo slot with Mars, one turn in the rotation, once
