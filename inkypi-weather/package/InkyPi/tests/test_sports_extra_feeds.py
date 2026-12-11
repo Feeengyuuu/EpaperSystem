@@ -530,6 +530,8 @@ def test_a_player_the_tours_refuse_takes_their_wikidata_photo(tmp_path, monkeypa
                                          "description": "American tennis player (born 2002)"}]}
                 return _Response({"search": hits.get(params["search"], [])})
             assert kwargs["headers"]["User-Agent"].startswith("InkyPi/")
+            if "wikipedia.org" in url:
+                return _Response({"query": {"pages": [{"ns": 0, "title": params["titles"], "missing": True}]}})
             claim = {"mainsnak": {"datavalue": {"value": "Shelton MCM23 (27) (52883150181).jpg"}}}
             return _Response({"entities": {params["ids"]: {"claims": {"P18": [claim]}}}})
 
@@ -546,3 +548,69 @@ def test_a_player_the_tours_refuse_takes_their_wikidata_photo(tmp_path, monkeypa
                                         "250px-Shelton_MCM23_%2827%29_%2852883150181%29.jpg")
     assert found["ATP:nobody known"] == ""
     assert tennis_photos.commons_thumb("Crest.svg") == ""
+
+
+def test_a_player_espn_spells_without_accents_takes_the_photo_of_the_article_their_name_leads_to(tmp_path, monkeypatch):
+    """Wikidata's search finds nothing for "Joel Schwaerzler"; English Wikipedia redirects the
+    spelling to the player's article, whose lead photo is taken only when the article is a tennis
+    player's."""
+    from plugins.sports_dashboard import tennis_photos
+    import contextlib
+
+    thumb = ("https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1c/Joel_Schw%C3%A4rzler_%282026_US_Open%29_01_"
+             "%28cropped%29.jpg/250px-Joel_Schw%C3%A4rzler_%282026_US_Open%29_01_%28cropped%29.jpg"
+             "?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail")
+    pages = {
+        # As en.wikipedia.org answered on 2026-12-10 (formatversion 2).
+        "Joel Schwaerzler": {"pageid": 74773312, "ns": 0, "title": "Joel Schw" + chr(228) + "rzler",
+                             "thumbnail": {"source": thumb, "width": 250, "height": 345},
+                             "description": "Austrian tennis player (born 2006)", "descriptionsource": "local"},
+        # A tennis player without a lead photo, another person of the same name, a non-free local file.
+        "Martin Landaluce": {"pageid": 71724998, "ns": 0, "title": "Mart" + chr(237) + "n Landaluce",
+                             "description": "Spanish tennis player (born 2006)"},
+        "John Smith": {"pageid": 1, "ns": 0, "title": "John Smith (explorer)", "description": "English explorer (1580-1631)",
+                       "thumbnail": {"source": thumb}},
+        "Local File": {"pageid": 2, "ns": 0, "title": "Local File", "description": "American tennis player",
+                       "thumbnail": {"source": "https://upload.wikimedia.org/wikipedia/en/thumb/a/ab/Logo.png/250px-Logo.png"}}}
+
+    class Client:
+        def __init__(self):
+            self.asked, self.down = [], False
+
+        def request_json(self, method, url, **kwargs):
+            params = kwargs.get("params") or {}
+            self.asked.append((url, params))
+            assert kwargs.get("max_bytes") and kwargs.get("timeout")
+            if "atptour.com" in url:
+                raise RuntimeError("GET atptour.com returned HTTP 403")
+            assert kwargs["headers"]["User-Agent"].startswith("InkyPi/")
+            if "wikidata.org" in url:
+                return _Response({"search": []})
+            if self.down:
+                raise RuntimeError("GET en.wikipedia.org returned HTTP 429")
+            assert (params["redirects"], params["prop"], params["pithumbsize"]) == (1, "pageimages|description", 250)
+            return _Response({"batchcomplete": True, "query": {"pages": [
+                pages.get(params["titles"], {"ns": 0, "title": params["titles"], "missing": True})]}})
+
+    client = Client()
+    monkeypatch.setattr(extra_feeds, "create_single_attempt_http_client", lambda: contextlib.nullcontext(client))
+    plugin = _Plugin(tmp_path)
+    players = [{"name": name, "tour": "ATP"} for name in ("Joel Schwaerzler", "Martin Landaluce", "John Smith", "Local File",
+                                                          "Nobody Known")]
+
+    found = tennis_photos.official_photos(plugin, {}, players, NOW)
+
+    # The plain Commons address (the panel's round head crop knows it), without the campaign query.
+    assert found["ATP:joel schwaerzler"] == (
+        "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1c/Joel_Schw%C3%A4rzler_%282026_US_Open%29_01_"
+        "%28cropped%29.jpg/250px-Joel_Schw%C3%A4rzler_%282026_US_Open%29_01_%28cropped%29.jpg")
+    assert [found[f"ATP:{name}"] for name in ("martin landaluce", "john smith", "local file", "nobody known")] == [""] * 4
+    # Every answer is kept, the misses too: nobody is asked about again.
+    client.asked.clear()
+    assert tennis_photos.official_photos(plugin, {}, players, NOW) == found and client.asked == []
+    # A lookup that failed is not a miss: the player is asked about again on the next refresh.
+    client.down = True
+    again = [{"name": "Later Player", "tour": "ATP"}]
+    assert tennis_photos.official_photos(plugin, {}, again, NOW) == {}
+    client.down = False
+    assert tennis_photos.official_photos(plugin, {}, again, NOW) == {"ATP:later player": ""}

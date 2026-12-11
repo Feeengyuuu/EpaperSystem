@@ -5,7 +5,10 @@ player search gives the player's id, whose page carries the official torso cut-o
 (<Name>-Torso_<id>.png), else its plain headshot photo (a JPG, shown round). A player the tour's
 site does not answer for (ATP's site refuses the frame's requests with 403 though a desktop's pass)
 takes their Wikidata photo instead: the tennis player's image (P18), a Commons photo the panel
-crops to the head and shows round. Each answer, a photo or none, is kept in the dashboard's cache
+crops to the head and shows round. Wikidata's search matches a name letter for letter, so a player
+ESPN spells without their accents ("Joel Schwaerzler" for Schwärzler) is asked of English Wikipedia
+last: its redirects lead to the player's article, whose lead photo is taken when the article's short
+description says tennis. Each answer, a photo or none, is kept in the dashboard's cache
 (a found photo for 60 days, a miss for 7), so a player is looked up about once; a cache-only redraw
 only reads what is kept.
 """
@@ -36,10 +39,11 @@ WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 COMMONS_THUMB = "https://upload.wikimedia.org/wikipedia/commons/thumb/{a}/{ab}/{name}/{width}px-{name}"
 # Wikimedia asks automated clients to name themselves.
 WIKI_HEADERS = {"User-Agent": "InkyPi/1.0 (https://github.com/Feeengyuuu/EpaperSystem)"}
+WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 WIKI_PHOTO_WIDTH = 250
 CACHE_FILE = "extra_tennis_photos.json"
-# 2: the Wikidata fallback; the tours' old misses are looked up again.
-VERSION = 2
+# 3: the Wikipedia fallback; old misses are looked up again.
+VERSION = 3
 FOUND_TTL, MISSED_TTL = timedelta(days=60), timedelta(days=7)
 LOOKUPS_PER_REFRESH = 6
 MAX_BYTES = 768 * 1024
@@ -115,6 +119,43 @@ def _wikidata(client, name, deadline):
     return ""
 
 
+def _wikipedia(client, name, deadline):
+    """The lead photo of the English Wikipedia article ``name`` leads to (redirects followed), as a
+    Commons thumbnail URL; "" unless the article's short description says tennis."""
+    found = client.request_json("GET", WIKIPEDIA_API, headers=WIKI_HEADERS, timeout=extra_feeds.remaining(deadline),
+                                max_bytes=MAX_BYTES,
+                                params={"action": "query", "prop": "pageimages|description", "redirects": 1,
+                                        "piprop": "thumbnail", "pithumbsize": WIKI_PHOTO_WIDTH, "titles": name,
+                                        "format": "json", "formatversion": 2})
+    pages = ((found.data or {}).get("query") or {}).get("pages") if isinstance(found.data, dict) else None
+    page = pages[0] if isinstance(pages, list) and pages and isinstance(pages[0], dict) else {}
+    if page.get("missing") or "tennis" not in str(page.get("description") or "").lower():
+        return ""
+    source = str((page.get("thumbnail") or {}).get("source") or "") if isinstance(page.get("thumbnail"), dict) else ""
+    # The API's thumb.wikimedia.org address with its campaign query, as the plain Commons one.
+    match = re.fullmatch(r"https://(?:thumb|upload)\.wikimedia\.org(/wikipedia/commons/thumb/[^?#\s]+\.(?:jpe?g|png))(?:\?.*)?",
+                         source, re.IGNORECASE)
+    return f"https://upload.wikimedia.org{match.group(1)}" if match else ""
+
+
+def _wiki_photo(client, name, deadline):
+    """(url, settled): Wikidata's photo, else Wikipedia's; ``settled`` is False when a lookup failed
+    and found nothing, so the player is asked again next time. A timeout is raised."""
+    settled = True
+    for label, lookup in (("Wikidata", _wikidata), ("Wikipedia", _wikipedia)):
+        try:
+            url = lookup(client, name, deadline)
+        except (TaskCancelled, TimeoutError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - the next source answers in its place.
+            logger.info("No %s photo for a player: %s", label, type(exc).__name__)
+            settled = False
+            continue
+        if url:
+            return url, True
+    return "", settled
+
+
 def official_photos(plugin, settings, players, now):
     """{"<TOUR>:<name key>": photo URL or ""} for ``players`` ({"name", "tour"}): the kept answers, with
     up to LOOKUPS_PER_REFRESH new lookups when the network is allowed."""
@@ -152,13 +193,10 @@ def official_photos(plugin, settings, players, now):
                             break
                     if not url:
                         try:
-                            url = _wikidata(client, name, deadline)
-                        except TaskCancelled:
-                            raise
-                        except Exception as exc:  # noqa: BLE001 - this player is looked up again next time.
-                            logger.info("No Wikidata photo for a player: %s", type(exc).__name__)
-                            if isinstance(exc, TimeoutError):
-                                break
+                            url, settled = _wiki_photo(client, name, deadline)
+                        except TimeoutError:
+                            break
+                        if not settled:
                             continue
                     kept[key] = {"url": url, "at": now.isoformat()}
                     changed = True
