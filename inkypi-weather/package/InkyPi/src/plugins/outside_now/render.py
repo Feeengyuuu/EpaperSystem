@@ -12,14 +12,16 @@ on bands, figures and the danger scale's own chip. A block with nothing to show 
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image, ImageEnhance, ImageOps, ImageStat
 
-from utils.content_fonts import ContentCanvas, content_font
+from utils.content_fonts import content_font
 from utils.fonts import load_font
 from utils.local_wordmark import load_source_logo, paste_header_logo_row
+from utils.page_canvas import PageCanvas
 
 from . import sources
 
@@ -64,6 +66,9 @@ ICON_H = 18
 TITLE_SIZE = 17
 # 湾区之窗: the two smaller stills stand in a column this wide at the block's right edge.
 SIDE_W = 108
+# A view whose mean brightness is under SCENE_MEAN is lifted towards it (by no more than this
+# gamma); under SCENE_NIGHT it is a night view and is left as it is.
+SCENE_MEAN, SCENE_NIGHT, SCENE_GAMMA = 118.0, 45.0, 0.6
 SIDE_CAPTION = 16
 # 赛场: five rows.
 ROW_H = 43
@@ -71,13 +76,15 @@ CREST = (24, 18)
 # NOHRSC's map is 445 x 604; this square of it is Lake Tahoe and the crest round it.
 MAP_CROP = (136, 158, 236, 258)
 MAP_SIDE = 90
-# The map's own colours for a snow depth, by the upper edge of each step (cm).
-MAP_KEY = ((25, (115, 150, 240)), (100, (56, 56, 214)), (250, (150, 30, 200)))
+# The map's own colours (read off its legend) for the snow depths a winter map mostly shows, each by
+# the upper edge of its step in centimetres: 5-10, 25-50 and 50-100.
+MAP_KEY = ((10, (99, 205, 205)), (50, (84, 124, 196)), (100, (63, 62, 200)))
 # Logos the header's source row shows once tools/build_source_logos.py has built them.
 HEADER_LOGOS = ("alertcalifornia", "lick", "yosemite", "tencent_sports", "kexp", "kcrw", "bbc6", "nts", "somafm",
                 "eater_sf", "datasf", "sac", "nrcs", "noaa")
-CREDITS = ("ALERTCalifornia / UC San Diego · Lick Observatory · Yosemite Conservancy · 腾讯体育",
-           "KEXP · KCRW · BBC · NTS · SomaFM · Eater SF · DataSF · SAC · NRCS · NOAA")
+# Until then the header names them in small ink text (赛场 and 湾区吃什么 name theirs on their own lines).
+CREDITS = ("ALERTCalifornia / UC San Diego · Lick Observatory · Yosemite Conservancy",
+           "KEXP · KCRW · BBC · NTS · SomaFM · DataSF · Sierra Avalanche Center · NRCS")
 
 
 def _palette(settings):
@@ -124,6 +131,15 @@ def _paste(canvas, art, xy):
     canvas.image.paste(art, (round(xy[0]), round(xy[1])), art if art.mode == "RGBA" else None)
 
 
+def _night_icon(icon, name):
+    """A block's icon for the night page: every colour moved by as much as the block's night colour
+    differs from its day colour, so the icon is as bright as its band and keeps its own shading."""
+    day, dark = BLOCKS[name]
+    bands = [band.point([max(0, min(255, level + dark[index] - day[index])) for level in range(256)])
+             for index, band in enumerate(icon.split()[:3])]
+    return Image.merge("RGBA", (*bands, icon.getchannel("A")))
+
+
 def _head(canvas, night, box, name, detail=None):
     """A block's band, icon and title; ``detail`` is small ink text at the right of the title line.
     Returns the y where the block's content starts."""
@@ -133,6 +149,8 @@ def _head(canvas, night, box, name, detail=None):
     x = left + 2
     icon = load_source_logo(ICONS / f"{name}.png", ICON_H)
     if icon is not None:
+        if night:
+            icon = _night_icon(icon, name)
         _paste(canvas, icon, (x, middle - icon.height / 2))
         x += icon.width + 6
     font = _title_font(TITLE_SIZE)
@@ -188,9 +206,15 @@ def _header(canvas, night, now):
 # --- 湾区之窗 --------------------------------------------------------------------------------------
 
 def scene(picture, size):
-    """A camera's view cut to ``size`` about its horizon, its haze lifted a little for the panel."""
+    """A camera's view cut to ``size`` about its horizon and made ready for the panel: its tones
+    stretched, a dim view (dusk, shade) lifted towards SCENE_MEAN so its dark half does not print
+    as mud, its colour a little stronger. A night view stays dark: its lights are the picture."""
     tile = ImageOps.fit(picture.convert("RGB"), size, Image.Resampling.LANCZOS, centering=(0.5, 0.5))
     tile = ImageOps.autocontrast(tile, cutoff=(0.5, 0.5), preserve_tone=True)
+    mean = ImageStat.Stat(tile.convert("L")).mean[0]
+    if SCENE_NIGHT < mean < SCENE_MEAN:
+        gamma = max(SCENE_GAMMA, math.log(SCENE_MEAN / 255) / math.log(mean / 255))
+        tile = tile.point([round(255 * (level / 255) ** gamma) for level in range(256)] * 3)
     return ImageEnhance.Color(tile).enhance(1.15)
 
 
@@ -499,7 +523,7 @@ def _snow(canvas, night, model, now, images):
 
 def render_page(dimensions, model, settings, now, images):
     palette, night = _palette(settings)
-    canvas = ContentCanvas(palette, family=(settings or {}).get("fontFamily") or "Microsoft YaHei")
+    canvas = PageCanvas(palette, family=(settings or {}).get("fontFamily") or "Microsoft YaHei")
     _header(canvas, night, now)
     _window(canvas, night, model, now)
     _arena(canvas, night, model, now, images)
