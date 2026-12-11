@@ -28,6 +28,8 @@ from . import render, sources
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "print_inspiration"
 CACHE_SCHEMA = 3
+# Schema 2 lacks only the lead's filament colours: its lists still show until the next refresh.
+CACHE_READS = (2,)
 CACHE_BUDGET = CacheBudget(14 * 86400, 32, 2 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 55
@@ -76,7 +78,7 @@ class PrintInspiration(BasePlugin):
     def _payload(self, settings, now, *, allow_network, context):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=256 * 1024,
-                          checkpoint=_checkpoint)
+                          checkpoint=_checkpoint, also_reads=CACHE_READS)
 
         def load(source):
             return book.load(source, now, allow_network=allow_network, context=context, force=force)

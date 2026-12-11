@@ -93,6 +93,29 @@ def test_cache_only_reads_never_fetch(tmp_path):
     assert (result["state"], result["data"]) == (STALE_CACHE, {"value": 1})
 
 
+def test_a_release_that_raises_the_schema_still_shows_the_last_readings_until_it_fetches_again(tmp_path):
+    """A page first drawn after an update, before its next refresh, has only the readings the
+    previous release kept: it shows them instead of going blank, and fetches anew at its refresh."""
+    directory, budget = tmp_path / "sources", CacheBudget(86400, 8, 1024 * 1024)
+    SourceBook(directory, budget, schema=1).load(
+        _source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    later = NOW + timedelta(minutes=5)
+
+    strict = SourceBook(directory, budget, schema=2)
+    assert strict.load(_source(lambda _ctx: {}), later, allow_network=False, context=_context())["state"] == UNAVAILABLE
+
+    book = SourceBook(directory, budget, schema=2, also_reads=(1,))
+    shown = book.load(_source(lambda _ctx: pytest.fail("cache-only load fetched")), later, allow_network=False,
+                      context=_context())
+    assert (shown["state"], shown["data"]) == (STALE_CACHE, {"value": 1})
+    # Still inside its fresh time, but written by the previous release: the refresh fetches it anew.
+    fetched = book.load(_source(lambda _ctx: {"value": 2}), later, allow_network=True, context=_context())
+    assert (fetched["state"], fetched["data"]) == (LIVE, {"value": 2})
+    again = book.load(_source(lambda _ctx: pytest.fail("a fresh reading was fetched again")), later,
+                      allow_network=True, context=_context())
+    assert (again["state"], again["data"]) == (FRESH_CACHE, {"value": 2})
+
+
 def _slow_and_daily(tmp_path, monkeypatch):
     """A book of four files under a cache manager whose clock runs ten years ahead of this disk's:
     whatever access time a read leaves on a file is older than the manager's own record of it, so

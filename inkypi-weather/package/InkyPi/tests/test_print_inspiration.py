@@ -234,6 +234,28 @@ def test_the_plugin_keeps_its_lists_and_reads_them_back_offline(monkeypatch, tmp
     assert calls == [] and offline["week"][0]["summary"] and offline["classics"][0]["name"] == "Trend 0"
 
 
+def test_the_lists_the_previous_release_kept_still_show_before_the_first_refresh(monkeypatch, tmp_path):
+    """The page's turn can come after an update and before its next refresh; the lists kept under
+    the previous cache schema read the same, so it shows them instead of "MakerWorld 暂不可用"."""
+    monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
+    from plugins.print_inspiration import print_inspiration as module
+    pool = [sources.normalize_hit(hit(str(1000 + index), f"Trend {index}")) for index in range(8)]
+    monkeypatch.setattr(sources, "fetch_pool", lambda context: {"models": pool})
+    monkeypatch.setattr(sources, "fetch_classics", lambda context: {"models": pool[:3]})
+    monkeypatch.setattr(sources, "fetch_details", lambda model_id, context: {"details": sources.design_details(DESIGN)})
+    plugin = PrintInspiration({"id": "print_inspiration"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    current = module.CACHE_SCHEMA
+    monkeypatch.setattr(module, "CACHE_SCHEMA", module.CACHE_READS[-1])
+    plugin._payload({}, NOW, allow_network=True, context=context)
+    monkeypatch.setattr(module, "CACHE_SCHEMA", current)
+
+    offline = plugin._payload({}, NOW, allow_network=False, context=context)
+
+    assert offline["week"][0]["name"] == "Trend 0" and offline["classics"][0]["name"] == "Trend 0"
+    assert offline["provenance"].value == "stale_cache"
+
+
 def test_the_leads_gallery_pictures_are_fetched_small(monkeypatch, tmp_path):
     monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
     from plugins.print_inspiration import print_inspiration as module

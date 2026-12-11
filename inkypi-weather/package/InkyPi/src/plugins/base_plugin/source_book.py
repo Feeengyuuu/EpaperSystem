@@ -60,10 +60,14 @@ def parse_utc(value):
 
 class SourceBook:
     def __init__(self, directory, budget: CacheBudget, *, schema, max_bytes=512 * 1024,
-                 checkpoint: Callable[[TaskContext], None] | None = None):
+                 checkpoint: Callable[[TaskContext], None] | None = None, also_reads=()):
+        """``also_reads`` names the earlier schemas whose readings this release still reads: a
+        page whose turn comes after an update and before its next refresh shows them (as stale)
+        instead of going blank, and the refresh fetches them anew however recent they are."""
         self.directory = Path(directory)
         self.budget = budget
         self.schema = schema
+        self.also_reads = frozenset(also_reads)
         self.max_bytes = int(max_bytes)
         self.checkpoint = checkpoint or (lambda context: context.raise_if_cancelled())
 
@@ -85,7 +89,8 @@ class SourceBook:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, TypeError):
             return None
-        if (not isinstance(payload, dict) or payload.get("schema") != self.schema
+        if (not isinstance(payload, dict)
+                or (payload.get("schema") != self.schema and payload.get("schema") not in self.also_reads)
                 or payload.get("identity") != self._identity(source)
                 or parse_utc(payload.get("fetched_at")) is None):
             return None
@@ -128,7 +133,7 @@ class SourceBook:
             return {"data": {}, "fetched_at": None, "state": DISABLED, "error": "not_configured"}
         cached = self.read(source) if kept is _UNREAD else kept
         age = self._age(cached, now) if cached else None
-        if (cached and not force and age is not None
+        if (cached and not force and age is not None and cached.get("schema") == self.schema
                 and -CLOCK_SKEW_SECONDS <= age < source.fresh_seconds):
             return {**cached, "state": FRESH_CACHE, "error": ""}
         error = ""
