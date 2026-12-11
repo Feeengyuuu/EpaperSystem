@@ -150,6 +150,22 @@ def _matches(payload):
     return sources.normalize_matches(payload, NOW)["matches"]
 
 
+def test_a_match_tencent_has_just_opened_is_live_before_its_period_turns():
+    # Seen 2026-12-11 09:34 Beijing: livePeriod "1" with matchPeriod still "0" and quarter "进行中";
+    # eight minutes later both were "1" and quarter "第1局", the score still 0:0.
+    opening = _row("100506:1", "BWF总决赛混双小组赛", "2026-12-11 09:30:00", "0", "蒋振邦/魏雅欣", "古贺辉/斋藤夏",
+                   quarter="进行中")
+    opening["livePeriod"] = "1"
+    playing = _row("100506:2", "BWF总决赛男双小组赛", "2026-12-11 09:30:00", "1", "吴世飞/伊祖丁", "保木卓朗/小林优吾",
+                   quarter="第1局")
+    now = datetime(2026, 12, 11, 1, 34, tzinfo=timezone.utc)
+    found = {match["id"]: match for match in sources.normalize_matches(
+        {"code": 0, "data": {"2026-12-11": [opening, playing]}}, now)["matches"]}
+
+    assert found["100506:1"]["state"] == "live" and found["100506:1"]["period"] == ""
+    assert found["100506:2"]["state"] == "live" and found["100506:2"]["period"] == "第1局"
+
+
 def test_tencent_states_and_beijing_times_are_read_from_the_real_shapes():
     cba = {match["id"]: match for match in _matches(CBA)}
     finished, upcoming = cba["100008:100110647"], cba["100008:100110650"]
@@ -397,6 +413,11 @@ def test_avalanche_levels_follow_the_official_scale():
     summer = {"id": 2458, "properties": {"name": "Central Sierra Nevada", "danger_level": -1, "off_season": True}}
     off = sources.normalize_danger({"features": [summer]})
     assert off["level"] == 0 and off["off_season"] is True and sources.valid_danger(off)
+    # Between two forecasts (seen 2026-12-11 05:50) the zone reads "no rating" in season: no chip, not off season.
+    lapsed = sources.normalize_danger({"features": [{"id": 2458, "properties": {
+        "name": "Central Sierra Nevada", "danger": "no rating", "danger_level": -1, "off_season": False,
+        "start_date": None, "end_date": None}}]})
+    assert lapsed["level"] == 0 and lapsed["off_season"] is False and lapsed["end"] is None
     assert sources.snow_season(NOW.replace(month=10)) == "雪季未开始"
     assert sources.snow_season(NOW.replace(month=5)) == "雪季已结束"
     with pytest.raises(ValueError):
@@ -464,6 +485,17 @@ def test_unusable_frames_are_told_from_usable_ones():
     assert sources.frame_fault(Image.new("RGB", (960, 540), (245, 245, 245))) == "flat"
     assert sources.frame_fault(_fog()) == "flat"  # a soft gradient with no detail
     assert sources.frame_fault(card) == "card"
+    # A city before dawn: more than half of it one dark tone, lights all over. Not a notice.
+    city = Image.new("RGB", (960, 540), (38, 38, 38))
+    for y in range(330, 540, 30):
+        for x in range(0, 960, 30):
+            ImageDraw.Draw(city).rectangle((x, y, x + 7, y + 7), fill=(255, 255, 255))
+    assert sources.frame_fault(city) == ""
+    # Fog through a night camera: grainy, but an even grey with no light in it.
+    rng = random.Random(3)
+    grain = Image.new("L", (960, 540))
+    grain.putdata([78 + rng.randrange(-22, 23) for _ in range(960 * 540)])
+    assert sources.frame_fault(grain.convert("RGB")) == "flat"
 
 
 def test_the_shortlist_is_about_eight_named_views_on_known_hosts():

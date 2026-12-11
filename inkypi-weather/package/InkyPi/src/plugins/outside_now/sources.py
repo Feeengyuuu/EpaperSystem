@@ -8,9 +8,10 @@ A 湾区之窗 (live stills; the pictures are fetched by the plugin, this module
 B 赛场: Tencent Sports' matchUnion/list, one request per competition (CBA, snooker, WTT, BWF). The
   interface is undocumented. What its samples of 2026-12-10/11 showed: ``startTime`` is Beijing
   time; ``matchPeriod`` is "0" before a match (``quarter`` "未开始"), "1" while it is played
-  (``quarter`` the running period, ``quarterTime`` its clock where the sport has one), "2" once it
+  (``quarter`` the running period, "第1局"; ``quarterTime`` was empty in badminton), "2" once it
   is over (``quarter`` stays at the last period played, "第4节" or "第1局", or is empty) and "6" for
-  a match put off without a date ("比赛待定"); ``livePeriod`` follows it. Anything else is skipped.
+  a match put off without a date ("比赛待定"). ``livePeriod`` follows it, and turns "1" a few
+  minutes before ``matchPeriod`` does (``quarter`` "进行中" meanwhile). Anything else is skipped.
 C 电台此刻: KEXP's plays, KCRW's tracklist, BBC Radio 6 Music's latest segments, NTS's live
   channels and SomaFM's Groove Salad songs.
 D 湾区吃什么: Eater SF's Atom feed, San Francisco's mobile food schedule and its restaurant
@@ -126,6 +127,12 @@ FLAT_SPREAD = 9.0
 DETAIL_SIZE = (256, 144)
 FOG_DETAIL = 1.5
 FOG_MEAN = 60.0
+# Fog at night through an infrared camera is grainy (the grain reads as detail) but stays an even
+# grey with no light in it: the three fogged night views of 2026-12-10/11 had a mean of 75-85, a
+# spread of 11-18 and a brightest percent of 100-129; a hazy city at dusk had a spread of 25.
+GREY_SPREAD = 20.0
+GREY_PEAK = 135
+CARD_DETAIL = 4.0
 # A card in place of the picture ("camera offline"): a few flat tones and little else.
 CARD_TONES = 6
 CARD_SHARE = 0.92
@@ -220,14 +227,19 @@ def frame_fault(image):
         return "dark"
     if stat.stddev[0] < FLAT_SPREAD:
         return "flat"
-    if stat.mean[0] >= FOG_MEAN:
+    if stat.mean[0] >= FOG_MEAN and stat.stddev[0] < GREY_SPREAD and peak < GREY_PEAK:
+        return "flat"
+    tones = sorted((sum(counts[start:start + 8]) for start in range(0, 256, 8)), reverse=True)
+    card = sum(tones[:CARD_TONES]) >= total * CARD_SHARE and tones[0] >= total * 0.5
+    if stat.mean[0] >= FOG_MEAN or card:
         fine = image.convert("L").resize(DETAIL_SIZE)
         detail = ImageStat.Stat(ImageChops.difference(fine, fine.filter(ImageFilter.GaussianBlur(3)))).mean[0]
-        if detail < FOG_DETAIL:
+        if stat.mean[0] >= FOG_MEAN and detail < FOG_DETAIL:
             return "flat"
-    tones = sorted((sum(counts[start:start + 8]) for start in range(0, 256, 8)), reverse=True)
-    if sum(tones[:CARD_TONES]) >= total * CARD_SHARE and tones[0] >= total * 0.5:
-        return "card"
+        # A city before dawn is half one dark tone too (Sutro Tower, 2026-12-11 05:55), but its
+        # lights are fine detail all over (6-7.5); a notice is flat but for its lettering.
+        if card and detail < CARD_DETAIL:
+            return "card"
     return ""
 
 
@@ -340,7 +352,8 @@ def normalize_matches(payload, now):
             if state == "finished" and started < 0:
                 state = "upcoming"
             home_score, away_score = _int(row.get("leftGoal")), _int(row.get("rightGoal"))
-            if state == "upcoming" and started > STARTED_GRACE and (home_score or away_score):
+            if state == "upcoming" and (str(row.get("livePeriod") or "").strip() == "1"
+                                        or (started > STARTED_GRACE and (home_score or away_score))):
                 state = "live"
             period = _clean(row.get("quarter"), 12)
             clock = _clean(row.get("quarterTime"), 8)
@@ -351,7 +364,7 @@ def normalize_matches(payload, now):
                 "home": home, "away": away, "home_score": home_score, "away_score": away_score,
                 "home_badge": safe_match_image(badges[0]), "away_badge": safe_match_image(badges[1]),
                 "china": any(CHINA_FLAG in badge for badge in badges),
-                "period": "" if period in ("未开始", "比赛待定") else period,
+                "period": "" if period in ("未开始", "比赛待定", "进行中") else period,
                 "clock": "" if clock in ("00:00", "0:00") else clock,
             })
 

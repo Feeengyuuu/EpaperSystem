@@ -205,11 +205,14 @@ def _header(canvas, night, now):
 
 # --- 湾区之窗 --------------------------------------------------------------------------------------
 
-def scene(picture, size):
+def scene(picture, size, *, after_dark=False):
     """A camera's view cut to ``size`` about its horizon and made ready for the panel: its tones
     stretched, a dim view (dusk, shade) lifted towards SCENE_MEAN so its dark half does not print
-    as mud, its colour a little stronger. A night view stays dark: its lights are the picture."""
+    as mud, its colour a little stronger. A view taken after dark is left as it is: its lights are
+    the picture, and lifting it only shows the camera's noise."""
     tile = ImageOps.fit(picture.convert("RGB"), size, Image.Resampling.LANCZOS, centering=(0.5, 0.5))
+    if after_dark:
+        return tile
     tile = ImageOps.autocontrast(tile, cutoff=(0.5, 0.5), preserve_tone=True)
     mean = ImageStat.Stat(tile.convert("L")).mean[0]
     if SCENE_NIGHT < mean < SCENE_MEAN:
@@ -226,6 +229,10 @@ def frame_caption(frame, now):
     return f"{clock_label(taken, now)} 拍摄" if frame.get("live") else f"最近一帧 {clock_label(taken, now)}"
 
 
+def _after_dark(frame, now):
+    return sources.is_night(sources.parse_time(frame.get("taken")) or now)
+
+
 def _window(canvas, night, model, now):
     frames = model.get("frames") or []
     lead = frames[0] if frames else None
@@ -240,14 +247,14 @@ def _window(canvas, night, model, now):
         return
     others = frames[1:3]
     hero_right = right - SIDE_W - 6 if others else right
-    canvas.image.paste(scene(lead["image"], (hero_right - left, bottom - top)), (left, top))
+    canvas.image.paste(scene(lead["image"], (hero_right - left, bottom - top), after_dark=_after_dark(lead, now)), (left, top))
     if not others:
         return
     x = right - SIDE_W
     height = (bottom - top - 6) // 2 - SIDE_CAPTION
     for index, frame in enumerate(others):
         y = top + index * (height + SIDE_CAPTION + 6)
-        canvas.image.paste(scene(frame["image"], (SIDE_W, height)), (x, y))
+        canvas.image.paste(scene(frame["image"], (SIDE_W, height), after_dark=_after_dark(frame, now)), (x, y))
         canvas.text((x, y + height + SIDE_CAPTION // 2 + 1), frame["view"]["name"], 12, anchor="lm", width=SIDE_W)
 
 
@@ -498,9 +505,13 @@ def _snow(canvas, night, model, now, images):
             canvas.text((x, top + 45), f"明日 {worst} {sources.DANGER_SCALE[worst][0]}", 12, anchor="lm", bold=False,
                         width=text_right - x)
     else:
-        canvas.draw.text((left, top + 18), sources.snow_season(now), font=_title_font(19), fill=canvas.color("ink"),
-                         anchor="lm")
-        canvas.text((left, top + 42), "雪崩中心暂不发布预报", 12, anchor="lm", bold=False, width=text_right - left)
+        # Out of season the centre says so; in season its rating lapses in the small hours ("no
+        # rating", seen 2026-12-11 05:50) until the day's forecast is published.
+        waiting = bool(danger) and not danger.get("off_season")
+        canvas.draw.text((left, top + 18), "今日预报待发布" if waiting else sources.snow_season(now),
+                         font=_title_font(19), fill=canvas.color("ink"), anchor="lm")
+        canvas.text((left, top + 42), "雪崩中心清晨更新" if waiting else "雪崩中心暂不发布预报", 12, anchor="lm",
+                    bold=False, width=text_right - left)
     # Snow depths at the ski areas' SNOTEL stations: the day's figure, and its change on the day before.
     shown = stations[:3 if snow_map is None else 2]
     if not shown:
