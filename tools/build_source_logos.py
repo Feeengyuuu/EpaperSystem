@@ -75,6 +75,11 @@
   script carries), Douyu's (the SVG symbol its site header script carries), Douyin's, YouTube's, Twitch's
   and Kick's wordmarks from Commons (public domain), Picarto's mark (its header's year-round one, not the
   October or December one; white, kept as a black mask) and SOOP's logo from their own sites.
+- 窗外此刻 (outside_now/assets/logos, OUTSIDE_LOGOS), its header's sources and the lines that name one:
+  ALERTCalifornia's, KEXP's, BBC Radio 6 Music's, NTS's, SomaFM's, NRCS's and NOAA's logos from Commons;
+  Lick Observatory's, Yosemite Conservancy's, Sierra Avalanche Center's and Tencent Sports' from their own
+  sites (white lettering made for dark headers set dark for the page to ink), KCRW's and Eater's the inline
+  SVGs of their site headers, and DataSF's mark, its GitHub organisation's avatar.
 - The cover pages' publishers and magazines (base_plugin/assets/publisher_logos, PUBLISHER_LOGOS):
   each one's logo as Wikidata names it on Commons (Marvel, DC, Kodansha, Rolling Stone, TIME, ...),
   else the one its own site's header serves (BOOM!, Oni, Yen Press, DC Thomson, ...), white lettering
@@ -627,6 +632,29 @@ ORGANISER_LOGOS = {
     "pgl": "https://www.pglesports.com/images/logo.webp",
     "cct": "https://cctour.gg/wp-content/uploads/2024/06/CCT-Logo-Favicon.svg",
 }
+OUTSIDE = PLUGINS / "outside_now" / "assets" / "logos"
+# 窗外此刻's sources, the header's row and the lines that name one: a Commons file name, a logo's
+# address on the source's own site, or "inline:<page>|<text inside its inline SVG>".
+OUTSIDE_LOGOS = {
+    "alertcalifornia": ("ALERTCalifornia Logo.png", "white_lettering"),
+    "lick": ("https://www.lickobservatory.org/files/2021/04/New-Lick-Logo-White-Dome-Yellow-transparent-e1618947921431.png",
+             "white_lettering"),
+    "yosemite": "https://yosemite.org/wp-content/uploads/2019/07/logo-new.png",
+    # The white logo of sports.qq.com's header script (pc-header.umd.cjs).
+    "tencent_sports": ("https://new.inews.gtimg.com/tnews/d64ca7e6-a0c1-47dd-80bf-7cd7d6d53fef/pc-logo-white.png",
+                       "white_lettering"),
+    "kexp": "KEXP logo 2022 (one-color).svg",
+    "kcrw": "inline:https://www.kcrw.com/|211.62 572.71",
+    "bbc6": "BBC Radio 6 Music 2022.svg",
+    "nts": "NTS Radio logo.svg",
+    "somafm": "SomaFM logo.svg",
+    "eater_sf": "inline:https://sf.eater.com/|Eater logo",
+    # DataSF's own mark is its GitHub organisation's avatar (github.com/DataSF); its portal's header shows the platform's.
+    "datasf": "https://avatars.githubusercontent.com/u/7906949?s=200&v=4",
+    "sac": "https://www.sierraavalanchecenter.org/api/media/file/sac-SierraAvalancheCenter_PrimaryLogo-Dark.webp?prefix=prod",
+    "nrcs": "US-NaturalResourcesConservationService-Logo.svg",
+    "noaa": "NOAA logo.svg",
+}
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 SITE_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                               "Chrome/130.0 Safari/537.36"}
@@ -1054,6 +1082,9 @@ def main(keys=()):
     for key, spec in ORGANISER_LOGOS.items():
         if not keys or key in keys:
             _publisher(records, key, spec, ORGANISERS)
+    for key, spec in OUTSIDE_LOGOS.items():
+        if not keys or key in keys:
+            _publisher(records, key, spec, OUTSIDE)
     for folder, logos in records.items():
         path = folder / ("logos.source.json" if folder.name == "logos" else f"{folder.name}.source.json")
         existing = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}

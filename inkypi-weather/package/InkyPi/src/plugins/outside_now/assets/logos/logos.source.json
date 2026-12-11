@@ -1,0 +1,172 @@
+{
+  "logos": {
+    "alertcalifornia": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c0/ALERTCalifornia_Logo.png/960px-ALERTCalifornia_Logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:ALERTCalifornia_Logo.png",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "2e0540b568a5fe229d39950899754bd30cf90325d5caeb96df3929578ba4962f",
+      "processing": "a white ground reaching the edge cleared; white lettering (for a dark header) set near-black",
+      "size": [
+        322,
+        64
+      ],
+      "sha256": "46256df3c87fdec60a3ef6333e631deb24102116e389e12862c1eda05980390e"
+    },
+    "lick": {
+      "source": "https://www.lickobservatory.org/files/2021/04/New-Lick-Logo-White-Dome-Yellow-transparent-e1618947921431.png",
+      "page": "https://www.lickobservatory.org/",
+      "licence": "lick's logo from its own site, shown to name the publisher",
+      "source_sha256": "6f57057b4cec5b53b211f1353b907f20d16ee9bc57c2144f783130380b953d50",
+      "processing": "a white ground reaching the edge cleared; white lettering (for a dark header) set near-black",
+      "size": [
+        79,
+        64
+      ],
+      "sha256": "7ee135dfddd38a213c294b91d38489c6963772f1e51c22b44d7ad5eac5dd1b1b"
+    },
+    "yosemite": {
+      "source": "https://yosemite.org/wp-content/uploads/2019/07/logo-new.png",
+      "page": "https://yosemite.org/",
+      "licence": "yosemite's logo from its own site, shown to name the publisher",
+      "source_sha256": "534b3036441839cbe608d925354bff149dbdaff6a10ccefe657a143f96a0ec63",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        62,
+        64
+      ],
+      "sha256": "f29b303c6d25be5873c70f541fbd36999bf33b7fc24043b68c15bd995d919a05"
+    },
+    "tencent_sports": {
+      "source": "https://new.inews.gtimg.com/tnews/d64ca7e6-a0c1-47dd-80bf-7cd7d6d53fef/pc-logo-white.png",
+      "page": "https://new.inews.gtimg.com/",
+      "licence": "tencent_sports's logo from its own site, shown to name the publisher",
+      "source_sha256": "90d86616014cd2b8bd732ed90be7d107ec4b6a5cdc62d7f8cfe2e955a0a48101",
+      "processing": "a white ground reaching the edge cleared; white lettering (for a dark header) set near-black",
+      "size": [
+        283,
+        64
+      ],
+      "sha256": "3b7301cd8d0ea1f852304ffb3da9ac93fb1ec7698a7ee0a6e55060fea44c34a1"
+    },
+    "kexp": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/ef/KEXP_logo_2022_%28one-color%29.svg/960px-KEXP_logo_2022_%28one-color%29.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:KEXP_logo_2022_(one-color).svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "d14686d4884f279fd824ac1a36fd05bf290694c4d1134ae4df4b115308724def",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        48,
+        64
+      ],
+      "sha256": "5938455abdb73726b9e503149d20cbe73554e4223bf915b27c6517feea8c5734"
+    },
+    "kcrw": {
+      "source": "https://www.kcrw.com/ (the page's inline SVG logo)",
+      "page": "https://www.kcrw.com/",
+      "licence": "kcrw's logo from its own site's header",
+      "source_sha256": "796070904d17895628b8264922c0ece818cd5547991009f1c8c61b62076ad3d3",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        98,
+        64
+      ],
+      "sha256": "2f071f55da36f0f1fb4f5bae593cadf9729730db86466d6be20a8ce48d241977"
+    },
+    "bbc6": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e7/BBC_Radio_6_Music_2022.svg/960px-BBC_Radio_6_Music_2022.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:BBC_Radio_6_Music_2022.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "25a7681b7b3bab30381159517886974a60e533110962447d7966bdd3ac5d56da",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        273,
+        64
+      ],
+      "sha256": "cf49c297d6b7dc6d9edfe1a126733010615e0391b2e2017f967b9ea92de60603"
+    },
+    "nts": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/20/NTS_Radio_logo.svg/960px-NTS_Radio_logo.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:NTS_Radio_logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "8cf3fd645776f246168b91eda7a91d4c0cf7e4fd35699fe4ae889d2d5805877c",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        64,
+        64
+      ],
+      "sha256": "513fcb41a45282df96ce378861a2545165423be77d549429503eefbfe39f9dcd"
+    },
+    "somafm": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/b/ba/SomaFM_logo.svg/960px-SomaFM_logo.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:SomaFM_logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "141cde0beea305af109408d0849315c7234366360d918ce01a6a7c10b022a857",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        225,
+        64
+      ],
+      "sha256": "5a84b69b9a089e3228c9fb5e9930e36d9eef681013d54926e8f8bb5efc97970c"
+    },
+    "eater_sf": {
+      "source": "https://sf.eater.com/ (the page's inline SVG logo)",
+      "page": "https://sf.eater.com/",
+      "licence": "eater_sf's logo from its own site's header",
+      "source_sha256": "b6a17232ae6b76aefdd1a5b3d8c10dde8330155a857f996ec205ba748cb22254",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        187,
+        64
+      ],
+      "sha256": "da0c5bcfebee042942d12ffb8739b1178a573c4883a142d03808562b3de44846"
+    },
+    "datasf": {
+      "source": "https://avatars.githubusercontent.com/u/7906949?s=200&v=4",
+      "page": "https://avatars.githubusercontent.com/",
+      "licence": "datasf's logo from its own site, shown to name the publisher",
+      "source_sha256": "c9406f8a46feb218b44980e5afec0694555ce550966112c30299fbc7efe2bc0a",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        63,
+        64
+      ],
+      "sha256": "4d5578559fbf09dbd7515dff36f8a7cbdd6a020c458cd22a43443137e0ebd83d"
+    },
+    "sac": {
+      "source": "https://www.sierraavalanchecenter.org/api/media/file/sac-SierraAvalancheCenter_PrimaryLogo-Dark.webp?prefix=prod",
+      "page": "https://www.sierraavalanchecenter.org/",
+      "licence": "sac's logo from its own site, shown to name the publisher",
+      "source_sha256": "da4ed24f8f664623a769ffb6fcec5f0e52c347473fb0ac3513f1a8ff4571886f",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        167,
+        64
+      ],
+      "sha256": "771a440b84de2da7f5f0d855b43442c7b176d7a16a6ad23ff6282db81caa7a87"
+    },
+    "nrcs": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/7f/US-NaturalResourcesConservationService-Logo.svg/960px-US-NaturalResourcesConservationService-Logo.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:US-NaturalResourcesConservationService-Logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "3f3d47acf9dc5065978fe6a32b004ee0632a84572fbbed17389ba8cf91463675",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        210,
+        64
+      ],
+      "sha256": "beef8749fe36e012a17a70beb86c050158554f472ad87d76ca6e21c2fde919d4"
+    },
+    "noaa": {
+      "source": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/79/NOAA_logo.svg/960px-NOAA_logo.svg.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "page": "https://commons.wikimedia.org/wiki/File:NOAA_logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "265503ec5a57cbe09a698213458501bbea16873cbb85ac85094602915840c785",
+      "processing": "a white ground reaching the edge cleared",
+      "size": [
+        64,
+        64
+      ],
+      "sha256": "8c9efc592dcc45e93f3370fe01a82a6dbf4ade96b5c1ff3dcc9c851d239f7e1b"
+    }
+  }
+}

@@ -945,3 +945,22 @@ def test_generate_image_reports_where_the_page_came_from(monkeypatch, tmp_path):
 
     assert image.size == (800, 480) and read_source_provenance(image) == SourceProvenance.LIVE
     assert read_source_provenance(cached) in (SourceProvenance.FRESH_CACHE, SourceProvenance.STALE_CACHE)
+
+
+def test_every_source_logo_and_line_icon_the_page_names_is_packaged():
+    for name in (name for row in render.HEADER_LOGOS for name in row):
+        assert (render.LOGOS / f"{name}.png").is_file(), name
+        assert name in render.HEADER_LOGO_H
+    assert set(sources.STATIONS) <= {name for row in render.HEADER_LOGOS for name in row}
+    icons = [f"sport-{key}" for key in render.TAGS] + ["truck", "inspection", "news", "snowfall", "snow-water"]
+    for name in icons:
+        assert (render.ICONS / f"{name}.png").is_file(), name
+
+
+def test_plate_logos_keep_their_print_by_night_and_dark_lettering_takes_the_ink():
+    canvas = render.PageCanvas(dict(render.NIGHT))
+    plate = render._logo(canvas, True, "somafm", 16)
+    assert plate.tobytes() == render._logo(canvas, False, "somafm", 16).tobytes()
+    inked = render._logo(canvas, True, "eater_sf", 16)
+    visible = [pixel[:3] for pixel in inked.getdata() if pixel[3] > 200]
+    assert visible and min(min(pixel) for pixel in visible) > 200

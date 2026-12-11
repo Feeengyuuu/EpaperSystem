@@ -87,10 +87,22 @@ MAP_SIDE = 90
 # The map's own colours (read off its legend) for the snow depths a winter map mostly shows, each by
 # the upper edge of its step in centimetres: 5-10, 25-50 and 50-100.
 MAP_KEY = ((10, (99, 205, 205)), (50, (84, 124, 196)), (100, (63, 62, 200)))
-# Logos the header's source row shows once tools/build_source_logos.py has built them.
-HEADER_LOGOS = ("alertcalifornia", "lick", "yosemite", "tencent_sports", "kexp", "kcrw", "bbc6", "nts", "somafm",
-                "eater_sf", "datasf", "sac", "nrcs", "noaa")
-# Until then the header names them in small ink text (赛场 and 湾区吃什么 name theirs on their own lines).
+# The header's two rows of source logos (tools/build_source_logos.py): the cameras', 赛场's and the
+# food block's over the stations' and the snow block's.
+HEADER_LOGOS = (("alertcalifornia", "lick", "yosemite", "tencent_sports", "eater_sf", "datasf"),
+                ("kexp", "kcrw", "bbc6", "nts", "somafm", "sac", "nrcs", "noaa"))
+# Each logo's height in the header, so a bold wordmark and a small lockup read at one size.
+HEADER_LOGO_H = {"alertcalifornia": 20, "lick": 20, "yosemite": 20, "tencent_sports": 15, "eater_sf": 11, "datasf": 16,
+                 "kexp": 18, "kcrw": 15, "bbc6": 13, "nts": 15, "somafm": 13, "sac": 18, "nrcs": 15, "noaa": 18}
+# Logos printed in white on their own black plate: by night the plate is the page and the lettering
+# stays as printed, so they take no ink.
+PLATES = frozenset({"nts", "somafm"})
+# Logos printed in one dark colour, which the night page inks whole.
+DARK_PRINTED = frozenset({"sac"})
+# A station's logo height on its line: a mark with its letters under it needs more than a wordmark.
+STATION_LOGO_H = {"kexp": 17, "kcrw": 15, "nts": 15}
+ROW_ICON_H = 13
+# Without the logos the header names its sources in small ink text.
 CREDITS = ("ALERTCalifornia / UC San Diego · Lick Observatory · Yosemite Conservancy",
            "KEXP · KCRW · BBC · NTS · SomaFM · DataSF · Sierra Avalanche Center · NRCS")
 
@@ -148,9 +160,24 @@ def _night_icon(icon, name):
     return Image.merge("RGBA", (*bands, icon.getchannel("A")))
 
 
-def _head(canvas, night, box, name, detail=None):
-    """A block's band, icon and title; ``detail`` is small ink text at the right of the title line.
-    Returns the y where the block's content starts."""
+def _logo(canvas, night, name, height):
+    """A source's official logo ``height`` px tall for the page's mode, or None before it is built."""
+    ink = canvas.color("ink") if night and name not in PLATES else None
+    return load_source_logo(LOGOS / f"{name}.png", height, ink, dark_parts=name in DARK_PRINTED)
+
+
+def _row_icon(canvas, night, name, x, middle):
+    """A line's small picture at ``x``; the width it takes with its gap, 0 without the file."""
+    icon = load_source_logo(ICONS / f"{name}.png", ROW_ICON_H, canvas.color("ink") if night else None)
+    if icon is None:
+        return 0
+    _paste(canvas, icon, (x, middle - icon.height / 2))
+    return icon.width + 4
+
+
+def _head(canvas, night, box, name, detail=None, logo=None):
+    """A block's band, icon and title; at the right of the title line the source's ``logo`` (its
+    name), or ``detail`` in small ink text. Returns the y where the block's content starts."""
     left, top, right, _bottom = box
     canvas.draw.rectangle((left, top, right, top + BAND - 1), fill=canvas.color(name))
     middle = top + BAND + HEAD // 2
@@ -164,7 +191,10 @@ def _head(canvas, night, box, name, detail=None):
     font = _title_font(TITLE_SIZE)
     canvas.draw.text((x, middle), TITLES[name], font=font, fill=canvas.color("ink"), anchor="lm")
     x += canvas.draw.textlength(TITLES[name], font=font) + 10
-    if detail:
+    mark = _logo(canvas, night, logo, 14) if logo else None
+    if mark is not None and mark.width <= right - 2 - x:
+        _paste(canvas, mark, (right - 2 - mark.width, middle - mark.height / 2))
+    elif detail:
         canvas.text((right - 2, middle + 1), detail, 12, anchor="rm", width=right - 2 - x, bold=False)
     return top + BAND + HEAD
 
@@ -180,7 +210,7 @@ def _quiet(canvas, box, top, line, note):
 
 def _station_mark(canvas, night, station, x, middle, height=13, size=12):
     """A station's official logo, or its call letters in ink until the logo is built; its width."""
-    art = load_source_logo(LOGOS / f"{station}.png", height, canvas.color("ink") if night else None)
+    art = _logo(canvas, night, station, STATION_LOGO_H.get(station, height))
     if art is not None:
         _paste(canvas, art, (x, middle - art.height / 2))
         return art.width
@@ -202,10 +232,10 @@ def _header(canvas, night, now):
         x = GUTTER + 2 + canvas.draw.textlength("窗外此刻", font=font) + 14
     date = f"{now.month}月{now.day}日 周{WEEKDAYS[now.weekday()]}  {now:%H:%M}"
     right = 790 - canvas.text((790, HEADER_H // 2), date, 18, anchor="rm") - 16
-    ink = canvas.color("ink") if night else None
-    logos = {name: load_source_logo(LOGOS / f"{name}.png", 18, ink) for name in HEADER_LOGOS}
-    if any(logo is not None for logo in logos.values()):
-        paste_header_logo_row(canvas.image, logos, x, right, HEADER_H // 2, 10)
+    rows = [{name: _logo(canvas, night, name, HEADER_LOGO_H[name]) for name in names} for names in HEADER_LOGOS]
+    if any(logo is not None for row in rows for logo in row.values()):
+        for index, row in enumerate(rows):
+            paste_header_logo_row(canvas.image, row, x, right, HEADER_H // 2 - 10 + index * 21, 9)
         return
     for index, line in enumerate(CREDITS):
         canvas.text((right, HEADER_H // 2 - 7 + index * 15), line, 11, anchor="rm", bold=False, width=right - x)
@@ -401,11 +431,12 @@ def _notes_run(canvas, notes, x, y, room, *, right):
         cursor += width(note) + gap
 
 
-def _match_row(canvas, match, box, now, images, model):
+def _match_row(canvas, match, box, now, images, model, night=False):
     left, top, right, _bottom = box
     key = match["competition"]
     line = top + 9
-    x = left + canvas.text((left, line), TAGS.get(key, ""), 12, f"tag-{key}", anchor="lm") + 6
+    x = left + _row_icon(canvas, night, f"sport-{key}", left, line)
+    x += canvas.text((x, line), TAGS.get(key, ""), 12, f"tag-{key}", anchor="lm") + 6
     state = match_state(match, now)
     live = match["bucket"] == "live"
     state_w = canvas.text((right, line), state, 12, anchor="rm", bold=live or match["bucket"] in ("soon", "next"))
@@ -450,7 +481,7 @@ def _match_row(canvas, match, box, now, images, model):
 
 
 def _arena(canvas, night, model, now, images):
-    top = _head(canvas, night, ARENA, "arena", "腾讯体育")
+    top = _head(canvas, night, ARENA, "arena", "腾讯体育", logo="tencent_sports")
     left, _top, right, bottom = ARENA
     rows = model.get("matches") or []
     if not rows:
@@ -460,7 +491,7 @@ def _arena(canvas, night, model, now, images):
         y = top + index * ROW_H
         if index:
             canvas.rule((left, y, right, y))
-        _match_row(canvas, match, (left + 2, y + 1, right - 2, y + ROW_H), now, images, model)
+        _match_row(canvas, match, (left + 2, y + 1, right - 2, y + ROW_H), now, images, model, night)
 
 
 # --- 电台此刻 --------------------------------------------------------------------------------------
@@ -532,7 +563,10 @@ def inspection_line(items):
     return f"{int(item['day'][5:7])}/{int(item['day'][8:10])} · {item['name']} {item['rating']}"
 
 
-def _labelled(canvas, x, y, label, text, right):
+def _labelled(canvas, x, y, label, text, right, icon=None, night=False):
+    """A line's bold label and its words, after the line's small picture when it has one."""
+    if icon:
+        x += _row_icon(canvas, night, icon, x, y)
     width = canvas.text((x, y), label, 12, anchor="lm")
     canvas.text((x + width + 6, y), text, 12, anchor="lm", bold=False, width=right - x - width - 6)
 
@@ -540,7 +574,7 @@ def _labelled(canvas, x, y, label, text, right):
 def _food(canvas, night, model, now, images):
     stories = model.get("stories") or []
     trucks = model.get("trucks")
-    top = _head(canvas, night, FOOD, "food", "Eater SF" if stories else None)
+    top = _head(canvas, night, FOOD, "food", "Eater SF" if stories else None, logo="eater_sf" if stories else None)
     left, _top, right, bottom = FOOD
     if not stories and trucks is None:
         _quiet(canvas, FOOD, top, "今天还没有新鲜事", "Eater SF · 旧金山餐车排班")
@@ -565,13 +599,13 @@ def _food(canvas, night, model, now, images):
         _quiet(canvas, (left, top, right, lines_top), top, "Eater SF 暂无新稿", "")
     canvas.rule((left, lines_top, right, lines_top))
     if trucks is not None:
-        _labelled(canvas, left, lines_top + 11, "今日餐车", truck_line(trucks, now), right)
+        _labelled(canvas, left, lines_top + 11, "餐车", truck_line(trucks, now), right, "truck", night)
     canvas.rule((left, lines_top + 20, right, lines_top + 20))
     inspection = inspection_line(model.get("inspections"))
     if inspection:
-        _labelled(canvas, left, lines_top + 31, "卫生检查", inspection, right)
+        _labelled(canvas, left, lines_top + 31, "检查", inspection, right, "inspection", night)
     elif len(stories) > 1:
-        _labelled(canvas, left, lines_top + 31, "又讯", stories[1]["title"], right)
+        _labelled(canvas, left, lines_top + 31, "又讯", stories[1]["title"], right, "news", night)
 
 
 # --- Tahoe 雪况 ------------------------------------------------------------------------------------
@@ -678,10 +712,11 @@ def _snow(canvas, night, model, now, images):
         canvas.text((left, top + 36), note, 12, anchor="lm", bold=False, width=text_right - left)
     # What is to fall, and the snowpack against a usual year.
     if snowfall:
-        _labelled(canvas, left, top + 57, f"未来{snowfall['hours'] // 24}天", snowfall_words(snowfall), text_right)
+        _labelled(canvas, left, top + 57, f"未来{snowfall['hours'] // 24}天", snowfall_words(snowfall), text_right,
+                  "snowfall", night)
     normal = snowpack_normal(stations)
     if normal is not None:
-        _labelled(canvas, left, top + 72, "雪水当量", f"常年同期 {normal}%", text_right)
+        _labelled(canvas, left, top + 72, "雪水当量", f"常年同期 {normal}%", text_right, "snow-water", night)
     # The ski areas' SNOTEL stations: snow depth, its change on the day before, the day's low and high.
     if not stations:
         return
