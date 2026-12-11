@@ -4,10 +4,14 @@ ESPN's hockey scoreboard answers one day at a time (a date range is refused), so
 yesterday to two days ahead and merges them. Each game is parsed like the NBA's ESPN games (scores
 by period, clock, venue, TV, records) and then given the teams' Chinese names and their goals /
 assists / points leaders in place of basketball's points / rebounds / assists.
+
+Hockey's pregame line is a moneyline, each side with its own price (WSH -192, SEA +160), not a
+spread that mirrors: the game keeps each side's price (moneyline_a / moneyline_b) and no spread.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import timedelta
 
@@ -83,6 +87,54 @@ def team_leaders(competitor):
     return leaders
 
 
+def _price(value):
+    """An American price as the feed writes it ("-192", "+160", "EVEN"), else ""."""
+    text = str(value or "").strip().upper()
+    if text in ("EVEN", "EV"):
+        return "EVEN"
+    return text if re.fullmatch(r"[+-]\d{3,5}", text) else ""
+
+
+def moneylines(competition, away_code="", home_code=""):
+    """(away, home) moneylines of the game's first odds entry: each side's own closing price, else
+    the one side its ``details`` name ("WSH -192"); a side without a price is ""."""
+    odds = (competition or {}).get("odds") or []
+    item = odds[0] if odds and isinstance(odds[0], Mapping) else {}
+    lines = item.get("moneyline") if isinstance(item.get("moneyline"), Mapping) else {}
+    prices = []
+    for side in ("away", "home"):
+        quote = lines.get(side) if isinstance(lines.get(side), Mapping) else {}
+        close = quote.get("close") if isinstance(quote.get("close"), Mapping) else {}
+        opened = quote.get("open") if isinstance(quote.get("open"), Mapping) else {}
+        prices.append(_price(close.get("odds")) or _price(opened.get("odds")))
+    if not any(prices):
+        named = re.fullmatch(r"\s*([A-Za-z]{2,4})\s+([+-]\d{3,5})\s*", str(item.get("details") or ""))
+        if named:
+            code = team_code(named.group(1))
+            prices = [named.group(2) if code == team_code(side_code) else "" for side_code in (away_code, home_code)]
+    return prices[0], prices[1]
+
+
+def moneyline_for_side(event, side):
+    """This side's own moneyline for the pregame card ("-192", "+160"), "" without one."""
+    return _price((event or {}).get(f"moneyline_{side}"))
+
+
+def probable_goalie(competitor):
+    """The side's probable starting goalie as the scoreboard carries it: {"name", "status"
+    ("confirmed" / "expected" / "")}, else None. The feed gives no record or save percentage."""
+    for probable in (competitor or {}).get("probables") or []:
+        if not isinstance(probable, Mapping) or probable.get("name") != "probableStartingGoalie":
+            continue
+        athlete = probable.get("athlete") if isinstance(probable.get("athlete"), Mapping) else {}
+        name = str(athlete.get("shortName") or athlete.get("displayName") or "").strip()[:28]
+        status = probable.get("status") if isinstance(probable.get("status"), Mapping) else {}
+        kind = str(status.get("type") or status.get("name") or "").strip().lower()
+        if name:
+            return {"name": name, "status": kind if kind in ("confirmed", "expected") else ""}
+    return None
+
+
 def period_label(period):
     """1-3 -> "P1".."P3", then "OT", "2OT" …; a shootout (ESPN's period 5 in the regular season) "SO"."""
     period = int(period or 0)
@@ -100,16 +152,20 @@ def parse_scoreboard(dashboard, payload, timezone_info):
     for raw in (payload or {}).get("events") or []:
         competition = (((raw or {}).get("competitions") or [{}])[0]) or {}
         away, home = dashboard._nba_competitors_by_side(competition.get("competitors") or [])
-        sides[str((raw or {}).get("id") or "")] = (away, home)
+        sides[str((raw or {}).get("id") or "")] = (away, home, competition)
     for event in events:
         event["sport"] = "NHL"
         event["block"] = "NHL"
-        away, home = sides.get(str(event.get("event_id") or ""), (None, None))
+        away, home, competition = sides.get(str(event.get("event_id") or ""), (None, None, None))
         for side, competitor in (("a", away), ("b", home)):
             prefix = f"team_{side}"
             event[f"{prefix}_code"] = team_code(event.get(f"{prefix}_code"))
             event[prefix] = display_team(event, side)
             started = event.get("state") != "unstarted"
             event[f"team_leaders_{side}"] = team_leaders(competitor) if competitor and started else []
+            event[f"goalie_{side}"] = probable_goalie(competitor)
+        # The line the NBA reader took for a spread is one side's moneyline here.
+        event["spread"] = ""
+        event["moneyline_a"], event["moneyline_b"] = moneylines(competition, event.get("team_a_code"), event.get("team_b_code"))
         event["leaders"] = []
     return {"events": events}

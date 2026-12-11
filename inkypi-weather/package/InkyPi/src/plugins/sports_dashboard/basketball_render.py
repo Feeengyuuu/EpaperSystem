@@ -33,6 +33,7 @@ BASKETBALL_SPEC_KEYS = {
 # Each sport's card art, and the leader categories its duel shows.
 FACEOFF_BACKDROPS = {"NHL": "hockey"}
 LEADER_DUEL_LABELS = {"NHL": hockey.LEADER_LABELS}
+GOALIE_STATUS_ZH = {"confirmed": "确认", "expected": "预计"}
 # A duel names its categories by icon (scorebug_kit.STAT_ICON_SETS). The NHL's also heads each
 # side with the team's logo and Chinese name; each leader carries the team's small logo on the outside.
 LEADER_DUEL_TEAM_HEADS = ("NHL",)
@@ -174,7 +175,7 @@ class BasketballRenderMixin:
             team_name=team_name,
             logo_fallback=logo_fallback,
             winner_side=basketball._nba_winner_side,
-            pregame_value=basketball._kit_spread_for_side,
+            pregame_value=hockey.moneyline_for_side if sport == "NHL" else basketball._kit_spread_for_side,
             state_labels=basketball._basketball_state_labels,
             row_flag=basketball._basketball_is_clutch,
         )
@@ -210,7 +211,8 @@ class BasketballRenderMixin:
                 ("TV", str(event.get("broadcast") or "").strip() or "TBD"),
                 ("O/U", str(event.get("over_under") or "").replace("O/U", "").strip() or "--"),
             ]
-            rows = [row for row in ("win" if SportsDashboard._faceoff_predictor_share(event) is not None else "",
+            rows = [row for row in ("goalies" if any(event.get(f"goalie_{side}") for side in "ab") else "",
+                                    "win" if SportsDashboard._faceoff_predictor_share(event) is not None else "",
                                     "injuries" if any(event.get(f"injuries_{side}") for side in "ab") else "") if row]
             # The venue already sits on the strip above the tiles; the summary's rows take room from them.
             tile_h = min(KIT_TILE_HEIGHT + 10 - 4 * len(rows), y2 - lower_y1 - 8 - len(rows) * (FACEOFF_PREGAME_ROW + FACEOFF_PREGAME_GAP))
@@ -218,7 +220,9 @@ class BasketballRenderMixin:
                                          image=image, glass=True) + FACEOFF_PREGAME_GAP
             for row in rows:
                 row_box = (x1, row_y, split_x, row_y + FACEOFF_PREGAME_ROW)
-                if row == "win":
+                if row == "goalies":
+                    self._draw_faceoff_goalies(image, draw, row_box, event, spec)
+                elif row == "win":
                     self._draw_faceoff_predictor(image, draw, row_box, event, spec)
                 else:
                     self._draw_faceoff_injuries(image, draw, row_box, event, spec)
@@ -349,6 +353,34 @@ class BasketballRenderMixin:
                 self._draw_text_in_box(draw, (x, y1, x + self._text_width(draw, text, font) + 1, y2), text, font, COLORS["text"])
                 x += self._text_width(draw, text, font)
             left += share + gap
+
+    def _draw_faceoff_goalies(self, image, draw, box, event, spec):
+        """The probable starting goalies on one line: 首发门将, then each side's mark, its goalie by
+        surname in bold and 确认 / 预计 as the feed has it; the two sides share the row evenly."""
+        x1, y1, x2, y2 = [int(value) for value in box]
+        label_font, name_font, plain = self._font(9, True), self._font(9, True), self._font(9, False)
+        label = "首发门将"
+        self._draw_text_in_box(draw, (x1, y1, x1 + self._text_width(draw, label, label_font) + 1, y2), label, label_font,
+                               COLORS["text"])
+        left, gap = x1 + self._text_width(draw, label, label_font) + 8, 10
+        share = (x2 - left - gap) // 2
+        for index, side in enumerate("ab"):
+            goalie = event.get(f"goalie_{side}")
+            if not isinstance(goalie, Mapping) or not goalie.get("name"):
+                continue
+            x, end = left + index * (share + gap), left + index * (share + gap) + share
+            logo = self._faceoff_inline_logo(event, side, spec, FACEOFF_PREGAME_LOGO)
+            if logo is not None:
+                image.paste(logo, (x, (y1 + y2 + 1 - logo.height) // 2), logo)
+                x += logo.width + 3
+            status = GOALIE_STATUS_ZH.get(str(goalie.get("status") or ""), "")
+            status_w = self._text_width(draw, status, plain) + 4 if status else 0
+            name, font = self._fit_text_ellipsis(draw, SportsDashboard._faceoff_injury_name(goalie["name"]),
+                                                 max(1, end - x - status_w), 9, bold=True, min_size=8)
+            self._draw_text_in_box(draw, (x, y1, end - status_w, y2), name, font or name_font, COLORS["text"])
+            if status:
+                x += self._text_width(draw, name, font or name_font) + 4
+                self._draw_text_in_box(draw, (x, y1, end, y2), status, plain, COLORS["text"])
 
     def _faceoff_injury_runs(self, players, count):
         """(text, font) runs for the first ``count`` players ('Morant 12/1', a season leader's

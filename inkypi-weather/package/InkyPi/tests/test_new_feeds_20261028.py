@@ -111,3 +111,83 @@ def test_nhl_games_take_chinese_names_hockey_leaders_and_periods():
     assert [leader["label"] for leader in game["team_leaders_b"]] == ["G", "PTS"]
     assert [hockey.period_label(n) for n in (1, 3, 4, 5)] == ["P1", "P3", "OT", "2OT"]
     assert hockey.scoreboard_days(datetime(2026, 10, 28).date()) == ["20261027", "20261028", "20261029", "20261030"]
+
+
+def _nhl_pregame(odds, probables=True):
+    """WSH @ SEA before face-off, as ESPN's scoreboard carried it on 2026-12-10 (trimmed)."""
+    def competitor(code, side, goalie, status):
+        row = {"homeAway": side, "score": "0", "team": {"abbreviation": code, "displayName": code, "color": "001628"},
+               "records": [{"name": "YTD", "summary": "15-13-0"}]}
+        if probables:
+            row["probables"] = [{"name": "probableStartingGoalie", "abbreviation": "SG",
+                                 "athlete": {"fullName": goalie, "shortName": goalie[0] + ". " + goalie.split()[-1],
+                                             "headshot": "https://a.espncdn.com/i/headshots/nhl/players/full/1.png"},
+                                 "status": {"name": status.title(), "type": status}, "statistics": [], "record": ""}]
+        return row
+    return {"events": [{"id": "9", "date": "2026-12-11T03:00Z", "competitions": [{
+        "date": "2026-12-11T03:00Z", "status": {"period": 0, "type": {"state": "pre", "completed": False}},
+        "competitors": [competitor("WSH", "away", "Logan Thompson", "expected"),
+                        competitor("SEA", "home", "Joey Daccord", "confirmed")],
+        "odds": [odds]}]}]}
+
+
+def test_an_nhl_pregame_line_gives_each_side_its_own_moneyline_not_a_mirrored_spread():
+    from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+
+    feed = {"details": "WSH -192", "overUnder": 6.5, "spread": 1.5,
+            "moneyline": {"home": {"close": {"odds": "+160"}}, "away": {"close": {"odds": "-192"}}}}
+    game = hockey.parse_scoreboard(SportsDashboard, _nhl_pregame(feed), timezone.utc)["events"][0]
+    spec = SportsDashboard({"id": "sports_dashboard"})._basketball_spec("NHL")
+
+    assert (game["moneyline_a"], game["moneyline_b"], game["over_under"]) == ("-192", "+160", "O/U 6.5")
+    # The home side reads +160 as the feed has it: the old card mirrored the favourite's price to +192.
+    assert [spec.hook("pregame_value", game, side, default="") for side in "ab"] == ["-192", "+160"]
+    assert SportsDashboard._kit_spread_for_side(game, "b") == ""
+    # Only the line's short form: the side it names keeps its price, the other shows none.
+    short = hockey.parse_scoreboard(SportsDashboard, _nhl_pregame({"details": "WSH -192"}), timezone.utc)["events"][0]
+    assert [spec.hook("pregame_value", short, side, default="") for side in "ab"] == ["-192", ""]
+    none = hockey.parse_scoreboard(SportsDashboard, _nhl_pregame({}), timezone.utc)["events"][0]
+    assert [spec.hook("pregame_value", none, side, default="") for side in "ab"] == ["", ""]
+    # The NBA keeps its mirrored point spread.
+    nba = SportsDashboard({"id": "sports_dashboard"})._basketball_spec("NBA")
+    assert nba.hook("pregame_value", {"spread": "BOS -6.5", "team_a_code": "LAL", "team_b_code": "BOS"}, "a", default="") == "+6.5"
+
+
+def test_an_nhl_pregame_card_names_the_probable_goalies_the_scoreboard_carries(monkeypatch):
+    from PIL import Image, ImageDraw
+
+    from plugins.sports_dashboard.common import _ACTIVE_COLORS, DAY_COLORS
+    from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+
+    game = hockey.parse_scoreboard(SportsDashboard, _nhl_pregame({}), timezone.utc)["events"][0]
+    assert game["goalie_a"] == {"name": "L. Thompson", "status": "expected"}
+    assert game["goalie_b"] == {"name": "J. Daccord", "status": "confirmed"}
+    bare = hockey.parse_scoreboard(SportsDashboard, _nhl_pregame({}, probables=False), timezone.utc)["events"][0]
+    assert bare["goalie_a"] is None and bare["goalie_b"] is None
+
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda url, size: None)
+    monkeypatch.setattr(plugin, "_load_local_team_logo", lambda name, size: None)
+    written = []
+    original = plugin._draw_text_in_box
+    monkeypatch.setattr(plugin, "_draw_text_in_box", lambda draw, box, text, *args, **kwargs: written.append(
+        (text, tuple(int(value) for value in box))) or original(draw, box, text, *args, **kwargs))
+    now = datetime(2026, 12, 11, 0, 30, tzinfo=timezone.utc)
+
+    def draw(event):
+        written.clear()
+        token = _ACTIVE_COLORS.set(DAY_COLORS)
+        try:
+            image = Image.new("RGB", (556, 268), DAY_COLORS["paper"])
+            plugin._draw_nhl_standalone_panel(image, ImageDraw.Draw(image), (0, 0, 555, 267),
+                                              {"main": event, "events": [event]}, "ESPN LIVE", now)
+        finally:
+            _ACTIVE_COLORS.reset(token)
+        return {text: box for text, box in written}
+
+    shown = draw(game)
+    # One line under the tiles, left of the ticker's split: the label, then each side's goalie and status.
+    row = [shown[text] for text in ("\u9996\u53d1\u95e8\u5c06", "Thompson", "\u9884\u8ba1", "Daccord", "\u786e\u8ba4")]
+    assert len({(box[1], box[3]) for box in row}) == 1 and row[0][3] <= 260
+    assert [box[0] for box in row] == sorted(box[0] for box in row) and row[-1][2] <= 12 + 316
+    assert "\u9996\u53d1\u95e8\u5c06" not in draw(bare)
