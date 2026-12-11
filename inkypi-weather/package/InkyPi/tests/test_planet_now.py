@@ -308,6 +308,74 @@ def test_a_missing_logo_falls_back_to_the_source_in_words(monkeypatch):
     assert drawn == ["太空近况", "NASA · CelesTrak"]
 
 
+ITUNES = {"feed": {"entry": [
+    {"im:name": {"label": "All I Want for Christmas Is You"}, "im:artist": {"label": "Mariah Carey"},
+     "im:image": [{"label": "https://is1-ssl.mzstatic.com/a/55x55bb.png"},
+                  {"label": "https://is1-ssl.mzstatic.com/a/170x170bb.png"}]},
+    {"im:name": {"label": ""}}, {"im:name": {"label": "Last Christmas"}, "im:artist": {"label": "Wham!"}}]}}
+
+
+def test_the_itunes_store_chart_stands_in_when_apples_feed_fails(monkeypatch):
+    from types import SimpleNamespace
+
+    from runtime.refresh_contracts import TaskCancelled, TaskContext
+
+    asked = []
+    apple = {"feed": {"results": [{"name": "Housewife", "artistName": "Tate McRae", "artworkUrl100": "u"}]}}
+
+    def client(answer):
+        def request_json(_method, url, **kwargs):
+            asked.append((url, kwargs["timeout"]))
+            reply = answer if url == sources.APPLE_SONGS_URL else ITUNES
+            if isinstance(reply, BaseException):
+                raise reply
+            return SimpleNamespace(data=reply)
+        return lambda: SimpleNamespace(request_json=request_json)
+
+    context = TaskContext.never_cancelled(deadline_monotonic=10 ** 9)
+    monkeypatch.setattr(sources, "get_http_client", client(apple))
+    data = sources.fetch_apple(context)
+    # Apple's own feed is given a short wait (it hangs for 20 s on its bad days).
+    assert data["chart"] == "apple_music" and data["songs"][0]["name"] == "Housewife"
+    assert asked == [(sources.APPLE_SONGS_URL, (3, 4))]
+    for failure in (RuntimeError("timed out"), {"feed": {"results": []}}):
+        asked.clear()
+        monkeypatch.setattr(sources, "get_http_client", client(failure))
+        data = sources.fetch_apple(context)
+        assert [url for url, _ in asked] == [sources.APPLE_SONGS_URL, sources.ITUNES_SONGS_URL]
+        assert data == {"chart": "itunes", "songs": [
+            {"name": "All I Want for Christmas Is You", "artist": "Mariah Carey",
+             "artwork": "https://is1-ssl.mzstatic.com/a/170x170bb.png"},
+            {"name": "Last Christmas", "artist": "Wham!", "artwork": ""}]}
+        assert sources.valid_apple(data)
+    monkeypatch.setattr(sources, "get_http_client", client(TaskCancelled("stop")))
+    with pytest.raises(TaskCancelled):
+        sources.fetch_apple(context)
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_the_stand_in_chart_is_named_by_the_itunes_logo_and_called_sales(monkeypatch, mode):
+    payload = _payload()
+    settings = {"_inkypi_theme": {"mode": mode}}
+    now = datetime(2026, 11, 10, 11, 12, tzinfo=sources.PACIFIC)
+    cards, original = [], render._card
+    monkeypatch.setattr(render, "_card", lambda canvas, key, title, detail="", source=None: cards.append(
+        (key, detail, source)) or original(canvas, key, title, detail, source))
+
+    apple_page = render.render_page((800, 480), payload, settings, now, {})
+    payload["apple"] = {"data": {**payload["apple"]["data"], "chart": "itunes"}}
+    itunes_page = render.render_page((800, 480), payload, settings, now, {})
+
+    trends = [card for card in cards if card[0] == "trends"]
+    assert trends == [("trends", "热歌 · Housewife", "apple_music"), ("trends", "热销 · Housewife", "itunes")]
+    # A kept reading from before the chart was named is Apple Music's; the header row follows the chart.
+    night = mode == "night"
+    assert render._logo("itunes", night) is not None and render._header_logo("itunes", night).height == 24
+    left, right = itunes_page.info["header_sources"]
+    assert 230 < left < right < 640
+    assert apple_page.crop((230, 4, 640, 50)).tobytes() != itunes_page.crop((230, 4, 640, 50)).tobytes()
+
+
 def test_the_page_says_what_is_missing_without_failing():
     image = render.render_page((800, 480), {}, {}, datetime(2026, 10, 25, 8, 5, tzinfo=sources.PACIFIC), {})
 

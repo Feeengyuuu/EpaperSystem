@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import csv
 import io
+import logging
 import math
 import re
 from datetime import datetime, timedelta, timezone
@@ -28,6 +29,7 @@ from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_client
 from utils.safe_image import ImageLimits, safe_open_base64_image, safe_open_image
 
+logger = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
 USER_AGENT = "InkyPi PlanetNow/1.0 (https://github.com/Feeengyuuu/EpaperSystem)"
 REQUEST_TIMEOUT = (4, 15)
@@ -73,6 +75,10 @@ TRENDS_URL = "https://trends.google.com/trending/rss?geo=US"
 TRENDS_NS = {"ht": "https://trends.google.com/trending/rss"}
 WIKI_FEED_URL = "https://en.wikipedia.org/api/rest_v1/feed/featured/{date:%Y/%m/%d}"
 APPLE_SONGS_URL = "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/5/songs.json"
+# The iTunes Store's own top-songs feed: the stand-in while Apple's marketing RSS is down or slow
+# (it answers in 20 s or not at all some days). A sales chart, not a play count: the page says so.
+ITUNES_SONGS_URL = "https://itunes.apple.com/us/rss/topsongs/limit=5/json"
+APPLE_SONGS_TIMEOUT = (3, 4)
 MARS_URL = "https://mars.nasa.gov/rss/api/"
 # The raw-image feed answers in 14 to 18 s when NASA's CDN has no copy at hand (0.04 s when it
 # has), longer than the page's other feeds are given: it alone may wait this long for the answer.
@@ -506,8 +512,32 @@ def parse_apple(feed):
                        "artwork": str(row.get("artworkUrl100") or "")} for row in results if row.get("name")][:5]}
 
 
+def parse_itunes(feed):
+    entries = (((feed or {}).get("feed") or {}).get("entry")) or []
+    songs = []
+    for row in entries if isinstance(entries, list) else []:
+        name = ((row or {}).get("im:name") or {}).get("label") if isinstance(row, dict) else None
+        if not name:
+            continue
+        images = row.get("im:image") or []
+        artwork = (images[-1] or {}).get("label") if isinstance(images, list) and images else ""
+        artist = row.get("im:artist") if isinstance(row.get("im:artist"), dict) else {}
+        songs.append({"name": str(name), "artist": str(artist.get("label") or ""), "artwork": str(artwork or "")})
+    return {"songs": songs[:5], "chart": "itunes"}
+
+
 def fetch_apple(context):
-    return parse_apple(_json(APPLE_SONGS_URL, context, max_bytes=128 * 1024))
+    """Apple Music's most played, or the iTunes Store's top songs when Apple's feed is down."""
+    try:
+        data = parse_apple(_json(APPLE_SONGS_URL, context, max_bytes=128 * 1024, timeout=APPLE_SONGS_TIMEOUT))
+        if data["songs"]:
+            return {**data, "chart": "apple_music"}
+        logger.info("Apple Music chart listed no songs; using the iTunes Store chart")
+    except TaskCancelled:
+        raise
+    except Exception as exc:  # noqa: BLE001 - any Apple failure falls through to the iTunes chart.
+        logger.info("Apple Music chart unavailable (%s); using the iTunes Store chart", type(exc).__name__)
+    return parse_itunes(_json(ITUNES_SONGS_URL, context, max_bytes=128 * 1024))
 
 
 def valid_apple(data):

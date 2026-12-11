@@ -77,6 +77,7 @@ DOODLES = {key: Path(__file__).resolve().parent / "assets" / "doodles" / f"{name
 # Each source's official logo in assets/logos (tools/build_planet_now_logos.py): the height it
 # is set at in a card's header and its name in words should the file be missing.
 SOURCE_LOGOS = {"noaa": (18, "NOAA"), "caiso": (16, "CAISO"), "apple_music": (12, "Apple Music"),
+                "itunes": (17, "iTunes"),
                 "google_trends": (14, "Google Trends"), "nasa": (18, "NASA"),
                 "wikipedia": (18, "Wikipedia")}
 # Places marked on the satellite crop: (name, lat, lon, label side); a None side is a sea's
@@ -86,9 +87,9 @@ SOURCE_LOGOS = {"noaa": (18, "NOAA"), "caiso": (16, "CAISO"), "apple_music": (12
 HEADER_LOGOS = ("noaa", "caiso", "apple_music", "google_trends", "wikipedia", "nasa", "jpl")
 HEADER_LOGO_HEIGHT, HEADER_LOGO_GAP = 26, 12
 # Wordmarks are wide: they sit lower than the round seals so the row reads as one weight.
-HEADER_LOGO_HEIGHTS = {"apple_music": 13, "caiso": 18, "google_trends": 16, "jpl": 16}
+HEADER_LOGO_HEIGHTS = {"apple_music": 13, "caiso": 18, "google_trends": 16, "jpl": 16, "itunes": 24}
 # When the row is too wide for the header, these go first, in this order.
-HEADER_LOGO_SPARE = ("google_trends", "wikipedia", "apple_music")
+HEADER_LOGO_SPARE = ("google_trends", "wikipedia", "apple_music", "itunes")
 SKY_PLACES = (("旧金山", 37.7793, -122.4193, "left"), ("奥克兰", 37.8044, -122.2712, "right"),
               ("圣何塞", 37.3382, -121.8863, "right"), ("太平洋", 37.36, -122.86, None))
 STATIONS = {"tiangong": "天宫", "iss": "国际空间站"}
@@ -203,11 +204,18 @@ def _header_logo(name, night):
     return None
 
 
-def _header_sources(canvas, left, right):
+def _itunes_chart(payload):
+    """Whether the songs are the iTunes Store's top sellers, standing in for Apple Music's most played."""
+    return ((payload or {}).get("apple", {}).get("data") or {}).get("chart") == "itunes"
+
+
+def _header_sources(canvas, left, right, itunes=False):
     """The sources' logos in one centred row between ``left`` and ``right``, in the cards' order;
     a row too wide gives up HEADER_LOGO_SPARE first, then its last logos. Returns the row's
-    (left, right), or None when nothing was drawn."""
-    row = {name: _header_logo(name, canvas.palette["night"]) for name in HEADER_LOGOS}
+    (left, right), or None when nothing was drawn. ``itunes`` names the iTunes Store where
+    Apple Music stands, while its chart is the one shown."""
+    names = tuple("itunes" if itunes and name == "apple_music" else name for name in HEADER_LOGOS)
+    row = {name: _header_logo(name, canvas.palette["night"]) for name in names}
     return paste_header_logo_row(canvas.image, row, left, right, 28, HEADER_LOGO_GAP, HEADER_LOGO_SPARE)
 
 
@@ -603,7 +611,10 @@ def _trends(canvas, payload, images):
     trends = (payload.get("trends", {}).get("data") or {}).get("items") or []
     wiki = (payload.get("wiki", {}).get("data") or {}).get("articles") or []
     songs = (payload.get("apple", {}).get("data") or {}).get("songs") or []
-    if songs:
+    if songs and _itunes_chart(payload):
+        # The stand-in chart counts sales, not plays: its own logo and its own word.
+        _card(canvas, "trends", "美国热度", f"热销 · {songs[0]['name']}", source="itunes")
+    elif songs:
         _card(canvas, "trends", "美国热度", f"热歌 · {songs[0]['name']}", source="apple_music")
     else:
         _card(canvas, "trends", "美国热度", source="google_trends")
@@ -1105,7 +1116,8 @@ def render_page(dimensions, payload, settings, now, images):
     title_right = pasted[2] if pasted else 16 + canvas.text((16, 27), "环球此刻", 30, anchor="lm")
     date_left = 788 - canvas.text((788, 27), f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, anchor="rm")
     # Between the title and the date: where the page's data comes from, by the sources' own logos.
-    canvas.image.info["header_sources"] = _header_sources(canvas, title_right + 16, date_left - 16)
+    canvas.image.info["header_sources"] = _header_sources(canvas, title_right + 16, date_left - 16,
+                                                         _itunes_chart(payload))
     canvas.rule((12, 52, 788, 52), "ink", 2)
     _earth(canvas, payload)
     _grid(canvas, payload)
