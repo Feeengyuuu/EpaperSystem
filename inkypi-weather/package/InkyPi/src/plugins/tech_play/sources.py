@@ -15,20 +15,30 @@ from zoneinfo import ZoneInfo
 import feedparser
 
 from plugins.ai_papers import sources as paper_sources
-from runtime.refresh_contracts import TaskCancelled
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.http_client import HttpClientError, HttpStatusError, get_http_client
 
 
 PACIFIC = ZoneInfo("America/Los_Angeles")
 USER_AGENT = "InkyPi TechPlay/1.0 (personal e-paper display)"
 REQUEST_TIMEOUT = (3, 9)
+# (id, name, status page, how its state is asked for: see the service status section).
 SERVICES = (
-    ("claude", "Claude", "https://status.claude.com"),
-    ("github", "GitHub", "https://www.githubstatus.com"),
-    ("openai", "OpenAI", "https://status.openai.com"),
-    ("cloudflare", "Cloudflare", "https://www.cloudflarestatus.com"),
-    ("discord", "Discord", "https://discordstatus.com"),
+    ("claude", "Claude", "https://status.claude.com", "summary"),
+    ("github", "GitHub", "https://www.githubstatus.com", "summary"),
+    ("openai", "OpenAI", "https://status.openai.com", "incident_io"),
+    ("cloudflare", "Cloudflare", "https://www.cloudflarestatus.com", "split"),
+    ("discord", "Discord", "https://discordstatus.com", "summary"),
 )
+# Five services share the status source's 14 seconds: 2.5 seconds each, whatever the others take.
+STATUS_SERVICE_SECONDS = 2.5
+STATUS_SOURCE_SECONDS = 14
+STATUS_TIMEOUT = (2, 2.5)
+STATUS_SMALL_BYTES = 8 * 1024
+STATUS_SUMMARY_BYTES = 64 * 1024
+# A service whose page did not answer keeps its last answer this long before it reads unknown.
+STATUS_KEEP_SECONDS = 2 * 3600
+RESOLVED_STATES = {"resolved", "postmortem", "completed"}
 EPIC_URL = "https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"
 TWITCH_TOKEN_URL = "https://id.twitch.tv/oauth2/token"
 IGDB_GAMES_URL = "https://api.igdb.com/v4/games"
@@ -110,42 +120,124 @@ def _get_json(method, url, context, *, max_bytes=512 * 1024, params=None, header
     return response.data
 
 
-# --- Service status (Atlassian Statuspage v2) ------------------------------------------------------
+# --- Service status (Atlassian Statuspage v2 and its look-alikes) -----------------------------------
+# One small JSON answer a service where the page allows it:
+#   summary  /api/v2/summary.json holds the indicator and the open incidents (4-13 KB).
+#   split    Cloudflare's summary lists 487 components (229 KB); its status.json and
+#            incidents/unresolved.json together are under 8 KB.
+#   incident_io  OpenAI's page only mirrors status.json (200 bytes) and has no unresolved-incidents
+#            address (that one answers 404 with a web page). While its indicator is not "none" the
+#            page's own undocumented feed names the open incident; an answer of another shape just
+#            leaves the indicator.
+
+def _status_json(url, context, *, max_bytes):
+    """A status page's JSON answer: capped, and never a web page read as data."""
+    context.raise_if_cancelled()
+    response = get_http_client().request_json(
+        "GET", url, context=context, timeout=STATUS_TIMEOUT, max_bytes=max_bytes,
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+    context.raise_if_cancelled()
+    kind = str((response.headers or {}).get("Content-Type") or (response.headers or {}).get("content-type") or "")
+    if kind and "json" not in kind.lower():
+        raise ValueError("status page answered with something other than JSON")
+    if not isinstance(response.data, dict):
+        raise ValueError("status page answered with no object")
+    return response.data
+
 
 def normalize_status(service_id, name, status_payload, incidents_payload):
     status = (status_payload or {}).get("status") or {}
     indicator = str(status.get("indicator") or "").lower()
     if indicator not in INDICATORS:
         raise ValueError(f"{name} status has an unknown indicator")
-    incidents = [incident for incident in (incidents_payload or {}).get("incidents") or []
-                 if isinstance(incident, dict)]
+    incidents = (incidents_payload or {}).get("incidents")
+    incidents = [incident for incident in (incidents if isinstance(incidents, list) else [])
+                 if isinstance(incident, dict)
+                 and str(incident.get("status") or "").lower() not in RESOLVED_STATES]
     incident = incidents[0] if incidents else None
     return {
         "id": service_id, "name": name, "indicator": indicator,
         "description": _clean(status.get("description"), 60),
-        "incident": _clean(incident.get("name"), 90) if incident else None,
+        "incident": (_clean(incident.get("name"), 90) or None) if incident else None,
         "impact": str(incident.get("impact") or "")[:12] if incident else None,
         "since": incident.get("started_at") or incident.get("created_at") if incident else None,
         "open_incidents": len(incidents),
     }
 
 
-def fetch_status(context):
-    services = []
-    for service_id, name, base in SERVICES:
+def incident_io_incidents(payload):
+    """The open incidents in an incident.io page's own feed, as Statuspage lists them; a feed of
+    another shape has none to show."""
+    summary = payload.get("summary") if isinstance(payload, dict) else None
+    ongoing = summary.get("ongoing_incidents") if isinstance(summary, dict) else None
+    incidents = []
+    for item in ongoing if isinstance(ongoing, list) else []:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            continue
+        started = next((item[key] for key in ("published_at", "started_at", "created_at")
+                        if isinstance(item.get(key), str) and parse_time(item[key])), None)
+        incidents.append({"name": item["name"], "impact": "", "started_at": started})
+    return {"incidents": incidents}
+
+
+def _service_status(service_id, name, base, kind, context):
+    if kind == "summary":
+        summary = _status_json(f"{base}/api/v2/summary.json", context, max_bytes=STATUS_SUMMARY_BYTES)
+        return normalize_status(service_id, name, summary, summary)
+    status = _status_json(f"{base}/api/v2/status.json", context, max_bytes=STATUS_SMALL_BYTES)
+    incidents = {}
+    try:
+        if kind == "split":
+            incidents = _status_json(f"{base}/api/v2/incidents/unresolved.json", context,
+                                     max_bytes=STATUS_SUMMARY_BYTES)
+        elif str((status.get("status") or {}).get("indicator") or "").lower() != "none":
+            incidents = incident_io_incidents(_status_json(f"{base}/proxy/{urlsplit(base).hostname}", context,
+                                                           max_bytes=STATUS_SUMMARY_BYTES))
+    except TaskDeadlineExceeded:
+        incidents = {}  # the indicator is in hand; the service's own slice ends with it
+    except (HttpClientError, ValueError, KeyError, TypeError, AttributeError):
+        incidents = {}  # the indicator still stands
+    return normalize_status(service_id, name, status, incidents)
+
+
+def _kept_status(previous, service_id, now):
+    """The service's last answer, while it is recent enough to stand in for one that did not come."""
+    for service in (previous or {}).get("services") or []:
+        if not isinstance(service, dict) or service.get("id") != service_id:
+            continue
+        checked = parse_time(service.get("checked"))
+        if (service.get("indicator") in INDICATORS and checked is not None
+                and -300 <= (now - checked).total_seconds() <= STATUS_KEEP_SECONDS):
+            return dict(service)
+    return None
+
+
+def fetch_status(context, previous=None, now=None):
+    """Every service's state. Each has a short slice of its own, so a slow page cannot take the
+    others' time; one that does not answer keeps its last recent answer, else reads unknown."""
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    services, answered = [], 0
+    for service_id, name, base, kind in SERVICES:
+        context.raise_if_cancelled()
+        child = TaskContext(context.cancel_event,
+                            min(context.deadline_monotonic, context.clock() + STATUS_SERVICE_SECONDS),
+                            context.clock)
         try:
-            status = _get_json("GET", f"{base}/api/v2/status.json", context, max_bytes=64 * 1024)
-            try:
-                incidents = _get_json("GET", f"{base}/api/v2/incidents/unresolved.json", context,
-                                      max_bytes=256 * 1024)
-            except HttpClientError:
-                incidents = {}  # some pages only mirror status.json; the indicator still stands
-            services.append(normalize_status(service_id, name, status, incidents))
+            service = _service_status(service_id, name, base, kind, child)
+            service["checked"] = now.isoformat()
+            answered += 1
+        except TaskDeadlineExceeded:
+            context.raise_if_cancelled()  # the whole refresh ending is not this service's fault
+            service, failure = None, "TaskDeadlineExceeded"
         except (HttpClientError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            service, failure = None, type(exc).__name__
+        if service is None:
             # One unreachable status page marks only that service unknown.
-            services.append({"id": service_id, "name": name, "indicator": "unknown",
-                             "description": type(exc).__name__, "incident": None, "open_incidents": 0})
-    if all(service["indicator"] == "unknown" for service in services):
+            service = _kept_status(previous, service_id, now) or {
+                "id": service_id, "name": name, "indicator": "unknown", "description": failure,
+                "incident": None, "open_incidents": 0}
+        services.append(service)
+    if not answered:
         raise ValueError("no status page answered")
     return {"services": services}
 

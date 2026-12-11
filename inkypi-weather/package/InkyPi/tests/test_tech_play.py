@@ -1,4 +1,5 @@
 import sys
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,28 +20,148 @@ def _context():
     return TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30)
 
 
+OK_STATUS = {"indicator": "none", "description": "All Systems Operational"}
+
+
 def test_status_pages_degrade_per_service(monkeypatch):
-    def fake_get(_method, url, _context, **_kwargs):
+    asked = []
+
+    def fake_get(url, _context, **_kwargs):
+        asked.append(url)
         if "githubstatus" in url:
             raise HttpStatusError("GET", url, 503)
-        if "openai" in url and "incidents" in url:
-            raise HttpStatusError("GET", url, 404)
         if "cloudflare" in url and "status.json" in url:
             return {"status": {"indicator": "major", "description": "Partial outage"}}
         if "cloudflare" in url:
             return {"incidents": [{"name": "Incorrect geo location", "impact": "major",
                                    "started_at": "2026-10-21T18:00:00Z"}]}
-        if "incidents" in url:
-            return {"incidents": []}
-        return {"status": {"indicator": "none", "description": "All Systems Operational"}}
+        if "summary.json" in url:
+            return {"status": OK_STATUS, "incidents": [], "components": [{"name": "API"}]}
+        return {"status": OK_STATUS}
 
-    monkeypatch.setattr(sources, "_get_json", fake_get)
+    monkeypatch.setattr(sources, "_status_json", fake_get)
     services = {item["id"]: item for item in sources.fetch_status(_context())["services"]}
 
     assert services["github"]["indicator"] == "unknown"
     assert services["openai"]["indicator"] == "none"
     assert services["cloudflare"]["indicator"] == "major"
     assert services["cloudflare"]["incident"] == "Incorrect geo location"
+    # One answer a Statuspage service, two small ones for Cloudflare, and OpenAI's page is never
+    # asked for the unresolved-incidents address it does not have (nor for anything while it is fine).
+    assert asked == [
+        "https://status.claude.com/api/v2/summary.json", "https://www.githubstatus.com/api/v2/summary.json",
+        "https://status.openai.com/api/v2/status.json", "https://www.cloudflarestatus.com/api/v2/status.json",
+        "https://www.cloudflarestatus.com/api/v2/incidents/unresolved.json",
+        "https://discordstatus.com/api/v2/summary.json"]
+
+
+def test_a_summary_names_its_open_incident_and_skips_resolved_ones(monkeypatch):
+    summary = {"status": {"indicator": "minor", "description": "Partially Degraded Service"}, "incidents": [
+        {"name": "Old trouble", "impact": "major", "status": "resolved", "started_at": "2026-10-20T18:00:00Z"},
+        {"name": "Delayed webhooks", "impact": "minor", "status": "identified",
+         "started_at": "2026-10-21T18:00:00Z"}]}
+    monkeypatch.setattr(sources, "_status_json",
+                        lambda url, _context, **_kwargs: summary if "summary" in url else {"status": OK_STATUS})
+    services = {item["id"]: item for item in sources.fetch_status(_context(), None, NOW)["services"]}
+
+    assert services["github"]["incident"] == "Delayed webhooks"
+    assert services["github"]["open_incidents"] == 1
+    assert services["github"]["since"] == "2026-10-21T18:00:00Z"
+    assert services["github"]["checked"] == NOW.astimezone(timezone.utc).isoformat()
+
+
+@pytest.mark.parametrize("feed, incident", [
+    ({"summary": {"ongoing_incidents": [{"name": "Elevated errors in ChatGPT", "status": "investigating",
+                                         "published_at": "2026-10-21T18:00:00Z"}]}},
+     "Elevated errors in ChatGPT"),
+    ({"summary": {"ongoing_incidents": [{"title": "renamed field"}]}}, None),
+    ({"summary": "moved"}, None),
+    (["not", "an", "object"], None),
+    (HttpStatusError("GET", "https://status.openai.com/proxy/status.openai.com", 404), None),
+])
+def test_openai_names_its_incident_from_its_own_feed_or_shows_only_the_indicator(monkeypatch, feed, incident):
+    asked = []
+
+    def fake_get(url, _context, **_kwargs):
+        asked.append(url)
+        if "/proxy/" in url:
+            if isinstance(feed, Exception):
+                raise feed
+            return feed
+        if "openai" in url:
+            return {"status": {"indicator": "major", "description": "Partial System Outage"}}
+        return {"status": OK_STATUS, "incidents": []}
+
+    monkeypatch.setattr(sources, "_status_json", fake_get)
+    services = {item["id"]: item for item in sources.fetch_status(_context())["services"]}
+
+    assert "https://status.openai.com/proxy/status.openai.com" in asked
+    assert services["openai"]["indicator"] == "major"
+    assert services["openai"]["incident"] == incident
+    assert services["openai"]["open_incidents"] == (1 if incident else 0)
+
+
+class _Answer:
+    def __init__(self, data, content_type):
+        self.data, self.headers = data, {"Content-Type": content_type}
+
+
+def test_a_status_answer_is_capped_and_a_web_page_is_never_read_as_data(monkeypatch):
+    calls = []
+
+    class Client:
+        def request_json(self, method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            return _Answer({"status": OK_STATUS}, "text/html; charset=utf-8" if "page" in url else "application/json")
+
+    monkeypatch.setattr(sources, "get_http_client", lambda: Client())
+    assert sources._status_json("https://example.test/api", _context(), max_bytes=4096) == {"status": OK_STATUS}
+    assert calls[0][2]["max_bytes"] == 4096 and calls[0][2]["timeout"] == sources.STATUS_TIMEOUT
+    with pytest.raises(ValueError):
+        sources._status_json("https://example.test/page", _context(), max_bytes=4096)
+    # Five services at their slowest still end inside the status source's own time.
+    assert max(sources.STATUS_TIMEOUT) <= sources.STATUS_SERVICE_SECONDS
+    assert len(sources.SERVICES) * sources.STATUS_SERVICE_SECONDS < sources.STATUS_SOURCE_SECONDS
+    assert sources.STATUS_SUMMARY_BYTES <= 64 * 1024
+
+
+def test_a_slow_service_only_uses_its_own_slice_and_keeps_its_last_recent_answer(monkeypatch):
+    clock = [100.0]
+    context = TaskContext(threading.Event(), 100.0 + sources.STATUS_SOURCE_SECONDS, lambda: clock[0])
+    slices = {}
+
+    def fake_get(url, child, **_kwargs):
+        slices[url] = child.remaining_seconds()
+        if "githubstatus" in url or "claude" in url:
+            clock[0] += sources.STATUS_SERVICE_SECONDS  # the page hangs for its whole slice
+            child.raise_if_cancelled()
+        return {"status": OK_STATUS, "incidents": []}
+
+    monkeypatch.setattr(sources, "_status_json", fake_get)
+    recent = (NOW - timedelta(minutes=20)).astimezone(timezone.utc).isoformat()
+    old = (NOW - timedelta(hours=3)).astimezone(timezone.utc).isoformat()
+    previous = {"services": [
+        {"id": "github", "name": "GitHub", "indicator": "minor", "description": "Degraded", "incident": "Slow pushes",
+         "open_incidents": 1, "checked": recent},
+        {"id": "claude", "name": "Claude", "indicator": "none", "description": "fine", "incident": None,
+         "open_incidents": 0, "checked": old}]}
+    services = {item["id"]: item for item in sources.fetch_status(context, previous, NOW)["services"]}
+
+    assert services["github"]["indicator"] == "minor" and services["github"]["incident"] == "Slow pushes"
+    assert services["github"]["checked"] == recent
+    assert services["claude"]["indicator"] == "unknown"  # its last answer is too old to stand in
+    assert all(services[name]["indicator"] == "none" for name in ("openai", "cloudflare", "discord"))
+    assert all(remaining <= sources.STATUS_SERVICE_SECONDS for remaining in slices.values())
+    assert slices["https://discordstatus.com/api/v2/summary.json"] == sources.STATUS_SERVICE_SECONDS
+
+
+def test_no_status_page_answering_fails_the_source_so_the_book_keeps_its_last_page(monkeypatch):
+    def fake_get(url, _context, **_kwargs):
+        raise HttpStatusError("GET", url, 503)
+
+    monkeypatch.setattr(sources, "_status_json", fake_get)
+    with pytest.raises(ValueError):
+        sources.fetch_status(_context(), {"services": []}, NOW)
 
 
 def _offer(start, end):

@@ -103,10 +103,17 @@ class TechPlay(BasePlugin):
             upcoming_spec = Source("upcoming", {"source": "steam"}, sources.fetch_steam_upcoming,
                                    fresh_seconds=12 * 3600, usable_seconds=5 * 86400,
                                    validate=sources.valid_upcoming, timeout_seconds=12)
+        # A service whose page does not answer keeps its last recent answer from the book.
+        status_identity = {"services": [item[0] for item in sources.SERVICES], "feed": "summary"}
+        kept_status = book.read(Source("status", status_identity, None, fresh_seconds=0, usable_seconds=0,
+                                       validate=sources.valid_status))
+        kept_services = (kept_status or {}).get("data") or {}
         payload = {
-            "status": load(Source("status", {"services": [item[0] for item in sources.SERVICES]},
-                                  sources.fetch_status, fresh_seconds=600, usable_seconds=6 * 3600,
-                                  validate=sources.valid_status, timeout_seconds=12)),
+            "status": book.load(Source(
+                "status", status_identity, lambda ctx: sources.fetch_status(ctx, kept_services, now),
+                fresh_seconds=600, usable_seconds=6 * 3600, validate=sources.valid_status,
+                timeout_seconds=sources.STATUS_SOURCE_SECONDS),
+                now, allow_network=allow_network, context=context, force=force, kept=kept_status),
             "epic": load(Source("epic", {"country": "US"}, lambda ctx: sources.fetch_epic(now, ctx),
                                 fresh_seconds=3 * 3600, usable_seconds=3 * 86400, validate=sources.valid_epic,
                                 timeout_seconds=8)),
