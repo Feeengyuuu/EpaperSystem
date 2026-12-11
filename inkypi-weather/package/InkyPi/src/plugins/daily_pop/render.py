@@ -32,6 +32,8 @@ NIGHT = {"paper": "#000000", "ink": "#edf1ea", "muted": "#c6d0d5", "rule": "#5a5
 # Bilibili is its official blue (the wordmark's), as on its logo.
 BRANDS = {"bilibili": (0x00, 0xA1, 0xD6), "bangumi": (0xF0, 0x91, 0x99), "wiki": (0x33, 0x66, 0xCC),
           "epic": (0x0B, 0x3D, 0x91), "songs": (0xFA, 0x24, 0x3C), "puzzle": (0x81, 0xB6, 0x4C)}
+# The songs card wears Spotify's green while it shows Spotify's chart.
+SPOTIFY_GREEN = (0x1E, 0xD7, 0x60)
 CARDS = {"bilibili": (12, 58, 276, 468), "bangumi": (284, 58, 520, 312), "wiki": (284, 318, 520, 468),
          "epic": (528, 58, 788, 262), "songs": (528, 268, 788, 372), "puzzle": (528, 378, 788, 468)}
 TITLES = {"bilibili": "B站热门", "bangumi": "今日新番", "wiki": "维基热读", "epic": "今日地球",
@@ -158,15 +160,19 @@ def _card(canvas, name, note="", *, title=None, logo=True, source=None):
     ringed = name in RINGED
     canvas.draw.rounded_rectangle((left, top, right, bottom), radius=6, width=2 if ringed else 1,
                                   outline=BRANDS[name] if ringed else canvas.color("rule"))
-    canvas.draw.rounded_rectangle((left, top, right, top + BAR), radius=6, fill=BRANDS[name],
+    canvas.draw.rounded_rectangle((left, top, right, top + BAR), radius=6,
+                                  fill=SPOTIFY_GREEN if source == "spotify" else BRANDS[name],
                                   corners=(True, True, False, False))
     middle = top + BAR + 12
     x = left + 10
     file_name, height, logo_title = LOGOS.get(name, (None, 0, None))
     if source == "itunes":
         file_name, height, logo_title = "itunes", 17, "热歌"
+    if source == "spotify":
+        file_name, height, logo_title = "spotify", 17, "周榜"
     art = _logo(file_name, height, sum(canvas.color("paper")) < 200) if logo and file_name else None
-    label = title or (logo_title if art is not None else "iTunes 热歌" if source == "itunes" else TITLES[name])
+    label = title or (logo_title if art is not None else
+                      {"itunes": "iTunes 热歌", "spotify": "Spotify 周榜"}.get(source, TITLES[name]))
     if art is not None:
         canvas.image.paste(art, (x, round(middle - art.height / 2)), art)
         x += art.width + 6
@@ -180,11 +186,11 @@ def _card(canvas, name, note="", *, title=None, logo=True, source=None):
     return top + BAR + 24
 
 
-def _doodles(canvas, name, top):
+def _doodles(canvas, name, top, tint=None):
     """Lay the card's doodles in its source colour under the content it is about to draw."""
     left, _top, right, bottom = CARDS[name]
     paint_doodles(canvas.image, (left + 2, top - 4, right - 2, bottom - 2), ASSETS / "doodles" / f"{DOODLES[name]}.png",
-                  BRANDS[name], radius=4, offset=(left, top))
+                  tint or BRANDS[name], radius=4, offset=(left, top))
 
 
 def _paste_fit(canvas, picture, box, *, centering=(0.5, 0.5), radius=5):
@@ -641,16 +647,28 @@ def genre_icon(genre, colour):
     return glyph
 
 
+def spotify_note(data):
+    """The Spotify card's subtitle: whose chart and the day its week ended ("全球 · 截至 12/03")."""
+    day = str(data.get("day") or "")
+    return f"全球 · 截至 {day[5:7]}/{day[8:10]}" if len(day) == 10 else "全球 · 每周"
+
+
 def _songs(canvas, payload, images, now=None):
-    songs = payload["songs"]["data"].get("songs") or []
-    history = (payload.get("history") or {}).get("songs") or {}
-    moves = chart_moves(songs, history.get("previous"), "name") if history.get("previous") else {}
-    chart = payload["songs"]["data"].get("chart")
-    if chart == "itunes":
-        top = _card(canvas, "songs", "美国 · 热销榜", source="itunes")
+    """The songs card: Apple's most played (its iTunes stand-in) and Spotify's weekly global chart
+    take turns on it, each under its own logo and colour."""
+    data = sources.music_chart(payload, now)
+    songs = data.get("songs") or []
+    chart = data.get("chart")
+    if chart == "spotify":
+        # Spotify's chart says itself how each song moved since last week.
+        moves = {song.get("name"): sources.spotify_move(song) for song in songs}
+        top = _card(canvas, "songs", spotify_note(data), source="spotify")
     else:
-        top = _card(canvas, "songs", "美国 · 播放最多")
-    _doodles(canvas, "songs", top)
+        history = (payload.get("history") or {}).get("songs") or {}
+        moves = chart_moves(songs, history.get("previous"), "name") if history.get("previous") else {}
+        top = _card(canvas, "songs", "美国 · 热销榜", source="itunes") if chart == "itunes" else \
+            _card(canvas, "songs", "美国 · 播放最多")
+    _doodles(canvas, "songs", top, SPOTIFY_GREEN if chart == "spotify" else None)
     left, _top, right, bottom = CARDS["songs"]
     if not songs:
         canvas.text(((left + right) / 2, (top + bottom) / 2), "榜单暂不可用", 13, "muted", anchor="mm")
@@ -679,7 +697,8 @@ def _songs(canvas, payload, images, now=None):
         end = right - 10
         artist_w = canvas.width(song.get("artist") or "", 9, bold=False)
         icon = genre_icon(song.get("genre"), tuple(canvas.color("muted"))[:3])
-        when = release_label(song, now)
+        # Spotify's chart gives no genre or release day: the song's place last week closes its line.
+        when = f"上周 #{song['previous']}" if chart == "spotify" and song.get("previous") else release_label(song, now)
         when_w = canvas.width(when, 9, bold=False) if when else 0
         if when and artist_x + artist_w + 8 + when_w <= end:
             canvas.text((end, lower), when, 9, "muted", anchor="rm", bold=False)
@@ -725,8 +744,10 @@ def _source_key(canvas, left, right, songs_chart=None):
         file_name, height = KEY_LOGOS[name]
         if name == "songs" and songs_chart == "itunes":
             file_name, height = "itunes", 17
+        if name == "songs" and songs_chart == "spotify":
+            file_name, height = "spotify", 17
         art = _logo(file_name, height, night)
-        label = "iTunes" if name == "songs" and songs_chart == "itunes" else SHORT_NAMES[name]
+        label = {"itunes": "iTunes", "spotify": "Spotify"}.get(songs_chart if name == "songs" else None, SHORT_NAMES[name])
         width = art.width if art is not None else 14 + canvas.width(label, 11, bold=False)
         if x + width > right:
             break
@@ -745,7 +766,7 @@ def render_page(dimensions, payload, settings, now, images):
     placed = paste_local_wordmark(canvas.image, ASSETS / "title_wordmark.png", (10, 2, 230, 50), align="left")
     title_right = placed[2] if placed else 14 + canvas.text((14, 26), "今日热榜", 28, anchor="lm")
     date_left = 788 - canvas.text((788, 26), f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, anchor="rm")
-    _source_key(canvas, title_right + 16, date_left - 14, payload["songs"]["data"].get("chart"))
+    _source_key(canvas, title_right + 16, date_left - 14, sources.music_chart(payload, now).get("chart"))
     canvas.rule((12, 52, 788, 52), "ink", 2)
     _bilibili(canvas, payload, images)
     _bangumi(canvas, payload, images, now)

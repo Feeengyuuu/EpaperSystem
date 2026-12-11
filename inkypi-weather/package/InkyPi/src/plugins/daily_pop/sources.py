@@ -40,6 +40,11 @@ APPLE_SONGS_URL = "https://rss.marketingtools.apple.com/api/v2/us/music/most-pla
 # (it answered 502/504 for hours on 2026-10-24).
 ITUNES_SONGS_URL = "https://itunes.apple.com/us/rss/topsongs/limit=10/json"
 APPLE_SONGS_TIMEOUT = (3, 4)
+# Spotify's weekly global chart, as its own charts site reads it without a login (songs, albums and
+# artists, 50 each, out on Thursdays): the songs card takes turns between it and Apple's chart.
+SPOTIFY_CHARTS_URL = "https://charts-spotify-com-service.spotify.com/public/v0/charts"
+SPOTIFY_SONGS_CHART = "REGIONAL_GLOBAL_WEEKLY"
+MUSIC_TURN_SECONDS = 10 * 60
 WIKI_FEED_URL = "https://api.wikimedia.org/feed/v1/wikipedia/zh/featured/{date:%Y/%m/%d}"
 # Feeds tried for the most-read list, newest first (fetch_most_read).
 WIKI_FEED_DAYS = 2
@@ -48,7 +53,7 @@ EPIC_URL = "https://epic.gsfc.nasa.gov/api/natural"
 EPIC_IMAGE_URL = "https://epic.gsfc.nasa.gov/archive/natural/{date:%Y/%m/%d}/jpg/{name}.jpg"
 IMAGE_HOSTS = ("i0.hdslb.com", "i1.hdslb.com", "i2.hdslb.com", "lain.bgm.tv", "is1-ssl.mzstatic.com",
                "is2-ssl.mzstatic.com", "is3-ssl.mzstatic.com", "is4-ssl.mzstatic.com", "is5-ssl.mzstatic.com",
-               "upload.wikimedia.org", "www.chess.com", "epic.gsfc.nasa.gov")
+               "upload.wikimedia.org", "www.chess.com", "epic.gsfc.nasa.gov", "i.scdn.co")
 MAX_VIDEOS = 6
 MAX_SHOWS = 8
 # The page shows today's first BANGUMI_SHOWN shows; only they get their details fetched.
@@ -359,6 +364,63 @@ def fetch_songs(context):
 
 def valid_songs(data):
     return bool((data or {}).get("songs"))
+
+
+# --- Spotify: weekly top songs, global -------------------------------------------------------
+
+def normalize_spotify(payload):
+    """The weekly global chart's first songs: each with its place, last week's (None for a song new
+    to the chart or back on it) and whether it is new, and the chart's last day ("day")."""
+    charts = (payload or {}).get("chartEntryViewResponses") if isinstance(payload, dict) else None
+    songs, day = [], ""
+    for chart in charts if isinstance(charts, list) else []:
+        shown = (chart or {}).get("displayChart") if isinstance(chart, dict) else None
+        if not isinstance(shown, dict) or (shown.get("chartMetadata") or {}).get("alias") != SPOTIFY_SONGS_CHART:
+            continue
+        day = _release_day(shown.get("date"))
+        for row in chart.get("entries") or []:
+            track = (row or {}).get("trackMetadata") if isinstance(row, dict) else None
+            entry = row.get("chartEntryData") if isinstance(track, dict) else None
+            name = _clean(track.get("trackName"), 50) if isinstance(track, dict) else ""
+            if not name or not isinstance(entry, dict):
+                continue
+            artists = [_clean(artist.get("name"), 30) for artist in track.get("artists") or []
+                       if isinstance(artist, dict) and artist.get("name")]
+            songs.append({"name": name, "artist": _clean(", ".join(artists[:3]), 40),
+                          "artwork": https(track.get("displayImageUri")), "rank": _count(entry.get("currentRank")),
+                          "previous": _count(entry.get("previousRank")) or None,
+                          "new": entry.get("entryStatus") == "NEW_ENTRY"})
+            if len(songs) >= MAX_SONGS:
+                break
+        break
+    if not songs:
+        raise ValueError("Spotify returned no weekly songs")
+    return {"songs": songs, "chart": "spotify", **({"day": day} if day else {})}
+
+
+def fetch_spotify(context):
+    return normalize_spotify(_get(SPOTIFY_CHARTS_URL, context, max_bytes=512 * 1024))
+
+
+def spotify_move(song):
+    """A song's move on Spotify's chart since last week: "new", places gained (+) or lost (-), or
+    None for one back on the chart (it has no last week to compare)."""
+    if song.get("new"):
+        return "new"
+    if not song.get("previous") or not song.get("rank"):
+        return None
+    return int(song["previous"]) - int(song["rank"])
+
+
+def music_chart(payload, now):
+    """The chart the songs card shows now: Apple's and Spotify's take turns every MUSIC_TURN_SECONDS;
+    either stands alone while the other is not at hand."""
+    apple = ((payload.get("songs") or {}).get("data")) or {}
+    spotify = ((payload.get("spotify") or {}).get("data")) or {}
+    turn = int(now.timestamp()) // MUSIC_TURN_SECONDS % 2 if now is not None else 0
+    if valid_songs(spotify) and (turn or not valid_songs(apple)):
+        return spotify
+    return apple
 
 
 # --- Chinese Wikipedia: most read ----------------------------------------------------------

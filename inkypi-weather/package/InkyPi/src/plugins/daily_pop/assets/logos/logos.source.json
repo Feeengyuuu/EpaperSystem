@@ -11,6 +11,17 @@
         96
       ],
       "sha256": "cfaeae46dd6874504402a3aaa6e5f0358acdd9b2453e841eecfea7f023a7e301"
+    },
+    "spotify": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/2/26/Spotify_logo_with_text.svg/500px-Spotify_logo_with_text.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:Spotify_logo_with_text.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "15b2ddd284126b2fe84dadc10fa5fa69064fbfdd3ae489be0241732aa070d7b5",
+      "size": [
+        213,
+        64
+      ],
+      "sha256": "6f3b3d29fa9eb7b0d1368e63eee6bf2c5dada61ea0e6d455008a7ff7befeab8f"
     }
   }
 }

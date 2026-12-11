@@ -1,5 +1,5 @@
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -573,3 +573,102 @@ def test_most_read_rows_draw_their_five_day_reads_only_beside_a_whole_title(monk
     for row in data["articles"]:
         row.pop("trend")
     render_page((800, 480), payload, {"_inkypi_theme": {"mode": "night"}}, NOW, {})
+
+
+SPOTIFY = {"chartEntryViewResponses": [
+    {"displayChart": {"date": "2026-12-03", "chartMetadata": {"alias": "ALBUM_GLOBAL_WEEKLY"}},
+     "entries": [{"chartEntryData": {"currentRank": 1}, "albumMetadata": {"albumName": "An Album"}}]},
+    {"displayChart": {"date": "2026-12-03", "chartMetadata": {"alias": "REGIONAL_GLOBAL_WEEKLY"}}, "entries": [
+        {"chartEntryData": {"currentRank": 1, "previousRank": 6, "entryStatus": "MOVED_UP"},
+         "trackMetadata": {"trackName": "All I Want for Christmas Is You",
+                           "displayImageUri": "https://i.scdn.co/image/ab67616d00001e02c086",
+                           "artists": [{"name": "Mariah Carey"}]}},
+        {"chartEntryData": {"currentRank": 2, "previousRank": -1, "entryStatus": "NEW_ENTRY"},
+         "trackMetadata": {"trackName": "Brand New", "displayImageUri": "https://evil.example/x.jpg",
+                           "artists": [{"name": "One"}, {"name": "Two"}]}},
+        {"chartEntryData": {"currentRank": 3, "previousRank": -1, "entryStatus": "RE_ENTRY"},
+         "trackMetadata": {"trackName": "Back Again", "artists": []}},
+        {"chartEntryData": {"currentRank": 4, "previousRank": 2, "entryStatus": "MOVED_DOWN"},
+         "trackMetadata": {"trackName": "Falling", "artists": [{"name": "Three"}]}},
+        {"chartEntryData": {"currentRank": 5}, "trackMetadata": {"trackName": ""}}]}]}
+
+
+def test_spotifys_weekly_chart_gives_each_song_its_move_since_last_week():
+    data = sources.normalize_spotify(SPOTIFY)
+
+    assert (data["chart"], data["day"]) == ("spotify", "2026-12-03")
+    assert [(song["name"], song["artist"], song["rank"], song["previous"]) for song in data["songs"]] == [
+        ("All I Want for Christmas Is You", "Mariah Carey", 1, 6), ("Brand New", "One, Two", 2, None),
+        ("Back Again", "", 3, None), ("Falling", "Three", 4, 2)]
+    assert [sources.spotify_move(song) for song in data["songs"]] == [5, "new", None, -2]
+    # Covers come only from Spotify's image host.
+    assert sources.safe_image_url(data["songs"][0]["artwork"]) == "https://i.scdn.co/image/ab67616d00001e02c086"
+    assert sources.safe_image_url(data["songs"][1]["artwork"]) is None
+    for empty in ({}, {"chartEntryViewResponses": [SPOTIFY["chartEntryViewResponses"][0]]}):
+        with pytest.raises(ValueError):
+            sources.normalize_spotify(empty)
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_the_songs_card_takes_turns_between_apple_and_spotify_under_each_ones_logo(monkeypatch, mode):
+    from plugins.daily_pop import render
+
+    payload = _payload()
+    spotify = sources.normalize_spotify(SPOTIFY)
+    apple_turn = NOW.replace(minute=0)
+    spotify_turn = NOW.replace(minute=10)
+    assert int(apple_turn.timestamp()) // sources.MUSIC_TURN_SECONDS % 2 == 0
+    # Without Spotify's chart the card is Apple's on every turn; without Apple's, Spotify's.
+    assert sources.music_chart(payload, spotify_turn) is payload["songs"]["data"]
+    payload["spotify"] = {"data": spotify, "state": "live"}
+    assert sources.music_chart(payload, apple_turn) is payload["songs"]["data"]
+    assert sources.music_chart(payload, spotify_turn) is spotify
+    assert sources.music_chart({**payload, "songs": {"data": {}}}, apple_turn) is spotify
+
+    requested, texts, moves = [], [], []
+    original_logo, original_text, original_move = render._logo, render.PageCanvas.text, render._move_badge
+    monkeypatch.setattr(render, "_logo", lambda name, *a: requested.append(name) or original_logo(name, *a))
+    monkeypatch.setattr(render.PageCanvas, "text", lambda self, xy, text, *a, **k: (
+        texts.append(str(text)), original_text(self, xy, text, *a, **k))[1])
+    monkeypatch.setattr(render, "_move_badge", lambda canvas, xy, move, **k: moves.append(move) or
+                        original_move(canvas, xy, move, **k))
+    image = render_page((800, 480), payload, {"themeMode": mode}, spotify_turn, {})
+    assert requested.count("spotify") == 2 and "apple_music" not in requested
+    assert {"周榜", "全球 · 截至 12/03", "All I Want for Christmas Is You", "Mariah Carey", "上周 #6"} <= set(texts)
+    assert moves[-3:] == [5, "new", None]
+    left, top, right, _bottom = render.CARDS["songs"]
+    assert image.getpixel(((left + right) // 2, top + 2))[:3] == render.SPOTIFY_GREEN
+
+    requested.clear()
+    image = render_page((800, 480), payload, {"themeMode": mode}, apple_turn, {})
+    assert "apple_music" in requested and "spotify" not in requested
+    assert image.getpixel(((left + right) // 2, top + 2))[:3] == render.BRANDS["songs"]
+
+
+def test_spotifys_chart_is_kept_through_a_cached_redraw_and_a_failed_refresh(tmp_path, monkeypatch):
+    from plugins.daily_pop.daily_pop import DailyPop
+    from runtime.refresh_contracts import TaskContext
+    import threading
+    import time
+
+    monkeypatch.setenv("DAILY_POP_CACHE_DIR", str(tmp_path))
+    asked = []
+
+    def fake_get(url, context, **kwargs):
+        asked.append(url)
+        if "spotify" in url:
+            if len([one for one in asked if "spotify" in one]) > 1:
+                raise RuntimeError("down")
+            return SPOTIFY
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(sources, "_get", fake_get)
+    plugin = DailyPop({"id": "daily_pop"})
+    context = TaskContext(threading.Event(), time.monotonic() + 30, time.monotonic)
+    first = plugin._payload({}, NOW, allow_network=True, context=context)
+    assert first["spotify"]["data"]["songs"][0]["rank"] == 1
+    assert len([one for one in asked if "spotify" in one]) == 1
+    # A cached redraw reads the kept chart; a later failed refresh keeps showing it.
+    cached = plugin._payload({}, NOW, allow_network=False, context=context)
+    later = plugin._payload({}, NOW + timedelta(days=1), allow_network=True, context=context)
+    assert cached["spotify"]["data"] == later["spotify"]["data"] == first["spotify"]["data"]

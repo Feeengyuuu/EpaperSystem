@@ -149,6 +149,10 @@ class DailyPop(BasePlugin):
                               lambda ctx: sources.fetch_show_details(shown, now, ctx), fresh_seconds=86400,
                               usable_seconds=3 * 86400, validate=sources.valid_show_details,
                               timeout_seconds=20)) if shown else {}
+        # Spotify's weekly chart takes turns with Apple's on the songs card. It is an extra: without
+        # it the card is Apple's alone, and it stays out of the page's provenance.
+        spotify = load(Source("spotify", {"chart": "global-weekly"}, sources.fetch_spotify, fresh_seconds=12 * 3600,
+                              usable_seconds=10 * 86400, validate=sources.valid_songs, timeout_seconds=10))
         history = self._read_history()
         changed = False
         if allow_network:
@@ -161,7 +165,8 @@ class DailyPop(BasePlugin):
                 except OSError as exc:
                     logger.warning("Daily Pop history not saved: %s", exc)
         songs = ((results["songs"].get("data") or {}).get("songs") or [])[:3]
-        return {**results, "history": history, "bangumi_details": (details.get("data") or {}).get("shows") or {},
+        return {**results, "spotify": spotify, "history": history,
+                "bangumi_details": (details.get("data") or {}).get("shows") or {},
                 "artist_photos": self._artist_photos(songs, now, allow_network=allow_network, context=context),
                 "provenance": combined_provenance(results.values())}
 
@@ -209,6 +214,7 @@ class DailyPop(BasePlugin):
         urls = [video.get("cover") for video in payload["bilibili"]["data"].get("videos", [])[:4]]
         urls += [show.get("cover") for show in payload["bangumi"]["data"].get("shows", [])[:sources.BANGUMI_SHOWN]]
         urls += [song.get("artwork") for song in payload["songs"]["data"].get("songs", [])[:3]]
+        urls += [song.get("artwork") for song in ((payload.get("spotify") or {}).get("data") or {}).get("songs", [])[:3]]
         urls += [payload["puzzle"]["data"].get("image")]
         options = {"http": get_http_client(), "context": context, "safe_url": sources.safe_image_url,
                    "user_agent": sources.USER_AGENT}

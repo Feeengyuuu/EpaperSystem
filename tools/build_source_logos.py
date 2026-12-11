@@ -46,6 +46,8 @@
   streaming services TMDB lists, which TMDB asks to credit to JustWatch), both from Commons
   (public domain).
 - 湾区交通观测's BART departures: BART's logo and its five lines' lettered bullets from Commons (public domain).
+- 湾区交通观测's Caltrain departures: Caltrain's logo from Commons (public domain).
+- 今日热榜's weekly global chart: Spotify's logo from Commons (public domain).
 - 环球此刻's fireballs: JPL's logo (as for NASA Pics) beside NASA's.
 - Orbital Signal's space-news line: each news site's own mark (NASA's, ESA's and Ars Technica's from
   Commons; SpaceNews', NASASpaceflight's, Spaceflight Now's and European Spaceflight's from their own
@@ -465,6 +467,12 @@ LOGOS = {
     "bart-green": ((COMMONS.format(path="e/ed/Green_Line_%28BART%29.svg", name="Green_Line_%28BART%29.svg"),
                       COMMONS_FILE.format(name="Green_Line_(BART).svg"), PUBLIC_DOMAIN),
                      [PLUGINS / "bay_commute" / "assets" / "logos"], 1.0),
+    "caltrain": ((COMMONS.format(path="f/fc/Caltrain_logo.svg", name="Caltrain_logo.svg"),
+                  COMMONS_FILE.format(name="Caltrain_logo.svg"), PUBLIC_DOMAIN),
+                 [PLUGINS / "bay_commute" / "assets" / "logos"], 1.0),
+    "spotify": ((COMMONS.format(path="2/26/Spotify_logo_with_text.svg", name="Spotify_logo_with_text.svg"),
+                 COMMONS_FILE.format(name="Spotify_logo_with_text.svg"), PUBLIC_DOMAIN),
+                [PLUGINS / "daily_pop" / "assets" / "logos"], 1.0),
     "news-nasa": ((COMMONS.format(path="e/e5/NASA_logo.svg", name="NASA_logo.svg"),
                    COMMONS_FILE.format(name="NASA_logo.svg"), PUBLIC_DOMAIN), [SPACE_NEWS], 1.0),
     "news-esa": ((COMMONS.format(path="b/bd/European_Space_Agency_logo.svg", name="European_Space_Agency_logo.svg"),
