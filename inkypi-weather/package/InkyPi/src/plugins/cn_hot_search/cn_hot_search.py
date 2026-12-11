@@ -41,7 +41,7 @@ FRESH_SECONDS = 20 * 60
 USABLE_SECONDS = 86400
 # The turn cards change more slowly than the hot lists: an hour-old reading is current.
 EXTRA_FRESH_SECONDS = 3600
-# Baidu's 分榜 (dramas, films, novels, games, cars) move over hours: five small boards (8-38 KB)
+# Baidu's 分榜 (dramas, films, novels, sport, finance) move over hours: five small boards (10-39 KB)
 # fetched every few hours, a day-old reading still shown.
 BOARDS_FRESH_SECONDS = 3 * 3600
 BOARDS_USABLE_SECONDS = 2 * 86400

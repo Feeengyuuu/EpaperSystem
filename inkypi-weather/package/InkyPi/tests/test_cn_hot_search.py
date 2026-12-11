@@ -250,14 +250,18 @@ def test_baidus_other_boards_give_each_entry_the_fact_that_names_it():
     teleplay = sources.normalize_baidu_board(_board(
         {"word": "九门", "hotScore": "95471", "show": ["类型：民国、传奇", "演员：陈伟霆\xa0、曾舜晞\xa0、陈瑶"]},
         {"word": "非份之罪", "hotScore": "93247", "hotChange": "up", "show": ["类型：剧情、悬疑"]}), "teleplay")
-    car = sources.normalize_baidu_board(_board(
-        {"word": "捷达VS8", "hotScore": "6121997", "hotChange": "up", "show": ["价格：11.99-13.79万", "级别：中型SUV"]}), "car")
+    sports = sources.normalize_baidu_board(_board(
+        {"word": "孙颖莎4比3陈幸同", "hotScore": "4528734", "hotChange": "up", "show": []}), "sports")
     novel = sources.normalize_baidu_board(_board({"word": "绍宋", "show": ["作者：榴弹怕水", "类型：历史"]}), "novel")
 
     assert teleplay[0]["facts"] == {"类型": "民国、传奇", "演员": "陈伟霆、曾舜晞、陈瑶"}
-    # A drama by its lead actor (its genre when no actor is given), a car by its starting price.
+    # A drama by its lead actor (its genre when no actor is given); a sports headline stands alone.
     assert [row["detail"] for row in teleplay] == ["陈伟霆", "剧情"]
-    assert (teleplay[1]["change"], car[0]["detail"], novel[0]["detail"]) == ("up", "11.99万起", "榴弹怕水")
+    assert (teleplay[1]["change"], sports[0]["detail"], sports[0]["change"], novel[0]["detail"]) == ("up", "", "up", "榴弹怕水")
+    # Baidu emptied its game and car boards: they are no longer asked for.
+    assert not {"game", "car"} & set(sources.BAIDU_BOARDS)
+    with pytest.raises(ValueError):
+        sources.normalize_baidu_board({"data": {"cards": [{"component": "miniCell", "content": []}]}}, "sports")
     with pytest.raises(ValueError):
         sources.normalize_baidu_board(_board(), "movie")
 
@@ -275,7 +279,7 @@ def test_a_board_that_fails_leaves_only_itself_out(monkeypatch):
     boards = sources.fetch_baidu_boards(None)["boards"]
 
     assert asked == list(sources.BAIDU_BOARDS)
-    assert set(boards) == {"teleplay", "movie", "game", "car"} and sources.valid_boards({"boards": boards})
+    assert set(boards) == {"teleplay", "movie", "sports", "finance"} and sources.valid_boards({"boards": boards})
     monkeypatch.setattr(sources, "_get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
     with pytest.raises(ValueError):
         sources.fetch_baidu_boards(None)
@@ -289,7 +293,7 @@ def test_the_boards_strip_sits_under_the_lead_and_the_grid_moves_down(mode, monk
 
     lists = {platform: [{"rank": 1, "title": f"{platform}话题", "heat": 1000, "image": None}] for platform in sources.PLATFORMS}
     boards = {"teleplay": [{"title": "九门", "detail": "陈伟霆", "change": None}],
-              "car": [{"title": "捷达VS8", "detail": "11.99万起", "change": "up"}]}
+              "sports": [{"title": "孙颖莎4比3陈幸同", "detail": "", "change": "up"}]}
     drawn, boxes = [], []
     original = ImageDraw.ImageDraw.text
     monkeypatch.setattr(ImageDraw.ImageDraw, "text",
@@ -299,7 +303,10 @@ def test_the_boards_strip_sits_under_the_lead_and_the_grid_moves_down(mode, monk
 
     payload = {"lists": lists, "topics": [], "history": {}}
     render_page((800, 480), {**payload, "boards": boards}, {"_inkypi_theme": {"mode": mode}}, NOW, {})
-    assert {"分榜", "九门", "陈伟霆", "捷达VS8", "11.99万起"} <= set(drawn)
+    assert {"分榜", "九门", "陈伟霆", "孙颖莎4比3陈幸同"} <= set(drawn)
+    # Cells are as wide as their words; when the strip is short the long ones share the cut.
+    assert render.strip_widths([40, 60], 200) == [90, 110]
+    assert render.strip_widths([40, 200, 300], 300) == [40, 130, 130]
     assert not {"剧", "影", "书", "游", "车"} & set(drawn)
     assert boxes == [render.STRIP_GRID_TOP]
     # Without boards the page keeps its old grid.

@@ -3,7 +3,7 @@ in a card under its official logo and colour.
 
 The lead story names its place on every list (its picture fading into the page, a platform's
 summary under its title); under it a strip of Baidu's 分榜 gives the first drama, film, novel,
-game and car on its other boards. Each card shows a list's first three entries, each with its picture,
+sports story and finance story on its other boards. Each card shows a list's first three entries, each with its picture,
 its heat, the platform's own label (新 / 热 / 辟谣 …), whether it is on other lists too, a line of
 what the platform says about it, and its move since the previous refresh. Baidu, Toutiao, Zhihu
 and Douyin fill a 2 x 2 grid; with the owner's Weibo login it leads a 3 x 2 grid whose last card
@@ -77,9 +77,11 @@ BOARD_STYLES = {
     "teleplay": ("television", (200, 30, 50), (240, 86, 102)),
     "movie": ("clapperboard", (37, 84, 199), (96, 140, 245)),
     "novel": ("book", (5, 150, 105), (52, 211, 153)),
-    "game": ("gamepad", (124, 58, 237), (167, 139, 250)),
-    "car": ("car", (217, 119, 6), (251, 176, 59)),
+    "sports": ("trophy", (124, 58, 237), (167, 139, 250)),
+    "finance": ("pulse", (217, 119, 6), (251, 176, 59)),
 }
+# A strip cell's fixed parts: its pictogram before the title, the gap to the next cell.
+STRIP_ICON_ROOM, STRIP_CELL_GAP = 20, 10
 # A card row: a thumbnail with a compact corner rank; the title on the
 # first line, the heat, labels and the platform's own words on the second.
 THUMB_RATIO = 1.3
@@ -428,9 +430,27 @@ def _arrow(canvas, x, middle, change):
     return 7
 
 
+def strip_widths(wanted, room):
+    """Each strip cell's width: what its words want when all fit (the spare room shared out evenly),
+    else the widest cells cut to one common width so the short ones stay whole."""
+    if not wanted:
+        return []
+    if sum(wanted) <= room:
+        spare = (room - sum(wanted)) / len(wanted)
+        return [width + spare for width in wanted]
+    cap, left, ordered = room / len(wanted), room, sorted(wanted)
+    for index, width in enumerate(ordered):
+        cap = left / (len(ordered) - index)
+        if width > cap:
+            break
+        left -= width
+    return [min(width, cap) for width in wanted]
+
+
 def _boards_strip(canvas, boards, box):
-    """百度分榜: each board's first entry in a cell of the strip -- its board's chip, its title, how
-    it moved and the fact that names it (a drama's lead actor, a novel's author, a car's price)."""
+    """百度分榜: each board's first entry in a cell of the strip -- its board's pictogram, its title,
+    how it moved and the fact that names it (a drama's lead actor, a novel's author). A cell is as
+    wide as its words: a sports or finance headline takes the room a two-character drama leaves."""
     left, top, right, bottom = box
     middle = (top + bottom) / 2
     night = _night(canvas)
@@ -439,10 +459,16 @@ def _boards_strip(canvas, boards, box):
     x += _paste_logo(canvas, "baidu", x, middle, 14) + 4
     x += canvas.text((x, middle), "分榜", 11, anchor="lm") + 8
     tabs = [tab for tab in sources.BAIDU_BOARDS if boards.get(tab)]
-    cell_w = (right - 4 - x) / max(1, len(tabs))
-    for index, tab in enumerate(tabs):
+    wanted = []
+    for tab in tabs:
         row = boards[tab][0]
-        cx, end = x + index * cell_w, x + (index + 1) * cell_w - 6
+        detail = row.get("detail") or ""
+        wanted.append(STRIP_ICON_ROOM + canvas.width(row["title"], 12) + 3 + (7 if row.get("change") in ("up", "down") else 0)
+                      + (canvas.width(detail, 10, False) + 4 if detail else 0) + STRIP_CELL_GAP)
+    cx = x
+    for index, (tab, cell_w) in enumerate(zip(tabs, strip_widths(wanted, right - 4 - x))):
+        row = boards[tab][0]
+        end = cx + cell_w - 6
         if index:
             canvas.rule((cx - 4, top + 5, cx - 4, bottom - 5))
         icon, day_ink, night_ink = BOARD_STYLES[tab]
@@ -457,6 +483,7 @@ def _boards_strip(canvas, boards, box):
         detail = row.get("detail") or ""
         if detail and end - tx - 4 >= canvas.width(detail[:2], 10, False):
             canvas.text((tx + 4, middle + 1), detail, 10, "muted", anchor="lm", bold=False, width=end - tx - 4)
+        cx += cell_w
 
 
 def _shared_marks(payload):

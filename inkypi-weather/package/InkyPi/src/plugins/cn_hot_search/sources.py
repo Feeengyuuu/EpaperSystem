@@ -142,16 +142,17 @@ def fetch_baidu(context):
                                 params={"platform": "pc", "tab": "realtime"}))
 
 
-# --- Baidu's other boards: 电视剧 / 电影 / 小说 / 游戏 / 汽车 (分榜) ----------------------------------------
+# --- Baidu's other boards: 电视剧 / 电影 / 小说 / 体育 / 财经 (分榜) ----------------------------------------
 
 # Each board's tab, and which of its "类型：…" facts names the entry best (a drama's lead actor, a
-# novel's author, a car's price), the next one when it lacks that.
+# novel's author), the next one when it lacks that. The 体育 and 财经 boards are headlines with no
+# facts. Baidu emptied its 游戏 and 汽车 boards (an empty card when asked on 2026-12-10): they are not asked for.
 BAIDU_BOARDS = {
     "teleplay": ("演员", "类型"),
     "movie": ("演员", "类型"),
     "novel": ("作者", "类型"),
-    "game": ("类型",),
-    "car": ("价格", "级别"),
+    "sports": (),
+    "finance": (),
 }
 BOARD_ROWS = 3
 
