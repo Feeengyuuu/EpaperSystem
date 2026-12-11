@@ -254,6 +254,11 @@ def test_symbols_follow_the_stock_page_unless_set(monkeypatch):
 
 
 def _fake_sources(monkeypatch):
+    # Keep unrelated public feeds from consuming the page deadline before the feed under test.
+    monkeypatch.setattr(sources, "fetch_fear_greed", lambda _ctx: {"score": 50})
+    monkeypatch.setattr(sources, "fetch_nasdaq_earnings", lambda day, _symbols, _ctx: {"date": day, "items": []})
+    monkeypatch.setattr(sources, "fetch_trending", lambda *_args: {"coins": [{"symbol": "ETH", "logo": ""}]})
+    monkeypatch.setattr(money_module.extras, "load", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(sources, "fetch_markets", lambda _ctx: {"quotes": {
         symbol: {"last": value, "month_ago": value - 0.1, "series": [value - 0.1, value]}
         for symbol, value in (("^IRX", 4.06), ("^FVX", 4.97), ("^TNX", 5.15), ("^TYX", 5.44),
