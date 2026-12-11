@@ -510,12 +510,14 @@ def render_sports_dashboard_isolated(
             worker_pid, worker_oom_score_adj = _require_worker_isolation_evidence(
                 value
             )
+            peak = _finite_metric(value.get("worker_peak_mb"))
             logger.info(
                 "Sports Dashboard isolated region completed. | region: %s | "
-                "worker_pid: %s | worker_oom_score_adj: %s",
+                "worker_pid: %s | worker_oom_score_adj: %s | worker_peak_mb: %s",
                 region,
                 worker_pid,
                 worker_oom_score_adj,
+                f"{peak:.1f}" if peak is not None and peak >= 0 else "unknown",
             )
         try:
             provenance = SourceProvenance(value.get("region_provenance"))

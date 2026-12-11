@@ -22,7 +22,7 @@ from runtime.long_task_executor import (
     _copy_primitive,
 )
 from runtime.refresh_contracts import TaskContext, freeze_payload
-from runtime import sports_isolated_renderer
+from runtime import command_memory, sports_isolated_renderer
 
 
 def _png_bytes(color):
@@ -59,8 +59,9 @@ class _CompletedHandle:
 
 
 class _RecordingExecutor:
-    def __init__(self):
+    def __init__(self, worker_peaks=()):
         self.submissions = []
+        self.worker_peaks = worker_peaks
 
     def submit(self, task_name, payload, **kwargs):
         payload = _copy_primitive(payload, max_bytes=MAX_PAYLOAD_BYTES)
@@ -83,6 +84,8 @@ class _RecordingExecutor:
             "worker_oom_score_adj": 800,
             "worker_pid": 4242 + index,
         }
+        if index < len(self.worker_peaks):
+            value["worker_peak_mb"] = self.worker_peaks[index]
         if region == sports_isolated_renderer.SPORTS_REGIONS[-1]:
             value.update(
                 {
@@ -99,8 +102,11 @@ def _context(seconds=10):
     )
 
 
-def test_isolated_renderer_runs_one_short_lived_job_per_region(monkeypatch):
-    executor = _RecordingExecutor()
+def test_isolated_renderer_runs_one_short_lived_job_per_region(monkeypatch, caplog):
+    # A valid peak, a malformed peak and a receipt from an older worker.
+    executor = _RecordingExecutor(worker_peaks=(136.27, -1))
+    monkeypatch.setattr(sports_isolated_renderer, "os", SimpleNamespace(name="posix"))
+    caplog.set_level("INFO", logger=sports_isolated_renderer.__name__)
     monkeypatch.setattr(sports_isolated_renderer, "_get_executor", lambda: executor)
     maintenance_calls = []
     monkeypatch.setattr(
@@ -149,6 +155,13 @@ def test_isolated_renderer_runs_one_short_lived_job_per_region(monkeypatch):
         "lower",
     ]
     assert maintenance_calls == [True, True, True]
+    completed = [
+        message for message in caplog.messages
+        if "Sports Dashboard isolated region completed." in message
+    ]
+    assert len(completed) == 3
+    assert "region: esports | worker_pid: 4242 | worker_oom_score_adj: 800 | worker_peak_mb: 136.3" in completed[0]
+    assert all("worker_peak_mb: unknown" in message for message in completed[1:])
     assert region_submissions[0][1]["base_png"] is None
     assert isinstance(region_submissions[1][1]["base_png"], bytes)
     assert region_submissions[2][1]["panel_provenances"] == {
@@ -311,6 +324,39 @@ def test_resource_margin_fails_closed_for_invalid_metrics(sample):
         min_available_mb=180,
         max_swap_percent=60,
     )
+
+
+@pytest.mark.parametrize(
+    ("sample", "expected_peak"),
+    [
+        ({"rss": 80, "peak": 136.27, "swap": 2}, 136.27),
+        (None, None),
+        ({"peak": float("nan")}, None),
+        (RuntimeError("memory unavailable"), None),
+    ],
+)
+def test_worker_samples_peak_once_after_render_without_risking_the_image(
+    monkeypatch, sample, expected_peak
+):
+    events = []
+
+    def render(payload, cancel_event):
+        events.append("render")
+        return {"image_png": b"encoded"}
+
+    def read_memory():
+        events.append("sample")
+        if isinstance(sample, Exception):
+            raise sample
+        return sample
+
+    monkeypatch.setattr(isolated_refresh, "_render_sports_region_task", render)
+    monkeypatch.setattr(command_memory, "process_memory_mb", read_memory)
+    result = isolated_refresh.render_sports_region_task({}, None)
+
+    assert events == ["render", "sample"]
+    assert result["image_png"] == b"encoded"
+    assert result.get("worker_peak_mb") == expected_peak
 
 
 def test_worker_oom_preference_round_trips_kernel_value(monkeypatch, tmp_path):

@@ -100,7 +100,19 @@ def render_sports_region_task(payload, cancel_event):
     with capture_asset_metrics() as metrics:
         result = _render_sports_region_task(payload, cancel_event)
         result["asset_metrics"] = dict(metrics)
-        return result
+    # Each worker renders just one region. Read its VmHWM after PNG encoding,
+    # before the process exits and the parent loses access to /proc/<pid>.
+    try:
+        from runtime.command_memory import process_memory_mb
+
+        memory = process_memory_mb()
+        peak = memory.get("peak") if memory else None
+        if type(peak) in (int, float) and 0 <= peak < float("inf"):
+            result["worker_peak_mb"] = float(peak)
+    except Exception:
+        # A failed diagnostic must leave the completed image usable.
+        pass
+    return result
 
 
 def _render_sports_region_task(payload, cancel_event):
