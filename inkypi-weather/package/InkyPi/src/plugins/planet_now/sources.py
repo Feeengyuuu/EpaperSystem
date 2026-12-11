@@ -74,6 +74,9 @@ TRENDS_NS = {"ht": "https://trends.google.com/trending/rss"}
 WIKI_FEED_URL = "https://en.wikipedia.org/api/rest_v1/feed/featured/{date:%Y/%m/%d}"
 APPLE_SONGS_URL = "https://rss.marketingtools.apple.com/api/v2/us/music/most-played/5/songs.json"
 MARS_URL = "https://mars.nasa.gov/rss/api/"
+# The raw-image feed answers in 14 to 18 s when NASA's CDN has no copy at hand (0.04 s when it
+# has), longer than the page's other feeds are given: it alone may wait this long for the answer.
+MARS_TIMEOUT = (4, 30)
 # Perseverance's cameras worth a look on the page, best first (the colour and wide views).
 MARS_CAMERAS = ("MCZ_LEFT", "MCZ_RIGHT", "NAVCAM_LEFT", "NAVCAM_RIGHT", "FRONT_HAZCAM_LEFT_A",
                 "FRONT_HAZCAM_RIGHT_A", "REAR_HAZCAM_LEFT", "REAR_HAZCAM_RIGHT", "SKYCAM")
@@ -174,9 +177,9 @@ def _text(method, url, context, *, max_bytes=512 * 1024, params=None):
     return response.data
 
 
-def _json(url, context, *, max_bytes=512 * 1024, params=None):
+def _json(url, context, *, max_bytes=512 * 1024, params=None, timeout=REQUEST_TIMEOUT):
     context.raise_if_cancelled()
-    response = get_http_client().request_json("GET", url, context=context, timeout=REQUEST_TIMEOUT,
+    response = get_http_client().request_json("GET", url, context=context, timeout=timeout,
                                               max_bytes=max_bytes, params=params,
                                               headers={"User-Agent": USER_AGENT})
     context.raise_if_cancelled()
@@ -603,7 +606,8 @@ def pick_mars(payload):
 def fetch_mars(context):
     payload = _json(MARS_URL, context, max_bytes=2 * 1024 * 1024,
                     params={"feed": "raw_images", "category": "mars2020", "feedtype": "json", "num": 200,
-                            "page": 0, "order": "sol desc", "extended": "sample_type::full,"})
+                            "page": 0, "order": "sol desc", "extended": "sample_type::full,"},
+                    timeout=MARS_TIMEOUT)
     picked = pick_mars(payload)
     if picked is None:
         raise ValueError("Perseverance listed no picture")

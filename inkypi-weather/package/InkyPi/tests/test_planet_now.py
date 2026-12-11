@@ -376,7 +376,49 @@ def test_the_mars_feed_is_asked_again_every_two_hours():
 
     assert planet_now.MARS_REFRESH == 2 * planet_now.HOUR
     # Both the regular load and the single-photo cache upgrade use it; the photos stay usable 4 days.
-    assert Path(planet_now.__file__).read_text(encoding="utf-8").count("MARS_REFRESH, 4 * DAY") == 2
+    text = Path(planet_now.__file__).read_text(encoding="utf-8")
+    assert text.count("MARS_REFRESH, 4 * DAY") == 1 and text.count("load_mars(") == 3
+
+
+def test_the_slow_mars_feed_waits_longer_than_the_rest_and_is_asked_last(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from plugins.planet_now import planet_now
+    from runtime.refresh_contracts import TaskContext
+
+    asked = []
+
+    def json_request(_method, url, **kwargs):
+        asked.append((url, kwargs["timeout"], kwargs["params"]["category"]))
+        return SimpleNamespace(data={"images": []})
+
+    monkeypatch.setattr(sources, "get_http_client", lambda: SimpleNamespace(request_json=json_request))
+    with pytest.raises(ValueError):
+        sources.fetch_mars(TaskContext.never_cancelled(deadline_monotonic=10 ** 9))
+    # A cold answer takes 14 to 18 s: the read may wait 30 s, the other feeds keep their 15.
+    assert asked == [(sources.MARS_URL, (4, 30), "mars2020")] and sources.REQUEST_TIMEOUT == (4, 15)
+
+    order = []
+    clock = [0.0]
+
+    def book_load(source, *_args, **_kwargs):
+        order.append((source.name, source.timeout_seconds, source.min_remaining_seconds))
+        return {"data": {}}
+
+    plugin = planet_now.PlanetNow({"id": "planet_now"})
+    monkeypatch.setattr(plugin, "_book", lambda: SimpleNamespace(load=book_load))
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr(planet_now, "combined_provenance", lambda _: {})
+    monkeypatch.setattr(planet_now, "load_thumbnails", lambda *_args, **_kwargs: {})
+    now = datetime.fromtimestamp(1796406423, timezone.utc)
+    context = TaskContext.never_cancelled(deadline_monotonic=50.0, clock=lambda: clock[0])
+    plugin._refresh({}, now, allow_network=True, context=context)
+    # Every other feed has had its turn before Mars may wait its 32 s, pictures keeping 8 s.
+    assert order[-1] == ("mars", 32, 12.0) and [name for name, *_ in order].count("mars") == 1
+    order.clear()
+    clock[0] = 20.0
+    plugin._refresh({}, now, allow_network=True, context=context)
+    assert order[-1] == ("mars", 22.0, 12.0)
 
 
 def test_the_iss_lines_always_fill_the_column_to_the_cards_foot():

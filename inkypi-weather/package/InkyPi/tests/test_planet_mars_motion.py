@@ -10,6 +10,7 @@ import pytest
 
 from plugins.planet_now import mars_motion, sources
 from plugins.planet_now.planet_now import PlanetNow
+from runtime.refresh_contracts import TaskContext
 
 
 def _frame(direction, camera="MCZ_RIGHT", product="EBY", sol=2020):
@@ -131,7 +132,8 @@ def test_old_photo_cache_upgrades_on_network_refresh_without_changing_cache_only
     monkeypatch.setattr(planet_now, "load_thumbnails", lambda *_a, **_kw: {})
     monkeypatch.setattr(planet_now, "combined_provenance", lambda _: {})
     now = datetime(2026, 10, 27, 10, 0, tzinfo=sources.PACIFIC)
-    payload, _ = plugin._refresh({}, now, allow_network=True, context=None)
+    payload, _ = plugin._refresh({}, now, allow_network=True,
+                                 context=TaskContext.never_cancelled(deadline_monotonic=10 ** 9))
     assert forced == [False, True]
     assert payload["mars"]["data"]["image"] == new["image"]
     forced.clear()

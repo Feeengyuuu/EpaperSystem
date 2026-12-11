@@ -29,6 +29,9 @@ MINUTE, HOUR, DAY = 60, 3600, 86400
 # Perseverance's raw-image feed is asked again this often, so photos downlinked during the day
 # (once or twice a sol) reach the page within a couple of hours.
 MARS_REFRESH = 2 * HOUR
+# That feed is slow when NASA's CDN holds no copy (14 to 18 s): it is asked last, after every other
+# feed has had its turn, and may take this long as long as the page's pictures keep their reserve.
+MARS_SECONDS, MARS_PICTURE_RESERVE = 32, 8
 # The crew wall has room for this many portraits.
 CREW_PORTRAITS = 12
 # The search pictures, the Wikipedia thumbnail and the crew portraits are drawn 22 to 24 px
@@ -121,7 +124,6 @@ class PlanetNow(BasePlugin):
             "trends": load("trends", sources.fetch_trends, HOUR, DAY, sources.valid_trends),
             "wiki": self._load_wiki(book, now, allow_network=allow_network, context=context, force=force),
             "apple": load("apple", sources.fetch_apple, 12 * HOUR, 4 * DAY, sources.valid_apple),
-            "mars": load("mars", sources.fetch_mars, MARS_REFRESH, 4 * DAY, sources.valid_mars, timeout=18),
             # The ISS's orbit, not its position: CelesTrak renews the elements a few times a day and
             # asks that they be fetched no more often than that; a week-old set still places the
             # station within a few degrees.
@@ -135,6 +137,17 @@ class PlanetNow(BasePlugin):
             "earth_photo": load("earth_photo", sources.fetch_earth_photo, 6 * HOUR, 4 * DAY,
                                 sources.valid_earth_photo, timeout=EARTH_PHOTO_SECONDS, reserve=EARTH_PHOTO_RESERVE),
         }
+
+        def load_mars(upgrade=False):
+            # The feeds are asked one after another, each inside its own slice of the page's time:
+            # the slow one goes last so its wait is never taken from another feed's turn.
+            seconds = MARS_SECONDS
+            if allow_network:
+                seconds = max(1.0, min(seconds, context.remaining_seconds() - MARS_PICTURE_RESERVE))
+            return load("mars", sources.fetch_mars, MARS_REFRESH, 4 * DAY, sources.valid_mars, timeout=seconds,
+                        upgrade=upgrade, reserve=MARS_PICTURE_RESERVE + 4.0)
+
+        payload["mars"] = load_mars()
         elements = payload["iss"]["data"]
         # Where the station is at this drawing, live or from the cache alike.
         payload["iss"] = {**payload["iss"], "data": sources.iss_position(elements, now) if elements else {}}
@@ -142,8 +155,7 @@ class PlanetNow(BasePlugin):
         if allow_network and old_mars.get("image") and not isinstance(old_mars.get("photos"), list):
             # Upgrade an existing single-photo cache on the next real refresh,
             # keeping SourceBook's old-photo fallback if NASA is unavailable.
-            payload["mars"] = load("mars", sources.fetch_mars, MARS_REFRESH, 4 * DAY, sources.valid_mars,
-                                   timeout=18, upgrade=True)
+            payload["mars"] = load_mars(upgrade=True)
         trends = (payload["trends"]["data"] or {}).get("items") or []
         wiki = (payload["wiki"]["data"] or {}).get("articles") or []
         small = [item.get("picture") for item in trends[:5]]
