@@ -324,6 +324,92 @@ def test_nothing_read_is_an_error_so_the_cache_stands(monkeypatch):
         sources.fetch_polymarket(object())
 
 
+def test_history_reads_a_week_from_the_data_api_including_the_latest_price(monkeypatch):
+    token = "123456789012345678901234567890"
+
+    def history(url, context, *, max_bytes, params):
+        assert url == "https://data-api.polymarket.com/v2/prices-history"
+        assert params == {"token_id": token, "interval": "1w", "bucket_seconds": 10800}
+        assert max_bytes <= 128 * 1024
+        return {"data": [
+            {"timestamp": 1797028989, "price": 0.745, "resolution_seconds": 0},
+            {"timestamp": 1797012000, "price": 0, "resolution_seconds": 10800},
+            {"timestamp": 1797022800, "price": 0.71, "resolution_seconds": 10800},
+        ], "pagination": {"has_more": False}}
+
+    monkeypatch.setattr(sources, "_get", history)
+    assert sources.fetch_history(token, object()) == {
+        "points": [[1797012000, 0], [1797022800, 0.71], [1797028989, 0.745]]}
+
+
+@pytest.mark.parametrize("bad_point", [
+    None, {}, {"timestamp": None, "price": 0.4}, {"timestamp": 0, "price": 0.4},
+    {"timestamp": 1797022800000, "price": 0.4},
+    {"timestamp": 1797022800, "price": None}, {"timestamp": 1797022800, "price": True},
+    {"timestamp": 1797022800, "price": 1.01}, {"timestamp": 1797022800, "price": -0.1},
+    {"timestamp": 1797012000, "price": 0.6},
+])
+def test_incomplete_history_cannot_replace_a_cached_week(monkeypatch, bad_point):
+    payload = {"data": [{"timestamp": 1797012000, "price": 0.5}, bad_point]}
+    monkeypatch.setattr(sources, "_get", lambda *_args, **_kwargs: payload)
+    with pytest.raises(ValueError, match="no price history"):
+        sources.fetch_history("123", object())
+
+
+def test_a_corrupt_chart_cannot_break_the_rest_of_a_cached_page():
+    assert sources.valid_history({"points": [[1797012000, 0.2], [1797022800, 1]]})
+    for bad in (None, [], [1797022800], [1797022800000, 0.3], [1797022800, "bad"]):
+        assert not sources.valid_history({"points": [[1797012000, 0.2], bad]})
+    assert not sources.valid_history({"points": [[10, 0.2], [10, 0.3]]})
+    assert not sources.valid_history({"points": [[10, 0.2], [30, 0.5], [20, 0.8]]})
+
+
+def test_delayed_chart_keeps_its_lines_but_stops_labelling_old_quotes_as_now(monkeypatch, tmp_path):
+    import time
+    from datetime import timedelta
+
+    from plugins.world_odds.world_odds import WorldOdds
+    from runtime.refresh_contracts import TaskContext
+    from utils.page_canvas import PageCanvas
+
+    monkeypatch.setenv("WORLD_ODDS_CACHE_DIR", str(tmp_path))
+    plugin = WorldOdds({"id": "world_odds"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30)
+    lead = sources.normalize_polymarket_event(_full(1, "Example", 1e6), "政治")
+    lead["outcomes"][1]["token"] = "33"
+    monkeypatch.setattr(sources, "fetch_polymarket", lambda ctx: {"events": [lead]})
+    monkeypatch.setattr(sources, "fetch_kalshi", lambda ctx: {"board": {"KXRECSSNBER": {
+        "label": "年内经济衰退", "kind": "yes", "chance": 0.1, "change": 0, "when": "In 2026"}}})
+    # New or quiet markets may not span the requested week even on a successful fetch.
+    end = int(NOW.timestamp()) - 3600
+    monkeypatch.setattr(sources, "fetch_history", lambda token, ctx: {"points": [[end - 86400, 0.2], [end, 0.3]]})
+    texts = []
+    draw_text = PageCanvas.text
+
+    def capture(canvas, xy, text, *args, **kwargs):
+        texts.append(text)
+        return draw_text(canvas, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(PageCanvas, "text", capture)
+    live = plugin._payload({}, NOW, allow_network=True, context=context)
+    render_page((800, 480), live, {}, NOW, {}).close()
+    assert "10/27" in texts and "10/28 21:00" in texts
+    assert not any("更新延迟" in text for text in texts)
+
+    def unavailable(token, ctx):
+        raise RuntimeError("history unavailable")
+
+    monkeypatch.setattr(sources, "fetch_history", unavailable)
+    later = NOW + timedelta(days=1)
+    for network in (True, False):
+        cached = plugin._payload({}, later, allow_network=network, context=context)
+        assert cached["histories"] == live["histories"] and len(cached["histories"]) == 2
+        texts.clear()
+        render_page((800, 480), cached, {}, later, {}).close()
+        assert "现在" not in texts and "10/28 21:00" in texts
+        assert any("更新延迟" in text for text in texts)
+
+
 def test_outcomes_carry_their_week_move_when_the_market_has_one():
     week_old = {**_market("Google", 0.555, 0.02), "oneWeekPriceChange": 0.22}
     young = _market("Anthropic", 0.385, 0.02)

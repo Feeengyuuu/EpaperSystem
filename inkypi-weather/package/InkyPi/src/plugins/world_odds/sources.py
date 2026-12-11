@@ -13,6 +13,7 @@ import json
 import logging
 import re
 from datetime import datetime, timezone
+from itertools import pairwise
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -27,9 +28,9 @@ REQUEST_TIMEOUT = (3, 12)
 POLYMARKET_EVENTS = "https://gamma-api.polymarket.com/events"
 KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
 KALSHI_EVENTS = f"{KALSHI_API}/events"
-PRICE_HISTORY = "https://clob.polymarket.com/prices-history"
+PRICE_HISTORY = "https://data-api.polymarket.com/v2/prices-history"
 # A week of an outcome's price at one point every three hours.
-HISTORY_MINUTES = 180
+HISTORY_BUCKET_SECONDS = 3 * 3600
 # Polymarket tags in the page's order, with their Chinese names.
 CATEGORIES = {"politics": "政治", "geopolitics": "地缘", "economy": "经济", "tech": "科技", "crypto": "加密"}
 # A tag's listing comes without markets (about 6 KB an event); only the events the page shows are
@@ -188,19 +189,36 @@ def _token(market, index):
     return token if token.isdigit() else None
 
 
+def _valid_point(stamp, price):
+    # The chart formats Unix seconds on its axis. Reject milliseconds and invalid prices.
+    return (type(stamp) is int and 0 < stamp < 10**10
+            and type(price) in (int, float) and 0 <= price <= 1)
+
+
 def fetch_history(token, context):
     """An outcome's price over the past week: [[unix seconds, chance], ...], oldest first."""
     payload = _get(PRICE_HISTORY, context, max_bytes=128 * 1024,
-                   params={"market": token, "interval": "1w", "fidelity": HISTORY_MINUTES})
-    points = [[int(_float(point.get("t"))), _float(point.get("p"))] for point in (payload or {}).get("history") or []
-              if isinstance(point, dict) and 0 <= _float(point.get("p"), -1) <= 1]
+                   params={"token_id": token, "interval": "1w", "bucket_seconds": HISTORY_BUCKET_SECONDS})
+    # The latest quote can have resolution_seconds=0. Keep it alongside the regular buckets.
+    points = {}
+    for row in (payload or {}).get("data") or []:
+        if not isinstance(row, dict):
+            continue
+        stamp, price = row.get("timestamp"), row.get("price")
+        if _valid_point(stamp, price):
+            points[stamp] = price
     if len(points) < 2:
         raise ValueError("Polymarket returned no price history")
-    return {"points": sorted(points)}
+    return {"points": [[stamp, points[stamp]] for stamp in sorted(points)]}
 
 
 def valid_history(data):
-    return len((data or {}).get("points") or []) >= 2
+    points = data.get("points") if isinstance(data, dict) else None
+    if not isinstance(points, list) or len(points) < 2:
+        return False
+    if not all(isinstance(pair, list) and len(pair) == 2 and _valid_point(*pair) for pair in points):
+        return False
+    return points[0][0] < points[-1][0] and all(a[0] <= b[0] for a, b in pairwise(points))
 
 
 def _isolated(label, fetch):

@@ -318,11 +318,11 @@ def _bar(canvas, box, share, fill):
 
 # --- Polymarket ------------------------------------------------------------------------------------
 
-def _week_chart(canvas, box, series):
-    """A week of the likeliest outcomes' odds: one line each over a light 0–100% grid, today's
-    value at each line's end."""
+def _week_chart(canvas, box, series, *, delayed):
+    """A week of odds with a dot at each line's last recorded price."""
     left, top, right, bottom = box
-    canvas.text((left, top + 5), "7 天走势", 10, "muted", anchor="lm")
+    title = "7 天走势 · 更新延迟" if delayed else "7 天走势"
+    canvas.text((left, top + 5), title, 10, "muted", anchor="lm")
     plot = (left + 2, top + 14, right - 30, bottom - 12)
     for level in (0.0, 0.5, 1.0):
         y = plot[3] - (plot[3] - plot[1]) * level
@@ -335,8 +335,11 @@ def _week_chart(canvas, box, series):
                plot[3] - (plot[3] - plot[1]) * p) for t, p in points]
         canvas.draw.line(xy, fill=color, width=2, joint="curve")
         canvas.draw.ellipse((xy[-1][0] - 3, xy[-1][1] - 3, xy[-1][0] + 3, xy[-1][1] + 3), fill=color)
-    canvas.text((plot[0], bottom - 4), "7 天前", 9, "muted", anchor="lm", bold=False)
-    canvas.text((plot[2], bottom - 4), "现在", 9, "muted", anchor="rm", bold=False)
+    # Even a live response can cover less than a week or end at an earlier trade.
+    first = datetime.fromtimestamp(start, sources.PACIFIC).strftime("%m/%d")
+    last = datetime.fromtimestamp(end, sources.PACIFIC).strftime("%m/%d %H:%M")
+    canvas.text((plot[0], bottom - 4), first, 9, "muted", anchor="lm", bold=False)
+    canvas.text((plot[2], bottom - 4), last, 9, "muted", anchor="rm", bold=False)
 
 
 def _lead(canvas, payload, images):
@@ -389,7 +392,8 @@ def _lead(canvas, payload, images):
               for index, outcome in enumerate(outcomes[:2]) if outcome.get("token") in histories]
     rows_right = chart_left - 12 if series else right - 10
     if series:
-        _week_chart(canvas, (chart_left, rows_top, right - 10, rows_bottom), series)
+        _week_chart(canvas, (chart_left, rows_top, right - 10, rows_bottom), series,
+                    delayed=payload.get("history_delayed", False))
     row_h = (rows_bottom - rows_top) / max(1, len(outcomes))
     weekly = any(outcome.get("week") is not None for outcome in outcomes)
     # Each outcome's portrait, else its mark (the flags of the states it names, a ✓ / ✗, a None

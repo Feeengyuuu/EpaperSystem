@@ -9,7 +9,7 @@ import logging
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import STALE_CACHE, Source, SourceBook, combined_provenance
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
@@ -78,6 +78,7 @@ class WorldOdds(BasePlugin):
         }
         lead, tiles = sources.lead_and_categories((results["polymarket"].get("data") or {}).get("events"))
         histories = {}
+        history_delayed = False
         for outcome in ((lead or {}).get("outcomes") or [])[:CHARTED_OUTCOMES]:
             token = outcome.get("token")
             if not token:
@@ -88,8 +89,10 @@ class WorldOdds(BasePlugin):
                                now, allow_network=allow_network, context=context, force=force)
             if (result.get("data") or {}).get("points"):
                 histories[token] = result["data"]["points"]
+                history_delayed |= result["state"] == STALE_CACHE
         board = (results["kalshi"].get("data") or {}).get("board") or {}
         return {**results, "lead": lead, "tiles": tiles, "histories": histories, "board": board,
+                "history_delayed": history_delayed,
                 "sparks": self._sparks(book, board, now, allow_network=allow_network, context=context, force=force),
                 "provenance": combined_provenance(results.values())}
 
