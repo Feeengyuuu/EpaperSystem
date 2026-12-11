@@ -293,6 +293,80 @@ def test_motogp_reads_the_weekend_its_sessions_the_last_race_and_the_standings()
         "23e50438-a657-4fb0-a190-3262b5472f29", 7, 8, 10)
 
 
+# Two rows of the 2026 table as /v2/results/world-standings answers it (trimmed to the fields read).
+WORLD_STANDINGS = {"classification": {"rider": [
+    {"position": 2, "rider": {"full_name": "Marco Bezzecchi", "country": {"iso": "IT", "name": "Italy"}, "number": 72,
+                              "riders_id": "e622ec5b-5ccf-457c-a67f-ec028f0ddf6e",
+                              "riders_api_uuid": "e622ec5b-5ccf-457c-a67f-ec028f0ddf6e"},
+     "constructor": {"name": "Aprilia"}, "team_name": "Aprilia Racing", "session": "RAC", "points": 419,
+     "race_wins": 7, "podiums": 13, "sprint_wins": 2, "sprint_podiums": 9, "position_change": 0},
+    {"position": 1, "rider": {"full_name": "Marc Marquez", "country": {"iso": "ES", "name": "Spain"}, "number": 93,
+                              "riders_id": "23e50438-a657-4fb0-a190-3262b5472f29",
+                              "riders_api_uuid": "23e50438-a657-4fb0-a190-3262b5472f29"},
+     "constructor": {"name": "Ducati"}, "team_name": "Ducati Lenovo Team", "session": "RAC", "points": 459,
+     "race_wins": 7, "podiums": 9, "sprint_wins": 10, "sprint_podiums": 14, "position_change": 0}],
+    "constructor": None, "team": None}, "official": True}
+
+
+def test_motogp_reads_the_world_standings_that_replaced_the_retired_table():
+    rows = motogp.normalize_standings(WORLD_STANDINGS)
+    assert rows[0] == {"pos": 1, "number": 93, "name": "Marc Marquez", "uuid": "23e50438-a657-4fb0-a190-3262b5472f29",
+                       "iso": "ES", "team": "Ducati Lenovo Team", "constructor": "Ducati", "points": 459, "wins": 7,
+                       "podiums": 9, "sprint_wins": 10}
+    assert [(row["pos"], row["name"], row["team"]) for row in rows] == [
+        (1, "Marc Marquez", "Ducati Lenovo Team"), (2, "Marco Bezzecchi", "Aprilia Racing")]
+    assert motogp.normalize_standings({"classification": {"rider": None}}) == []
+    assert motogp.normalize_standings({"error": "deprecated"}) == []
+
+
+class _MotoGPClient:
+    """The results API with a race weekend on; the standings answer as ``standings`` says."""
+
+    def __init__(self, standings):
+        self.standings, self.asked = standings, []
+
+    def request_json(self, method, url, params=None, **kwargs):
+        from utils.http_client import HttpStatusError
+
+        self.asked.append((url, dict(params or {})))
+        assert kwargs.get("max_bytes") and kwargs.get("timeout")
+        if url == motogp.STANDINGS_API:
+            if isinstance(self.standings, int):
+                raise HttpStatusError(method, url, self.standings)
+            return _Response(self.standings)
+        name = url.rsplit("/", 1)[-1]
+        if name == "classification":
+            return _Response(CLASSIFICATION)
+        if name == "sessions":
+            finished = [dict(session, status="FINISHED") for session in SESSIONS]
+            return _Response(finished if params["eventUuid"] == "mal" else SESSIONS)
+        return _Response({"seasons": SEASONS, "events": EVENTS, "categories": [{"id": "gp", "name": "MotoGP\u2122"}]}[name])
+
+
+def test_motogp_asks_the_new_standings_address_and_keeps_the_weekend_when_it_fails():
+    import time
+
+    deadline = time.monotonic() + 30
+    client = _MotoGPClient(WORLD_STANDINGS)
+    data = motogp.fetch(client, deadline, NOW)
+    assert client.asked[-1] == (motogp.STANDINGS_API, {"season": "s26", "category": "gp", "type": "rider"})
+    assert not any(url.endswith("/v1/results/standings") for url, _ in client.asked)
+    assert [row["name"] for row in data["standings"]] == ["Marc Marquez", "Marco Bezzecchi"]
+
+    # A retired or missing table (410, or 404 before a season's first race) leaves the weekend, its
+    # sessions and the last result as they are.
+    for status in (410, 404):
+        broken = motogp.fetch(_MotoGPClient(status), deadline, NOW)
+        assert broken["standings"] == [] and broken["current"]["short"] == "QAT"
+        assert len(broken["sessions"]) == 5 and [row["number"] for row in broken["result"]["rows"]] == [93, 37, 73]
+        card = motogp.build_card(broken, NOW)
+        assert card["status"] == "NEXT" and card["standings"] == [] and card["result"]["event"] == "MAL"
+    # The table of the last reading of the same season stays up through a failure; another season's does not.
+    kept = motogp.fetch(_MotoGPClient(500), deadline, NOW, {"season": 2026, "standings": data["standings"]})
+    assert kept["standings"] == data["standings"]
+    assert motogp.fetch(_MotoGPClient(500), deadline, NOW, {"season": 2025, "standings": data["standings"]})["standings"] == []
+
+
 def test_the_motogp_weekend_ranks_its_race_above_its_practice():
     data = {"current": motogp.pick_events(EVENTS, NOW)["current"], "sessions": motogp.normalize_sessions(SESSIONS),
             "result": {"session": "RAC", "event": "MAL", "rows": motogp.normalize_classification(CLASSIFICATION)},

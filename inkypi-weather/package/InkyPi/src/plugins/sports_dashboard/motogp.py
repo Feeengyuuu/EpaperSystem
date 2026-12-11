@@ -11,12 +11,18 @@ riders with their race wins. A race ranks with the leagues' big games, a sprint 
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date, datetime, time, timedelta, timezone
 
+from utils.http_client import HttpClientError
+
 from . import event_ranking, extra_feeds, motogp_grid, motogp_riders
 
+logger = logging.getLogger(__name__)
 API = "https://api.motogp.pulselive.com/motogp/v1/results"
+# The championship table moved: v1's "standings" answers 410 and names this address.
+STANDINGS_API = "https://api.motogp.pulselive.com/motogp/v2/results/world-standings"
 VERSION = "motogp-results-v2"
 MAX_BYTES = 512 * 1024
 WEEKEND_TTL, QUIET_TTL = 15 * 60, 6 * 3600
@@ -103,7 +109,8 @@ def _rider_row(raw):
     country = rider.get("country") if isinstance(rider.get("country"), dict) else {}
     return {"pos": raw.get("position"), "number": rider.get("number"), "name": str(rider.get("full_name") or "")[:32],
             "uuid": str(rider.get("riders_api_uuid") or rider.get("riders_id") or "")[:36],
-            "iso": str(country.get("iso") or "")[:2], "team": str((raw.get("team") or {}).get("name") or "")[:40],
+            "iso": str(country.get("iso") or "")[:2],
+            "team": str(raw.get("team_name") or (raw.get("team") or {}).get("name") or "")[:40],
             "constructor": str((raw.get("constructor") or {}).get("name") or "")[:20]}
 
 
@@ -125,8 +132,13 @@ def normalize_classification(payload):
 
 
 def normalize_standings(payload):
+    """The riders' table from world-standings (its rows under classification.rider, the team as
+    team_name); a plain list of rows under classification reads the same."""
+    table = payload.get("classification") if isinstance(payload, dict) else None
+    if isinstance(table, dict):
+        table = table.get("rider")
     rows = []
-    for raw in (payload or {}).get("classification") or [] if isinstance(payload, dict) else []:
+    for raw in table if isinstance(table, list) else []:
         if isinstance(raw, dict) and isinstance(raw.get("position"), int):
             row = _rider_row(raw)
             row["points"] = raw.get("points") if isinstance(raw.get("points"), (int, float)) else 0
@@ -185,7 +197,22 @@ def _get(client, deadline, path, params=None):
     return response.data
 
 
-def fetch(client, deadline, now):
+def _standings(client, deadline, season, category, kept):
+    """The season's riders' table, or without it the one kept from the last reading of the same
+    season (none at all before a season's first race: the API answers 404): the weekend and the
+    result are shown either way."""
+    try:
+        response = client.request_json("GET", STANDINGS_API, timeout=extra_feeds.remaining(deadline), max_bytes=MAX_BYTES,
+                                       params={"season": season["id"], "category": category["id"], "type": "rider"})
+        return normalize_standings(response.data)
+    except (HttpClientError, TimeoutError, OSError) as exc:
+        logger.warning("MotoGP standings unavailable: %s", type(exc).__name__)
+    kept = kept if isinstance(kept, dict) else {}
+    rows = kept.get("standings") if kept.get("season") == season.get("year") else None
+    return rows if isinstance(rows, list) else []
+
+
+def fetch(client, deadline, now, kept=None):
     seasons = _get(client, deadline, "seasons")
     season = next((item for item in seasons or [] if isinstance(item, dict) and item.get("current")), None)
     if not season:
@@ -212,17 +239,17 @@ def fetch(client, deadline, now):
                                              {"test": "false"}))
         result = {"session": result_session["type"], "event": result_event["short"],
                   "event_zh": result_event["name_zh"], "rows": rows}
-    standings = normalize_standings(_get(client, deadline, "standings",
-                                         {"seasonUuid": season["id"], "categoryUuid": category["id"]}))
+    standings = _standings(client, deadline, season, category, kept)
     return {"season": season.get("year"), **picked, "sessions": sessions, "result": result, "standings": standings}
 
 
 def load_card(plugin, settings, now):
     now = now.astimezone(timezone.utc)
     cache = plugin._read_json_file(plugin._sports_dashboard_cache_dir() / "extra_motogp.json")
+    kept = (cache.get("data") if isinstance(cache, dict) and cache.get("version") == VERSION else None) or {}
     weekend = ((cache or {}).get("data") or {}).get("current") if isinstance(cache, dict) else None
     ttl = WEEKEND_TTL if weekend else QUIET_TTL
-    data, state = extra_feeds.load(plugin, settings, "motogp", VERSION, lambda client, deadline: fetch(client, deadline, now),
+    data, state = extra_feeds.load(plugin, settings, "motogp", VERSION, lambda client, deadline: fetch(client, deadline, now, kept),
                                    ttl, now, label="MOTOGP")
     card = build_card(data, now)
     if card:
