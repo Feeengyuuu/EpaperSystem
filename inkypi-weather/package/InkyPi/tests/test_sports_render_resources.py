@@ -15,6 +15,65 @@ from plugins.sports_dashboard.sports_dashboard import SportsDashboard
 from plugins.sports_dashboard.render_fonts import render_font, render_font_scope
 
 
+def test_worker_draws_on_its_own_decoded_canvas_but_a_borrowed_canvas_is_unchanged(monkeypatch):
+    from io import BytesIO
+    from threading import Event
+
+    from plugins.sports_dashboard import isolated_refresh
+    from utils import safe_image
+
+    monkeypatch.setattr(isolated_refresh, "_require_worker_oom_preference", lambda: None)
+    monkeypatch.setattr(SportsDashboard, "_sports_dashboard_theme_context", lambda *args: {"mode": "day"})
+    canvas = Image.new("RGB", (800, 480), "red")
+    monkeypatch.setattr(safe_image, "safe_open_image", lambda *args, **kwargs: canvas)
+    seen = []
+
+    def draw(self, image, *args):
+        seen.append(image is canvas)
+        image.putpixel((0, 0), (0, 0, 255))
+        return SourceProvenance.LIVE
+
+    monkeypatch.setattr(SportsDashboard, "_render_dashboard_region", draw)
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    device = SimpleNamespace(get_config=lambda key, default=None: default, get_resolution=lambda: canvas.size)
+    rendered, _ = plugin.render_isolated_region({}, device, region="football", base_image=canvas)
+    assert canvas.getpixel((0, 0)) == (255, 0, 0)
+    result = isolated_refresh.render_sports_region_task({"region": "football", "base_png": b"prior"}, Event())
+    assert seen == [False, True]
+    with Image.open(BytesIO(result["image_png"])) as image:
+        assert image.tobytes() == rendered.tobytes()
+
+
+def test_hub_drops_old_payload_before_refresh_and_checks_fallback_again(monkeypatch, tmp_path):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_sports_dashboard_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(plugin, "_offseason_hub_cache_key", lambda *_: "key")
+    monkeypatch.setattr(plugin, "_offseason_hub_calls_left", lambda *_: 1)
+    refs = []
+
+    class Old(dict):
+        pass
+
+    def read(_path):
+        item = Old(cache_key="key", payloads={}, fetched_at="2026-01-01T00:00:00Z")
+        refs.append(weakref.ref(item))
+        return item
+
+    held = []
+
+    def fetch(*_args):
+        held.append(refs[0]() is not None)
+        raise OSError("offline")
+
+    monkeypatch.setattr(plugin, "_read_json_file", read)
+    monkeypatch.setattr(plugin, "_fetch_offseason_hub_payload", fetch)
+    result, source, _ = plugin._load_offseason_hub_payload(
+        {"_inkypi_sports_low_memory": True}, timezone.utc, datetime.now(timezone.utc)
+    )
+    assert held == [False]
+    assert source == "HUB STALE" and result is refs[1]()
+
+
 def test_region_reuses_identical_fonts_and_releases_them_between_renders(monkeypatch):
     plugin = SportsDashboard({"id": "sports_dashboard"})
     calls = []

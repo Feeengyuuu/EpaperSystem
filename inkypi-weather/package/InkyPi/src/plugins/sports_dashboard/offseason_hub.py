@@ -46,10 +46,8 @@ class OffseasonHubMixin:
         cache_key = self._offseason_hub_cache_key(settings, timezone_info, now_utc)
         cache_only = self._provider_cache_only(settings)
         force_refresh = self._force_refresh_requested(settings) and not cache_only
-        low_memory_force_refresh = force_refresh and self._bool_setting(
-            settings, "_inkypi_sports_low_memory", False
-        )
-        cache = {} if low_memory_force_refresh else self._read_json_file(cache_path)
+        low_memory = self._bool_setting(settings, "_inkypi_sports_low_memory", False)
+        cache = {} if low_memory and force_refresh else self._read_json_file(cache_path)
         has_compatible_cache = cache.get("cache_key") == cache_key and isinstance(cache.get("payloads"), dict)
         if (
             has_compatible_cache
@@ -67,12 +65,14 @@ class OffseasonHubMixin:
                 return cache, "HUB STALE", cache.get("fetched_at")
             return {}, "HUB LIMIT", None
 
+        # A routine live update needs the old scoreboards to assess freshness,
+        # but can leave them on disk while assembling their replacements.
+        if low_memory:
+            cache = None
         try:
             payload = self._fetch_offseason_hub_payload(settings, timezone_info, cache_key, now_utc)
         except Exception:
-            if low_memory_force_refresh:
-                # Keep the old parsed payload out of memory while new provider
-                # responses are being assembled. Load it only for fallback.
+            if low_memory and (force_refresh or has_compatible_cache):
                 cache = self._read_json_file(cache_path)
                 has_compatible_cache = cache.get("cache_key") == cache_key and isinstance(
                     cache.get("payloads"), dict

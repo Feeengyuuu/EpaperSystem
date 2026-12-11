@@ -131,7 +131,7 @@ def _render_sports_region_task(payload, cancel_event):
                 max_pixels=4_000_000,
                 allowed_formats=frozenset({"PNG"}),
             ),
-        ).convert("RGB")
+        )
 
     device_config = _WorkerDeviceConfig(
         payload.get("device_config"),
@@ -148,6 +148,7 @@ def _render_sports_region_task(payload, cancel_event):
         device_config,
         region=payload["region"],
         base_image=base_image,
+        reuse_base=True,
         now=now,
     )
     if cancel_event.is_set():

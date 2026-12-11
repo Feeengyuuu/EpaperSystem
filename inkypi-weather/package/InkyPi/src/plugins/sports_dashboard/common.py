@@ -3062,6 +3062,7 @@ class SportsDashboardCommonMixin:
         *,
         region,
         base_image=None,
+        reuse_base=False,
         now=None,
     ):
         """Render one independently cacheable dashboard region.
@@ -3069,7 +3070,7 @@ class SportsDashboardCommonMixin:
         The refresh runtime uses this entrypoint in short-lived worker
         processes. Each process owns only one provider/render region so its
         transient parser and image allocations are reclaimed before the next
-        region begins.
+        region begins. Only a worker owning its decoded base may reuse it.
         """
 
         if region not in {"football", "lower", "esports"}:
@@ -3099,7 +3100,7 @@ class SportsDashboardCommonMixin:
                         f"{base_image.size!r} do not match {dimensions!r}"
                     )
                 if base_image.mode == "RGB":
-                    image = base_image.copy()
+                    image = base_image if reuse_base else base_image.copy()
                 else:
                     image = base_image.convert("RGB")
             provenance = self._render_dashboard_region(

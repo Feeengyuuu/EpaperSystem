@@ -99,6 +99,15 @@ def _compact_leaders(groups):
     return compact
 
 
+def _compact_decoded_game(record):
+    # The JSON decoder visits each game before it appends it to the month.
+    # Discard team links, extras and unused statistics there, while only one
+    # game's full payload is live. Keep the scoreboard envelope intact.
+    if "id" in record and "competitions" in record and "events" not in record:
+        return _compact(record)
+    return record
+
+
 def load_calendar(plugin, settings, tz, now, session):
     """Return a merged, timestamped scoreboard; failed shards retain their data."""
     if getattr(session, "_inkypi_adapter_retries", False):
@@ -151,13 +160,17 @@ def load_calendar(plugin, settings, tz, now, session):
             finally:
                 plugin._record_nba_scoreboard_call(settings, now)
             response.raise_for_status()
-            payload = response.json()
+            payload = response.json(object_hook=_compact_decoded_game)
             events = payload.get("events") if isinstance(payload, dict) else None
             if not isinstance(events, list) or len(events) >= EVENT_LIMIT:
                 raise ValueError("NBA scoreboard missing events or possibly truncated")
             if any(not isinstance(event, dict) or not event.get("id") or not _event_start(event) for event in events):
                 raise ValueError("NBA scoreboard contains an invalid event")
-            result = {"fetched_at": now.isoformat(), "events": [_compact(event) for event in events]}
+            # Date-only fixtures have no competition to identify them during decoding.
+            result = {"fetched_at": now.isoformat(), "events": [
+                event if "competitions" in event and "events" not in event else _compact(event)
+                for event in events
+            ]}
             snapshots[token] = result
             updated.add(token)
             used[token] = (result, True)

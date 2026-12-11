@@ -10,7 +10,6 @@ import re
 import time
 from urllib.parse import urlparse
 
-from bs4 import BeautifulSoup
 from runtime.refresh_contracts import TaskContext
 from utils.http_client import HttpClient
 from .cs2_cards import normalized_name, safe_logo_url, utc_datetime
@@ -68,6 +67,9 @@ def _canonical(name):
 
 
 def parse_catalog(html):
+    # Most short-lived workers only consult bundled or cached branding.
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(html, "html.parser")
     entries = {}
     for anchor in soup.select("a.ongoing-event, a.big-event, a.small-event"):
@@ -200,6 +202,8 @@ def family_match_event(entries, main):
 
 
 def parse_event_logos(html, name):
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(html, "html.parser")
     return _parse_logo_nodes(soup.select("img.event-logo"), name)
 

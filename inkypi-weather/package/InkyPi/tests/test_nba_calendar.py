@@ -3,6 +3,7 @@
 from datetime import datetime, timedelta, timezone
 from copy import deepcopy
 from contextlib import contextmanager
+import json
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -21,9 +22,11 @@ class ESPN:
     def __init__(self, feeds):
         self.feeds = feeds
         self.calls = []
+        self.decoded = {}
 
     def get(self, url, *, params, **kwargs):
         token = params["dates"]
+        decoded = self.decoded
         self.calls.append(dict(params))
         assert token.isdigit() and len(token) in (6, 8), "ESPN NBA rejects date ranges"
         value = self.feeds.get(token, {"events": []})
@@ -34,8 +37,10 @@ class ESPN:
             def raise_for_status(self):
                 pass
 
-            def json(self):
-                return value
+            def json(self, **kwargs):
+                payload = json.loads(json.dumps(value), **kwargs)
+                decoded[token] = deepcopy(payload)
+                return payload
 
         return Response()
 
@@ -139,6 +144,22 @@ def test_live_scores_refresh_only_match_day_and_stop_fast_polling_after_final(tm
     load(now + timedelta(seconds=362))
     assert len(session.calls) == 3, "A final must stop fast polling even when the monthly fixture still says scheduled"
     assert plugin._read_json_file(plugin._nba_scoreboard_state_path())["count"] == 3
+
+
+def test_month_drops_unneeded_fields_during_decode_and_keeps_date_only_events(tmp_path):
+    now = datetime(2026, 10, 20, 23, 30, tzinfo=timezone.utc)
+    start = (now + timedelta(days=1)).isoformat()
+    games = [match(key="a", start=start), match(key="b", start=start), {"id": "c", "date": start, "links": ["unused"]}]
+    for game in games[:2]:
+        game["competitions"][0]["competitors"][0]["team"]["links"] = ["unused"]
+    expected = [calendar_module._compact(game) for game in games]
+    session = ESPN({"202610": {"events": games}})
+    plugin, load = calendar(tmp_path, session)
+    result = load(now)
+    # By the time decoding ends, full fixtures have already shed the unused team links.
+    assert session.decoded["202610"]["events"][:2] == expected[:2]
+    assert result["scoreboard"]["events"] == expected
+    assert plugin._read_json_file(tmp_path / "nba_calendar.json")["snapshots"]["202610"]["events"] == expected
 
 
 def test_a_forced_refresh_reads_the_match_days_again_not_the_fresh_month_schedule(tmp_path):
