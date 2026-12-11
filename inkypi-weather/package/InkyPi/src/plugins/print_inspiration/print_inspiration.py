@@ -27,7 +27,7 @@ from . import render, sources
 
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "print_inspiration"
-CACHE_SCHEMA = 2
+CACHE_SCHEMA = 3
 CACHE_BUDGET = CacheBudget(14 * 86400, 32, 2 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 55

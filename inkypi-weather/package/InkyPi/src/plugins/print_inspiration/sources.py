@@ -38,6 +38,9 @@ MAKES = 5
 # The pictures after the cover the lead shows beside it.
 GALLERY = 3
 TAGS = 6
+# The filament colours of a print profile the lead shows as swatches, the most used first.
+SWATCHES = 10
+HEX_COLOUR = re.compile(r"#[0-9A-Fa-f]{6}")
 PICTURE_WIDTH, SMALL_WIDTH, AVATAR_WIDTH = 480, 200, 64
 # MakerWorld's category tree (api/v1/design-service/design/category) in Chinese by id: a top
 # category's id is a multiple of 100 and its sub-categories number after it ("Decor" 401 is under
@@ -129,9 +132,9 @@ def summary_text(value, limit=300):
 
 
 def print_settings(instance):
-    """The default print profile's settings: {material, colors, minutes, weight, layer, ams}, only
-    those it gives. MakerWorld names a profile like "0.2mm layer, 2 walls, 15% infill" and gives its
-    print time in seconds."""
+    """The default print profile's settings: {material, colors, minutes, weight, layer, ams,
+    swatches}, only those it gives. MakerWorld names a profile like "0.2mm layer, 2 walls, 15%
+    infill", gives its print time in seconds and each filament's colour ("#DE4343") and grams."""
     if not isinstance(instance, dict):
         return {}
     filaments = [item for item in instance.get("instanceFilaments") or [] if isinstance(item, dict)]
@@ -142,12 +145,30 @@ def print_settings(instance):
             types.append(kind)
     settings = {"material": "/".join(types[:2]), "colors": len(filaments) if len(filaments) > 1 else 0,
                 "minutes": round(_int(instance.get("prediction")) / 60), "weight": _int(instance.get("weight"))}
+    swatches = filament_colours(filaments)
+    if swatches:
+        settings["swatches"] = swatches
     layer = re.search(r"(\d+(?:\.\d+)?)\s*mm\s*layer", str(instance.get("title") or ""), re.IGNORECASE)
     if layer:
         settings["layer"] = layer.group(1)
     if instance.get("needAms"):
         settings["ams"] = True
     return {key: value for key, value in settings.items() if value}
+
+
+def filament_colours(filaments):
+    """A profile's filament colours as "#RRGGBB", the most used (by grams) first, each once."""
+    used = {}
+    for index, item in enumerate(filaments):
+        colour = str(item.get("color") or "").strip().upper()[:7]
+        if HEX_COLOUR.fullmatch(colour):
+            try:
+                grams = float(item.get("usedG") or 0)
+            except (TypeError, ValueError):
+                grams = 0.0
+            first, total = used.get(colour, (index, 0.0))
+            used[colour] = (first, total + grams)
+    return sorted(used, key=lambda colour: (-used[colour][1], used[colour][0]))[:SWATCHES]
 
 
 def normalize_hit(raw):
@@ -175,7 +196,7 @@ def normalize_hit(raw):
         "maker": _text(creator.get("name"), 40), "avatar": resized(creator.get("avatar"), AVATAR_WIDTH),
         "image": picture, "image_small": small, "pictures": [picture], "pictures_small": [small],
         "gcode": False, "published": published, "print": {}, "files": 0,
-        "license": license_label(raw.get("license")), "tags": tags[:TAGS], "remixes": 0,
+        "license": license_label(raw.get("license")), "tags": tags[:TAGS],
         "multi_material": False, "maker_level": 0, "maker_followers": 0, "gallery": [],
         "staff_pick": bool(raw.get("isStaffPicked")),
     }

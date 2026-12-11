@@ -23,6 +23,8 @@ from utils.flat_icons import draw_icon
 from utils.local_wordmark import load_source_logo, paste_local_wordmark
 from utils.page_canvas import PageCanvas
 
+from .sources import HEX_COLOUR
+
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 TITLE = ASSETS / "title_wordmark.png"
@@ -55,6 +57,10 @@ LEAD_PICTURE = (304, 206)
 SUMMARY_LINES = 3
 GALLERY_WIDTH = 62
 GALLERY_GAP = 4
+# The lead's filament colour swatches: square side and the gap between two.
+SWATCH, SWATCH_GAP = 8, 3
+# The rows a swatch row pushes the spec sheet up by (the summary keeps its lines).
+SWATCH_ROOM = 5
 CARD_PICTURE_RATIO = 0.75
 CARD_TITLE_LINE = 15
 
@@ -132,11 +138,12 @@ def spec_cells(model):
     return [(kind, text) for kind, text in cells if text]
 
 
-def file_facts(model):
-    """What comes with the model: its print profiles, remixes, licence and whether it prints in several colours."""
-    return [text for text in (f"{model['files']} 个打印配置" if model.get("files") else "",
-                              f"{model['remixes']} 改版" if model.get("remixes") else "",
-                              model.get("license") or "", "多色打印" if model.get("multi_material") else "") if text]
+def filament_swatches(model):
+    """The lead's filament colours as RGB, the most used first: shown when the profile prints in
+    more than one (a single colour is the maker's choice of spool, not part of the design)."""
+    colours = [_rgb(value) for value in (model.get("print") or {}).get("swatches") or []
+               if isinstance(value, str) and HEX_COLOUR.fullmatch(value)]
+    return colours if len(colours) > 1 else []
 
 
 def card_line(model):
@@ -333,6 +340,17 @@ def _spec_sheet(canvas, cells, left, width, first_middle):
         canvas.text((x + 16, middle), canvas.fit(text, 11, column - 20), 11, anchor="lm")
 
 
+def _swatches(canvas, colours, left, right, top):
+    """The filament colours as small solid squares from ``left``, each in a hairline so a white or
+    black filament still shows on the card; as many as fit before ``right``."""
+    x = left
+    for colour in colours:
+        if x + SWATCH > right:
+            break
+        canvas.draw.rectangle((x, top, x + SWATCH - 1, top + SWATCH - 1), fill=colour, outline=canvas.color("rule"))
+        x += SWATCH + SWATCH_GAP
+
+
 def _lead_stats(canvas, model, left, right, middle):
     """Likes, prints, downloads, rating and comments, as many as the row holds, most telling first."""
     stats = [("heart", count_text(model["likes"])), ("nozzle", count_text(model["makes"])),
@@ -368,7 +386,10 @@ def _lead(canvas, model, images, chinese, doodle_key):
     stats_middle, maker_middle, facts_middle = y2 - 14, y2 - 39, y2 - 62
     cells = spec_cells(model)
     rows = (len(cells) + 1) // 2
-    sheet_middle = facts_middle - 20 - 19 * (rows - 1) if cells else None
+    swatches = filament_swatches(model) if cells else []
+    # The filament colours stand as a row of swatches between the sheet and the facts.
+    sheet_foot = facts_middle - 20 - (SWATCH_ROOM if swatches else 0)
+    sheet_middle = sheet_foot - 19 * (rows - 1) if cells else None
     tags = [] if cells else [f"#{tag}" for tag in model.get("tags") or []]
     content_bottom = (sheet_middle - 10) if cells else (facts_middle - 30 if tags else facts_middle - 10)
     # The name comes first, up to three lines; the summary takes the room left.
@@ -386,6 +407,7 @@ def _lead(canvas, model, images, chinese, doodle_key):
         y += 14
     if cells:
         _spec_sheet(canvas, cells, text_left, width, sheet_middle)
+    _swatches(canvas, swatches, text_left + 16, right, facts_middle - 9 - SWATCH)
     x = text_left
     for text in tags:
         if x + canvas.width(text, 10) + 10 > right:
@@ -394,12 +416,14 @@ def _lead(canvas, model, images, chinese, doodle_key):
     # When it came out and what comes with it (its colours already stand in the sheet).
     published = _date_text(model.get("published"))
     facts = [text for text in (f"{published}发布" if published else "",
+                               f"收藏 {count_text(model['collections'])}" if model.get("collections") else "",
                                f"{model['files']} 个配置" if model.get("files") else "",
                                model.get("license") or "",
                                "多色打印" if model.get("multi_material") and not any(
                                    kind == "colours" for kind, _text in cells) else "") if text]
     if facts:
-        canvas.text((text_left, facts_middle), " · ".join(facts), 10, "muted", width=width, bold=False, anchor="lm")
+        canvas.text((text_left, facts_middle), _fitted_line(canvas, facts, 10, width) or facts[0], 10, "muted",
+                    width=width, bold=False, anchor="lm")
     # The maker: avatar, name, and their standing under it.
     avatar = images.get(model.get("avatar"))
     maker_x = text_left

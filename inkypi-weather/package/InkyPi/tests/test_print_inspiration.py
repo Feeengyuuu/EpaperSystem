@@ -36,7 +36,8 @@ DESIGN = {
     "defaultInstanceId": 4038925,
     "instances": [
         {"id": 4038925, "title": "0.2mm layer, 2 walls, 15% infill", "prediction": 2415, "weight": 10, "needAms": True,
-         "instanceFilaments": [{"type": "PLA", "color": "#F7F3F0"}, {"type": "PLA", "color": "#C12E1F"}],
+         "instanceFilaments": [{"type": "PLA", "color": "#F7F3F0", "usedG": "3"},
+                               {"type": "PLA", "color": "#C12E1F", "usedG": "7"}],
          "ratingScoreTotal": 47, "ratingCount": 10},
         {"id": 4038926, "title": "0.16mm layer", "prediction": 3600, "weight": 12, "ratingScoreTotal": 0, "ratingCount": 0}],
     "designExtension": {"design_pictures": [
@@ -87,7 +88,9 @@ def test_the_leads_page_adds_its_summary_category_pictures_and_print_profile():
         "https://makerworld.bblmw.com/makerworld/model/US84481648c4b3be/design/second.jpg",
         "https://makerworld.bblmw.com/makerworld/model/US84481648c4b3be/design/third.jpg")]
     # The default profile: two PLA colours with the AMS, 40 minutes, 10 g, 0.2 mm layers.
-    assert details["print"] == {"material": "PLA", "colors": 2, "minutes": 40, "weight": 10, "layer": "0.2", "ams": True}
+    assert details["print"] == {"material": "PLA", "colors": 2, "minutes": 40, "weight": 10, "layer": "0.2", "ams": True,
+                                # Its filament colours, the most used (by grams) first.
+                                "swatches": ["#C12E1F", "#F7F3F0"]}
     assert (details["rating"], details["ratings"], details["files"], details["multi_material"]) == (4.7, 10, 2, True)
     assert (details["maker_level"], details["maker_followers"]) == (30, 20327)
     assert sources.design_details({}) == {}
@@ -172,6 +175,13 @@ def test_the_page_names_makerworld_and_shows_the_leads_details(monkeypatch):
     assert "霍格沃茨圣诞火车挂饰" in shown
     assert {"PLA · 10 g", "40分", "层高 0.2 mm", "2 色 AMS", "Lv30 · 2.0万关注"} <= set(shown)
     assert any(text.startswith("当前热门 7 款") for text in shown)
+    # The lead's facts carry how many collected it; MakerWorld gives no remix count, so none is claimed.
+    assert any("收藏 4.1k" in text for text in shown) and not any("改版" in text for text in shown)
+    assert "remixes" not in payload["week"][0]
+    # Its filament colours stand as solid swatches in the lead's text column.
+    column = page.crop((render.LEAD[0] + render.LEAD_PICTURE[0] + 10, render.LEAD[1], render.LEAD[2], render.LEAD[3]))
+    colours = set(column.convert("RGB").get_flattened_data())
+    assert {(0xC1, 0x2E, 0x1F), (0xF7, 0xF3, 0xF0)} <= colours
     strip = page.crop((render.LEAD[0], render.LEAD[1], render.LEAD[0] + render.LEAD_PICTURE[0] + 10, render.LEAD[3]))
     assert (20, 160, 90) in set(strip.convert("RGB").get_flattened_data())
     # The page's solid marks wear MakerWorld's green.
@@ -425,3 +435,13 @@ def test_a_classic_row_gives_its_place_counts_maker_and_year(monkeypatch):
     assert image.size == (800, 480)
     assert "点赞榜 7–9 / 30" in drawn and {"7", "8", "9"} <= set(ranks)
     assert {"81k", "46k", "9.2k", "2023 年", "Jakob"} <= set(drawn)
+
+
+def test_filament_colours_come_most_used_first_and_a_single_colour_shows_no_swatches():
+    filaments = [{"color": "#de4343", "usedG": "37"}, {"color": "#FFFFFF", "usedG": "147"}, {"color": "red"},
+                 {"color": "#DE4343", "usedG": "120"}, {"color": "#000000"}]
+
+    assert sources.filament_colours(filaments) == ["#DE4343", "#FFFFFF", "#000000"]
+    assert render.filament_swatches({"print": {"swatches": ["#DE4343", "#FFFFFF"]}}) == [(222, 67, 67), (255, 255, 255)]
+    assert render.filament_swatches({"print": {"swatches": ["#DE4343"]}}) == []
+    assert render.filament_swatches({"print": {"swatches": ["#GGGGGG", 5, "#DE4343", "#000000"]}}) == [(222, 67, 67), (0, 0, 0)]
