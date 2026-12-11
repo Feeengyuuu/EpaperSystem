@@ -306,14 +306,16 @@ def test_enabled_sources_skips_keyed_sources_without_keys(tmp_path):
     plugin = make_plugin(tmp_path)
 
     assert plugin._enabled_sources({"sourceMode": "all"}, FakeDeviceConfig()) == ["met", "artic", "cleveland", "vam", "smk",
-                                                                                 "jpsearch", "artsmia", "rumsey"]
+                                                                                 "jpsearch", "artsmia", "rumsey",
+                                                                                 "cooperhewitt"]
 
 
 def test_open_source_mode_includes_every_keyless_collection(tmp_path):
     plugin = make_plugin(tmp_path)
 
     assert plugin._enabled_sources({"sourceMode": "open"}, FakeDeviceConfig()) == ["met", "artic", "cleveland", "vam", "smk",
-                                                                                 "jpsearch", "artsmia", "rumsey"]
+                                                                                 "jpsearch", "artsmia", "rumsey",
+                                                                                 "cooperhewitt"]
     assert plugin._enabled_sources({"sourceMode": "smk"}, FakeDeviceConfig()) == ["smk"]
 
 
@@ -323,7 +325,7 @@ def test_enabled_sources_uses_manual_device_keys(tmp_path):
 
     assert plugin._enabled_sources({"sourceMode": "all"}, device) == ["met", "artic", "cleveland", "vam", "smk",
                                                                        "jpsearch", "artsmia", "rumsey",
-                                                                       "europeana", "harvard"]
+                                                                       "cooperhewitt", "europeana", "harvard"]
 
 
 def test_harvard_key_accepts_device_harverd_typo(tmp_path):

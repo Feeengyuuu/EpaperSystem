@@ -199,6 +199,17 @@
         64
       ],
       "sha256": "9cccf96d83d3e6304d9eb1a68f6169d51eeefd1028122d6eebe159e2b813c80e"
+    },
+    "cooper_hewitt": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/f/fa/Cooper_Hewitt%2C_Smithsonian_Design_Museum_logo.svg/500px-Cooper_Hewitt%2C_Smithsonian_Design_Museum_logo.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:Cooper_Hewitt,_Smithsonian_Design_Museum_logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "d42b990ab370d1e342b918f8a1bf240a973b9ef9a3e4e8ed4f0c95fd6cd95f73",
+      "size": [
+        124,
+        64
+      ],
+      "sha256": "50c3c43ca4df50c728dffb0e7673fce2a74a717d2b2ed9eab25d472ffdaa228c"
     }
   }
 }

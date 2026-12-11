@@ -62,9 +62,10 @@ DAILY_ART_RENDER_STYLE_VERSION = "daily-art-gallery-v3"
 # The gallery's accent: the label numbers, date chips and timeline markers.
 DAILY_ART_ACCENT = (0, 70, 200)
 DAILY_ART_TITLE = "DAILY ART"
-DEFAULT_SOURCES = ("met", "artic", "cleveland", "vam", "smk", "jpsearch", "artsmia", "rumsey", "europeana", "harvard")
+DEFAULT_SOURCES = ("met", "artic", "cleveland", "vam", "smk", "jpsearch", "artsmia", "rumsey", "cooperhewitt", "europeana",
+                   "harvard")
 # The open collections that need no key; Europeana and Harvard need one each.
-OPEN_SOURCES = ("met", "artic", "cleveland", "vam", "smk", "jpsearch", "artsmia", "rumsey")
+OPEN_SOURCES = ("met", "artic", "cleveland", "vam", "smk", "jpsearch", "artsmia", "rumsey", "cooperhewitt")
 DEFAULT_QUERY_TERMS = (
     "painting",
     "portrait",
@@ -114,6 +115,18 @@ RUMSEY_SEARCH_URL = "https://www.davidrumsey.com/luna/servlet/as/search"
 RUMSEY_QUERIES = ("San Francisco", "California", "China")
 RUMSEY_ROWS, RUMSEY_DEPTH, RUMSEY_LATEST_YEAR = 24, 480, 1925
 RUMSEY_RIGHTS = "Public Domain · image CC BY-NC-SA, David Rumsey Map Collection"
+# Cooper Hewitt, Smithsonian Design Museum (no key): one page of one of these searches of its
+# GraphQL catalogue (the search's arguments, the pages it has), kept to the works with a picture
+# the museum marks CC0. Design on paper and cloth: prints, textile and other designs, landscape
+# drawings, wallpapers, posters (few of its posters are CC0).
+COOPER_HEWITT_URL = "https://api.cooperhewitt.org/"
+COOPER_HEWITT_SEARCHES = (
+    ('name:"Print", country:"Japan"', 8), ('title:"textile"', 8), ('title:"design for"', 8),
+    ('department:"Drawings, Prints, and Graphic Design Department", title:"landscape"', 8),
+    ('name:"Sidewall"', 8), ('title:"poster"', 4), ('name:"Textile", country:"China"', 1))
+COOPER_HEWITT_QUERY = ("{ object(hasImages:true, size:60, page:%d, %s) { id collectionsOnlineId title name date "
+                       "maker { summary } medium geography measurements description multimedia } }")
+COOPER_HEWITT_MIN_SIDE = 800
 COLLECTION_FRESH_SECONDS = 24 * 60 * 60
 COLLECTION_USABLE_SECONDS = 7 * COLLECTION_FRESH_SECONDS
 COLLECTION_MAX_BYTES = 300 * 1024
@@ -868,7 +881,7 @@ class DailyArt(BasePlugin):
                     candidates.extend(self._fetch_vam_candidates(term, limit, rng))
                 elif source == "smk":
                     candidates.extend(self._fetch_smk_candidates(term, limit, rng))
-                elif source in {"jpsearch", "artsmia", "rumsey"}:
+                elif source in {"jpsearch", "artsmia", "rumsey", "cooperhewitt"}:
                     candidates.extend(self._cached_collection_candidates(source, term, limit, rng, now))
                 elif source == "europeana":
                     key = self._env_value(device_config, EUROPEANA_ENV_KEYS, settings, ("europeanaApiKey",))
@@ -915,7 +928,7 @@ class DailyArt(BasePlugin):
         if parent is not None and parent.remaining_seconds() < COLLECTION_MIN_REMAINING_SECONDS:
             return previous[:limit]
         loaders = {"jpsearch": self._fetch_japan_search_candidates, "artsmia": self._fetch_mia_candidates,
-                   "rumsey": self._fetch_rumsey_candidates}
+                   "rumsey": self._fetch_rumsey_candidates, "cooperhewitt": self._fetch_cooper_hewitt_candidates}
         try:
             candidates = loaders[source](term, limit, rng)[:limit]
         except TaskDeadlineExceeded:
@@ -1323,6 +1336,55 @@ class DailyArt(BasePlugin):
                 break
         return candidates
 
+    def _fetch_cooper_hewitt_candidates(self, _term, limit, rng):
+        """Design from Cooper Hewitt (no key): one page of one of COOPER_HEWITT_SEARCHES, the works
+        whose picture the museum marks CC0, in its "large" size (1024 px on the long side; the
+        original runs to megabytes)."""
+        arguments, pages = rng.choice(COOPER_HEWITT_SEARCHES)
+        payload = self._post_json(COOPER_HEWITT_URL, {"query": COOPER_HEWITT_QUERY % (rng.randint(1, pages), arguments)})
+        data = payload.get("data") if isinstance(payload, dict) else None
+        records = data.get("object") if isinstance(data, dict) else []
+        if not isinstance(records, list):
+            return []
+        rng.shuffle(records)
+        # A work the museum gave a title of its own comes before one known only as "Textile".
+        records.sort(key=lambda record: not (isinstance(record, dict) and _cooper_value(record.get("title"))))
+        candidates = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            image_url = _cooper_cc0_picture(record.get("multimedia"))
+            identity = _clean_text(record.get("id"))
+            kind = _cooper_value(record.get("name"))
+            if not image_url or not identity:
+                continue
+            geography = record.get("geography") if isinstance(record.get("geography"), dict) else {}
+            country = geography.get("country") if isinstance(geography.get("country"), dict) else {}
+            makers = record.get("maker") if isinstance(record.get("maker"), list) else []
+            maker = next((_first_text(entry.get("summary"), ["title"]) for entry in makers
+                          if isinstance(entry, dict) and isinstance(entry.get("summary"), dict)), "")
+            measurements = record.get("measurements") if isinstance(record.get("measurements"), dict) else {}
+            online = _clean_text(record.get("collectionsOnlineId"))
+            candidates.append(ArtworkCandidate(
+                source="cooperhewitt",
+                source_label="Cooper Hewitt",
+                artwork_id=f"cooperhewitt:{identity}",
+                title=_cooper_value(record.get("title")) or kind or "Untitled",
+                artist=maker,
+                date=_cooper_value(record.get("date")),
+                medium=_cooper_value(record.get("medium")) or kind,
+                museum="Cooper Hewitt, Smithsonian Design Museum",
+                rights="CC0",
+                image_url=image_url,
+                page_url=f"https://collection.cooperhewitt.org/objects/{online}/" if online.isdigit() else "",
+                culture=_clean_text(country.get("value")),
+                dimensions=_cm_dimensions(_cooper_value(measurements.get("dimensions"))),
+                note=_cooper_value(record.get("description")),
+            ))
+            if len(candidates) >= int(limit):
+                break
+        return candidates
+
     def _fetch_europeana_candidates(self, term, limit, api_key, rng):
         params = {
             "wskey": api_key,
@@ -1454,6 +1516,12 @@ class DailyArt(BasePlugin):
             timeout=(5, 12),
             **limits,
         )
+        return response.data
+
+    def _post_json(self, url, body):
+        """A catalogue asked by a JSON body (Cooper Hewitt's GraphQL), within the collections' budget."""
+        response = get_http_client().request_json(
+            "POST", url, json=body, headers=REQUEST_HEADERS, timeout=(5, 12), max_bytes=COLLECTION_MAX_BYTES)
         return response.data
 
     def _download_image_preview(self, image_url, dimensions, settings):
@@ -2230,6 +2298,34 @@ def _tag_terms(tags, count=3):
     return " · ".join([term for term in terms if term][:count])
 
 
+def _cooper_value(entries):
+    """The first usable "value" of one of Cooper Hewitt's lists ([{"type": ..., "value": ...}]),
+    passing over the titles it marks "DO NOT USE"."""
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, dict) and "DO NOT USE" not in str(entry.get("type") or ""):
+            text = _clean_text(entry.get("value"))
+            if text:
+                return text
+    return ""
+
+
+def _cooper_cc0_picture(multimedia):
+    """The "large" address of a work's first picture that Cooper Hewitt marks CC0 and that is at
+    least COOPER_HEWITT_MIN_SIDE on its long side, or ""."""
+    for media in multimedia if isinstance(multimedia, list) else []:
+        large = media.get("large") if isinstance(media, dict) else None
+        if not isinstance(large, dict) or media.get("cc0") is not True or media.get("type") != "image":
+            continue
+        measurements = large.get("measurements") if isinstance(large.get("measurements"), dict) else {}
+        sides = [entry.get("value") for entry in measurements.get("dimensions") or []
+                 if isinstance(entry, dict) and isinstance(entry.get("value"), (int, float))] \
+            if isinstance(measurements.get("dimensions"), list) else []
+        url = _clean_text(large.get("url"))
+        if url.startswith("https://") and sides and max(sides) >= COOPER_HEWITT_MIN_SIDE:
+            return url
+    return ""
+
+
 def _first_list_text(value):
     if isinstance(value, list):
         for item in value:
@@ -2266,6 +2362,8 @@ def _source_tokens(value):
         "david-rumsey": "rumsey",
         "davidrumsey": "rumsey",
         "maps": "rumsey",
+        "cooper-hewitt": "cooperhewitt",
+        "cooper": "cooperhewitt",
     }
     tokens = []
     for raw in re.split(r"[,;\s]+", str(value or "").strip().lower()):

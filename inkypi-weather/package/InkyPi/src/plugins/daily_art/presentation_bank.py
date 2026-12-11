@@ -122,6 +122,8 @@ _PROVIDER_HOST_SUFFIXES = {
     "jpsearch": ("nich.go.jp", "ndl.go.jp"),
     "artsmia": ("artsmia.org",),
     "rumsey": ("davidrumsey.com",),
+    # Cooper Hewitt's catalogue names its pictures in this one storage bucket.
+    "cooperhewitt": ("ciim-static-media.s3.us-east-1.amazonaws.com",),
 }
 _FEDERATED_PUBLIC_SOURCES = frozenset({"europeana"})
 

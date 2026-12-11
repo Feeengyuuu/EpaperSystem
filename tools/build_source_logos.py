@@ -19,7 +19,8 @@
   SVG its site header draws; the site answers scripts with a bot check, so that one was captured
   in a browser and rasterized once (base_plugin/assets/source_logos/comicvine.png). Daily Art's
   keyless collections: the Cleveland Museum of Art and the V&A from Commons (public domain), and
-  SMK's wordmark, the inline SVG symbol its own site header draws (smk.dk).
+  SMK's wordmark, the inline SVG symbol its own site header draws (smk.dk); Cooper Hewitt's
+  wordmark from Commons (public domain).
 - 资金雷达 (money_radar), whose header names the page's sources: the ECB (its reference rates,
   served by Frankfurter), BLS, the SEC seal and Yahoo Finance from Commons (public domain);
   CoinGecko's SVG and Finnhub's mark from their own sites. FRED's logo is the SVG its home page
@@ -191,6 +192,10 @@ LOGOS = {
                    COMMONS_FILE.format(name="Logo_Cleveland_Museum_of_Art.svg"), PUBLIC_DOMAIN), [COVERS], 1.0),
     "vam": ((COMMONS.format(path="d/d7/Victoria_and_Albert_Museum_Logo.svg", name="Victoria_and_Albert_Museum_Logo.svg"),
              COMMONS_FILE.format(name="Victoria_and_Albert_Museum_Logo.svg"), PUBLIC_DOMAIN), [COVERS], 1.0),
+    "cooper_hewitt": ((COMMONS.format(path="f/fa/Cooper_Hewitt%2C_Smithsonian_Design_Museum_logo.svg",
+                                      name="Cooper_Hewitt%2C_Smithsonian_Design_Museum_logo.svg"),
+                       COMMONS_FILE.format(name="Cooper_Hewitt,_Smithsonian_Design_Museum_logo.svg"), PUBLIC_DOMAIN),
+                      [COVERS], 1.0),
     "ecb": ((COMMONS.format(path="c/cb/Logo_European_Central_Bank.svg", name="Logo_European_Central_Bank.svg"),
              COMMONS_FILE.format(name="Logo_European_Central_Bank.svg"), PUBLIC_DOMAIN), [MONEY], 1.0),
     "bls": ((COMMONS.format(path="7/76/Bureau_of_Labor_Statistics_logo.svg", name="Bureau_of_Labor_Statistics_logo.svg"),

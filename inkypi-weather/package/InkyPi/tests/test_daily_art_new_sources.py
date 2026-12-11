@@ -1,6 +1,7 @@
-"""Daily Art's three further keyless collections: Japan Search's ukiyo-e, the Minneapolis Institute
-of Art's Chinese works and the David Rumsey Map Collection's antique maps. The fixtures are cut
-from the three services' answers of 2026-11-11."""
+"""Daily Art's further keyless collections: Japan Search's ukiyo-e, the Minneapolis Institute of
+Art's Chinese works, the David Rumsey Map Collection's antique maps and Cooper Hewitt's design on
+paper and cloth. The fixtures are cut from the services' answers of 2026-11-11 (Cooper Hewitt's
+of 2026-12-10)."""
 
 import random
 import sys
@@ -68,6 +69,50 @@ RUMSEY = {"totalResults": 7507, "results": [
 ]}
 
 
+def _picture(name, width, height, cc0=True, kind="image"):
+    sizes = {"large": (width, height), "preview": (round(width * 0.34), round(height * 0.34))}
+    return {"cc0": cc0, "id": f"media-{name}", "type": kind, **{
+        size: {"format": "jpeg", "url": f"{BUCKET}/255/391/{size}_CHSDM_{name}_000001.jpg",
+               "measurements": {"dimensions": [{"dimension": "height", "units": "pixels", "value": sides[1]},
+                                               {"dimension": "width", "units": "pixels", "value": sides[0]}],
+                                "filesize": {"units": "bytes", "value": 216646}}}
+        for size, sides in sizes.items()}}
+
+
+# Cut from the catalogue's answers of 2026-12-10.
+BUCKET = "https://ciim-static-media.s3.us-east-1.amazonaws.com"
+COOPER_HEWITT = {"data": {"object": [
+    # Known only by what it is, and its picture is not CC0.
+    {"id": "object-181482", "collectionsOnlineId": "18621031", "title": None, "name": [{"value": "Poster"}],
+     "date": None, "maker": None, "medium": None, "geography": None, "measurements": None, "description": None,
+     "multimedia": [_picture("B380453C26292", 807, 1024, cc0=False)]},
+    {"id": "object-193495", "collectionsOnlineId": "18637287",
+     "title": [{"language": "ENGLISH", "type": "Alternate title - DO NOT USE", "value": "Space poster"},
+               {"type": "Descriptive title", "value": "Commemorative Poster: Americans Step into Space"}],
+     "name": [{"value": "Poster"}], "date": [{"from": "1976", "to": "1976", "value": "1976"}],
+     "maker": [{"summary": {"title": "James Miho"}}],
+     "medium": [{"value": "Offset lithograph on coated white wove paper"}],
+     "geography": {"country": {"value": "USA"}, "geocode": "made in", "name": "USA"},
+     "measurements": {"dimensions": [{"value": "91.3 x 60.9 cm (35 15/16 in. x 24 in.)"}]}, "description": None,
+     # The first picture is not CC0 and the second too small: the third is the one shown.
+     "multimedia": [_picture("AAAA", 691, 1024, cc0=False), _picture("BBBB", 500, 700),
+                    _picture("CC7FEDDB943A2", 691, 1024)]},
+    {"id": "object-58231", "collectionsOnlineId": "18410711", "title": None, "name": [{"value": "Textile"}],
+     "date": None, "maker": None, "medium": None, "geography": {"country": {"value": "China"}}, "measurements": None,
+     "description": None, "multimedia": [_picture("0AA0", 1024, 760)]},
+    {"id": "object-71121", "collectionsOnlineId": "18430051",
+     "title": [{"language": "ENGLISH", "type": "Descriptive title", "value": "Night Scene Under a Full Moon"}],
+     "name": [{"value": "Print"}], "date": None, "maker": None,
+     "medium": [{"value": "Woodblock print in colored ink on paper"}],
+     "geography": {"country": {"value": "Japan"}, "geocode": "made in", "name": "Japan"}, "measurements": None,
+     "description": [{"type": "general description", "value": "Two workers on the shore under a full moon."}],
+     "multimedia": [_picture("F00D", 1517, 1024)]},
+    # A film of the object is not a picture of it.
+    {"id": "object-9", "collectionsOnlineId": "9", "title": [{"value": "A film"}], "name": [{"value": "Print"}],
+     "multimedia": [_picture("F11M", 1517, 1024, kind="video")]},
+]}}
+
+
 def _plugin(tmp_path, monkeypatch, requests=None):
     plugin = make_plugin(tmp_path)
     payloads = {module.JAPAN_SEARCH_URL: JAPAN_SEARCH, module.MIA_SEARCH_URL: MIA, module.RUMSEY_SEARCH_URL: RUMSEY}
@@ -77,7 +122,13 @@ def _plugin(tmp_path, monkeypatch, requests=None):
             requests.append((url, dict(params)))
         return payloads[url]
 
+    def post_json(url, body):
+        if requests is not None:
+            requests.append((url, dict(body)))
+        return {module.COOPER_HEWITT_URL: COOPER_HEWITT}[url]
+
     monkeypatch.setattr(plugin, "_get_json", get_json)
+    monkeypatch.setattr(plugin, "_post_json", post_json)
     return plugin
 
 
@@ -150,12 +201,63 @@ def test_rumseys_maps_are_antique_maps_not_text_pages_or_modern_ones(tmp_path, m
     assert not provider_media_host_allowed("rumsey", "example.com")
 
 
+def test_cooper_hewitt_gives_the_works_whose_picture_is_cc0_titled_ones_first(tmp_path, monkeypatch):
+    requests = []
+    plugin = _plugin(tmp_path, monkeypatch, requests)
+
+    works = plugin._fetch_cooper_hewitt_candidates("landscape", 6, random.Random(3))
+
+    # One search of the museum's own list, one page of it, asked for the fields the label uses.
+    (url, body), = requests
+    assert url == module.COOPER_HEWITT_URL
+    assert any(body["query"] == module.COOPER_HEWITT_QUERY % (page, arguments)
+               for arguments, pages in module.COOPER_HEWITT_SEARCHES for page in range(1, pages + 1))
+    assert "hasImages:true" in body["query"] and "multimedia" in body["query"]
+    # The titled works lead; the textile known only as "Textile" follows; no CC0 picture, no work.
+    assert sorted(work.title for work in works[:2]) == ["Commemorative Poster: Americans Step into Space",
+                                                        "Night Scene Under a Full Moon"]
+    assert [work.title for work in works[2:]] == ["Textile"]
+    poster = next(work for work in works if work.artwork_id == "cooperhewitt:object-193495")
+    assert (poster.source, poster.source_label) == ("cooperhewitt", "Cooper Hewitt")
+    assert (poster.artist, poster.date, poster.culture) == ("James Miho", "1976", "USA")
+    assert poster.medium == "Offset lithograph on coated white wove paper"
+    assert poster.museum == "Cooper Hewitt, Smithsonian Design Museum" and poster.rights == "CC0"
+    assert poster.dimensions == module._cm_dimensions("91.3 x 60.9 cm") != ""
+    # The CC0 picture large enough, in the "large" size and never the original.
+    assert poster.image_url == f"{BUCKET}/255/391/large_CHSDM_CC7FEDDB943A2_000001.jpg"
+    assert poster.page_url == "https://collection.cooperhewitt.org/objects/18637287/"
+    moon = next(work for work in works if work.title.startswith("Night Scene"))
+    assert (moon.artist, moon.culture, moon.note) == ("", "Japan", "Two workers on the shore under a full moon.")
+    assert provider_media_host_allowed("cooperhewitt", "ciim-static-media.s3.us-east-1.amazonaws.com")
+    assert not provider_media_host_allowed("cooperhewitt", "other-bucket.s3.us-east-1.amazonaws.com")
+    # Asked for fewer, it gives fewer; an answer that is not the catalogue's gives none.
+    assert len(plugin._fetch_cooper_hewitt_candidates("x", 1, random.Random(3))) == 1
+    for answer in ({"message": "API rate limit exceeded"}, {"data": None}, {"data": {"object": "busy"}}, []):
+        monkeypatch.setattr(plugin, "_post_json", lambda url, body, answer=answer: answer)
+        assert plugin._fetch_cooper_hewitt_candidates("x", 6, random.Random(1)) == []
+
+
+def test_cooper_hewitts_label_leads_with_its_logo_and_does_not_repeat_its_name(tmp_path, monkeypatch):
+    from plugins.base_plugin import cover_gallery
+
+    plugin = _plugin(tmp_path, monkeypatch)
+    work = plugin._fetch_cooper_hewitt_candidates("x", 6, random.Random(3))[0]
+    label = plugin._gallery_label(work)
+
+    assert (label.source_logo, label.source) == ("Cooper Hewitt", "")
+    assert cover_gallery.SOURCE_LOGOS["cooper hewitt"] == "cooper_hewitt"
+    assert (cover_gallery.SOURCE_LOGO_DIR / "cooper_hewitt.png").is_file()
+
+
 def test_the_three_collections_join_the_keyless_sources_and_the_days_pool(tmp_path, monkeypatch):
     plugin = _plugin(tmp_path, monkeypatch)
     device = FakeDeviceConfig()
 
-    assert module.OPEN_SOURCES[-3:] == ("jpsearch", "artsmia", "rumsey")
-    assert plugin._enabled_sources({"sourceMode": "open"}, device)[-3:] == ["jpsearch", "artsmia", "rumsey"]
+    assert module.OPEN_SOURCES[-4:] == ("jpsearch", "artsmia", "rumsey", "cooperhewitt")
+    assert plugin._enabled_sources({"sourceMode": "open"}, device)[-4:] == ["jpsearch", "artsmia", "rumsey",
+                                                                            "cooperhewitt"]
+    assert plugin._enabled_sources({"sourceMode": "cooperhewitt"}, device) == ["cooperhewitt"]
+    assert plugin._enabled_sources({"sources": "cooper-hewitt"}, device) == ["cooperhewitt"]
     assert plugin._enabled_sources({"sourceMode": "rumsey"}, device) == ["rumsey"]
     assert plugin._enabled_sources({"sources": "ukiyo-e, mia, maps"}, device) == ["jpsearch", "artsmia", "rumsey"]
     for name in ("_fetch_met_candidates", "_fetch_artic_candidates", "_fetch_cleveland_candidates",
@@ -165,7 +267,7 @@ def test_the_three_collections_join_the_keyless_sources_and_the_days_pool(tmp_pa
 
     pool = plugin._candidate_pool({"sourceMode": "open"}, device, now)
 
-    assert {work.source for work in pool} == {"jpsearch", "artsmia", "rumsey"}
+    assert {work.source for work in pool} == {"jpsearch", "artsmia", "rumsey", "cooperhewitt"}
     # The day's pick is stable: the same day gives the same pool in the same order.
     assert [work.artwork_id for work in plugin._candidate_pool({"sourceMode": "open"}, device, now)] == [
         work.artwork_id for work in pool]
@@ -187,7 +289,7 @@ def test_one_collection_failing_leaves_the_others(tmp_path, monkeypatch):
     assert plugin._fetch_mia_candidates("x", 6, random.Random(1)) == []
 
 
-@pytest.mark.parametrize("source", ["jpsearch", "artsmia", "rumsey"])
+@pytest.mark.parametrize("source", ["jpsearch", "artsmia", "rumsey", "cooperhewitt"])
 def test_collection_pool_uses_disk_cache_and_keeps_last_good_on_failure(tmp_path, monkeypatch, source):
     requests = []
     plugin = _plugin(tmp_path, monkeypatch, requests)
@@ -204,6 +306,7 @@ def test_collection_pool_uses_disk_cache_and_keeps_last_good_on_failure(tmp_path
         raise OSError("collection unavailable")
 
     monkeypatch.setattr(another, "_get_json", unavailable)
+    monkeypatch.setattr(another, "_post_json", unavailable)
     assert another._candidate_pool(settings, FakeDeviceConfig(), now + module.timedelta(hours=6)) == first
     assert len(requests) == 1
     assert another._candidate_pool(settings, FakeDeviceConfig(), now + module.timedelta(hours=25)) == first
@@ -244,4 +347,6 @@ def test_new_collection_requests_have_a_small_response_budget(tmp_path, monkeypa
     plugin = make_plugin(tmp_path)
     for url in (module.JAPAN_SEARCH_URL, module.MIA_SEARCH_URL, module.RUMSEY_SEARCH_URL):
         plugin._get_json(url, {})
+    plugin._post_json(module.COOPER_HEWITT_URL, {"query": "{}"})
+    assert requests[-1][1]["json"] == {"query": "{}"} and requests[-1][1]["timeout"] == (5, 12)
     assert all(0 < options.get("max_bytes", 0) <= 300 * 1024 for _, options in requests)

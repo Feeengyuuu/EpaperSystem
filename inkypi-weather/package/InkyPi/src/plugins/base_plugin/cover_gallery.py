@@ -52,6 +52,7 @@ SOURCE_LOGOS = {
     "wikimedia commons": "wikimedia_commons", "library of congress": "loc", "美国国会图书馆": "loc", "gallica": "gallica",
     "cleveland museum of art": "cleveland", "v&a": "vam", "victoria and albert museum": "vam", "smk": "smk",
     "smk – statens museum for kunst": "smk", "statens museum for kunst": "smk",
+    "cooper hewitt": "cooper_hewitt", "cooper hewitt, smithsonian design museum": "cooper_hewitt",
 }
 HEADER_SOURCE_H, LABEL_SOURCE_H = 18, 13
 # A masthead before a title fits this box; a publisher's logo before the first fact, the smaller one.
