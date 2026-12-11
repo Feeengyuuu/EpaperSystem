@@ -4,11 +4,15 @@ import json
 import logging
 import math
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote, urlsplit
 
-from runtime.refresh_contracts import TaskCancelled
-from utils.http_client import HttpClient, HttpClientError, get_http_client, get_http_session
+import requests
+
+from runtime.long_task_executor import current_task_context
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
+from utils.http_client import HttpClient, HttpClientError, create_single_attempt_http_client, get_http_client, get_http_session
 
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,9 @@ MARKET_EVENT_ID = re.compile(r"\d{1,12}")
 NEWS_URL = "https://api.spaceflightnewsapi.net/v4/articles/"
 NEWS_MAX_AGE = timedelta(days=3)
 REQUEST_TIMEOUT = (4, 18)
+LAUNCH_GRACE = timedelta(hours=6)
+LAUNCH_FETCH_SECONDS = 18
+LAUNCH_MAX_BYTES = 1024 * 1024
 USER_AGENT = "InkyPi OrbitalSignal/1.0"
 # Team logos for the leagues whose Polymarket logos are lettered tiles, with ESPN's codes
 # where they differ from Polymarket's abbreviations.
@@ -188,7 +195,7 @@ def normalize_launches(payload, now=None, limit=4):
         net = _parse_time(raw.get("net"))
         if not launch_id or not name or net is None:
             continue
-        if net < now_utc - timedelta(hours=6):
+        if net < now_utc - LAUNCH_GRACE:
             continue
 
         status = _mapping(raw.get("status"))
@@ -532,20 +539,53 @@ def fetch_space_news(session=None, now=None):
 
 
 def fetch_launches(session=None, now=None):
-    session = session or get_http_session()
-    response = session.get(
-        LAUNCHES_URL,
-        params={
-            "limit": 4,
-            "mode": "normal",
-            "ordering": "net",
-            "hide_recent_previous": "true",
-        },
-        timeout=REQUEST_TIMEOUT,
-        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-    )
-    response.raise_for_status()
-    return normalize_launches(response.json(), now=now, limit=4)
+    """Share one time budget across the initial GET and at most one transport retry."""
+    parent = current_task_context()
+    clock = parent.clock if parent else time.monotonic
+    started = clock()
+    deadline = started + LAUNCH_FETCH_SECONDS
+    context = (TaskContext(parent.cancel_event, min(parent.deadline_monotonic, deadline), clock)
+               if parent else TaskContext.never_cancelled(deadline_monotonic=deadline, clock=clock))
+    context.raise_if_cancelled()
+    # The shared session has its own status/connect retries. Avoid stacking attempts
+    # against Launch Library's hourly quota, including when it returns HTTP 429.
+    with (HttpClient(session=session, max_attempts=1) if session is not None
+          else create_single_attempt_http_client()) as client:
+        try:
+            payload = _launch_request(client, context)
+        except TaskDeadlineExceeded as exc:
+            if parent:
+                parent.raise_if_cancelled()
+            # A slow body can expire the local deadline between streamed chunks.
+            # Only the launch panel needs to fall back in that case.
+            raise TimeoutError("Launch list exceeded its time budget") from exc
+    launches = normalize_launches(payload, now=now, limit=4)
+    logger.info("Orbital Signal launches received. | rows: %d | elapsed_seconds: %.2f", len(launches), clock() - started)
+    return launches
+
+
+def _launch_request(client, context):
+    for attempt in range(2):
+        context.raise_if_cancelled()
+        remaining = context.remaining_seconds()
+        connect = min(3, remaining / 3)
+        try:
+            return client.request_json(
+                "GET", LAUNCHES_URL, context=context, max_bytes=LAUNCH_MAX_BYTES,
+                params={"limit": 4, "mode": "normal", "ordering": "net", "hide_recent_previous": "true"},
+                timeout=(connect, min(9, remaining - connect)),
+                headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            ).data
+        except (HttpClientError, requests.ConnectionError, requests.Timeout) as exc:
+            context.raise_if_cancelled()
+            # Requests may fail at connect time (wrapped) or while reading the body (direct).
+            error = exc.__cause__ if isinstance(exc, HttpClientError) else exc
+            if (attempt or context.remaining_seconds() < 2
+                    or not isinstance(error, (requests.ConnectionError, requests.Timeout))
+                    or isinstance(error, (requests.exceptions.SSLError, requests.exceptions.ProxyError))):
+                raise
+            logger.info("Orbital Signal launches retry after %s, %.1fs remaining",
+                        type(error).__name__, context.remaining_seconds())
 
 
 def _market_json(client, url, *, max_bytes, params=None):

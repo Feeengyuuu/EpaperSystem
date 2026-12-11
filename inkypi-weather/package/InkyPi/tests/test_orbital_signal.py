@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 from PIL import Image, ImageChops, ImageDraw
 
 
@@ -31,8 +32,8 @@ from plugins.base_plugin.render_provenance import (  # noqa: E402
 )
 import plugins.orbital_signal.launch_photo as launch_photo_module  # noqa: E402
 from plugins.orbital_signal import sources  # noqa: E402
-from utils.http_client import ResponseTooLarge  # noqa: E402
-from runtime.refresh_contracts import TaskCancelled  # noqa: E402
+from utils.http_client import HttpClientError, HttpStatusError, ResponseTooLarge  # noqa: E402
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded  # noqa: E402
 from plugins.orbital_signal.orbital_signal import (  # noqa: E402
     ART_FADE,
     ART_H,
@@ -117,6 +118,11 @@ class RecordingSession:
     def get(self, url, **kwargs):
         self.calls.append((url, kwargs))
         return FakeResponse(self.payload)
+
+    def request(self, method, url, **kwargs):
+        assert method == "GET" and kwargs["stream"] is True
+        self.calls.append((url, kwargs))
+        return MarketResponse(url, self.payload)
 
 
 class MemoryPhotoNamespace:
@@ -750,6 +756,124 @@ class MarketResponse:
 
     def close(self):
         return None
+
+
+class LaunchSession:
+    def __init__(self, *attempts):
+        self.attempts = iter(attempts)
+        self.timeouts = []
+
+    def request(self, method, url, **kwargs):
+        assert method == "GET" and url == LAUNCHES_URL
+        self.timeouts.append(kwargs["timeout"])
+        outcome = next(self.attempts)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_launches_retry_a_transient_read_once_within_the_same_budget(monkeypatch, caplog, stream):
+    clock = [0.0]
+    task = TaskContext.never_cancelled(deadline_monotonic=90, clock=lambda: clock[0])
+    monkeypatch.setattr(sources, "current_task_context", lambda: task)
+    caplog.set_level("INFO", logger=sources.__name__)
+
+    class FailedBody(MarketResponse):
+        closed = False
+
+        def iter_content(self, **kwargs):
+            clock[0] += 9
+            raise requests.ConnectionError("private-provider-detail")
+
+        def close(self):
+            self.closed = True
+
+    failed = FailedBody(LAUNCHES_URL, b"")
+    session = LaunchSession(failed if stream else requests.ReadTimeout("private-provider-detail"),
+                            MarketResponse(LAUNCHES_URL, launch_payload()))
+    assert fetch_launches(session=session, now=NOW) == normalize_launches(launch_payload(), now=NOW)
+    assert len(session.timeouts) == 2
+    assert sum(session.timeouts[1]) <= 18 - clock[0]
+    assert not stream or failed.closed
+    assert "private-provider-detail" not in caplog.text
+    assert "retry" in caplog.text.lower()
+
+
+@pytest.mark.parametrize("failure,error", [
+    (MarketResponse(LAUNCHES_URL, {}, status=429), HttpStatusError),
+    (MarketResponse(LAUNCHES_URL, {}, status=403), HttpStatusError),
+    (MarketResponse(LAUNCHES_URL, b"not json"), HttpClientError),
+    (MarketResponse(LAUNCHES_URL, b"x" * (2 * 1024 * 1024 + 1)), ResponseTooLarge),
+    (requests.exceptions.SSLError("untrusted"), HttpClientError),
+])
+def test_launches_do_not_repeat_permanent_errors(failure, error):
+    session = LaunchSession(failure)
+    with pytest.raises(error):
+        fetch_launches(session=session, now=NOW)
+    assert len(session.timeouts) == 1
+
+
+@pytest.mark.parametrize("remaining,expected", [(1, HttpClientError), (0, TaskDeadlineExceeded), (None, TaskCancelled)])
+def test_launches_respect_the_parent_task_before_retrying(monkeypatch, remaining, expected):
+    clock = [0.0]
+    task = TaskContext.never_cancelled(deadline_monotonic=6, clock=lambda: clock[0])
+    monkeypatch.setattr(sources, "current_task_context", lambda: task)
+
+    class Interrupted(LaunchSession):
+        def request(self, *args, **kwargs):
+            if remaining is None:
+                task.cancel_event.set()
+            else:
+                clock[0] = 6 - remaining
+            return super().request(*args, **kwargs)
+
+    session = Interrupted(requests.ConnectionError())
+    with pytest.raises(expected):
+        fetch_launches(session=session, now=NOW)
+    assert len(session.timeouts) == 1 and sum(session.timeouts[0]) <= 6
+
+
+def test_slow_launch_body_exhausts_only_the_launch_budget(monkeypatch):
+    clock = [0.0]
+    task = TaskContext.never_cancelled(deadline_monotonic=90, clock=lambda: clock[0])
+    monkeypatch.setattr(sources, "current_task_context", lambda: task)
+
+    class LateBody(MarketResponse):
+        def iter_content(self, **kwargs):
+            clock[0] += 19
+            yield self.body
+
+    session = LaunchSession(LateBody(LAUNCHES_URL, launch_payload()))
+    with pytest.raises(TimeoutError):
+        fetch_launches(session=session, now=NOW)
+    assert len(session.timeouts) == 1
+    task.raise_if_cancelled()
+
+
+def test_launch_failure_preserves_last_good_cache_and_stale_display_ages_out(tmp_path, monkeypatch):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    plugin._cache_dir = lambda create=True: tmp_path
+    launches = normalize_launches(launch_payload(), now=NOW)
+    launches[0]["webcast_live"] = True
+    plugin._resolve_source("launches", NOW, False, lambda: launches, [], 60)
+    good = (tmp_path / "launches.json").read_bytes()
+    session = LaunchSession(requests.ConnectionError(), requests.ReadTimeout())
+    later = NOW + timedelta(hours=2)
+    cached, state, _ = plugin._resolve_source("launches", later, False, lambda: fetch_launches(session, later), [], 60)
+    assert state == "stale_cache" and len(session.timeouts) == 2
+    assert (tmp_path / "launches.json").read_bytes() == good
+    payload = plugin._fixture_payload(later)
+    payload["launches"] = cached
+    payload["status"]["sources"]["launches"] = state
+    shown = []
+    monkeypatch.setattr(plugin, "_draw_launch", lambda image, draw, box, rows, *args: shown.append(rows))
+    for moment in (later, NOW + timedelta(days=1), NOW + timedelta(days=10)):
+        plugin._render_page((800, 480), payload, {}, moment)
+    assert shown[0][0]["id"] == launches[0]["id"] and not shown[0][0]["webcast_live"]
+    assert shown[1][0]["id"] == launches[1]["id"]
+    assert shown[2] == []
+    assert cached[0]["webcast_live"] is True
 
 
 class MarketSession:

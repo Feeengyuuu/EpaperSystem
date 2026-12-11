@@ -26,7 +26,7 @@ from utils.local_wordmark import load_source_logo
 from utils.picture_grounds import cut_flat_ground
 from utils.space_typography import MixedDraw, space_font, space_type_scope, scoped_space_font
 from utils.cache_manager import CacheBudget
-from utils.http_client import get_http_session
+from utils.http_client import HttpStatusError, get_http_session
 from utils.safe_image import safe_open_image
 from utils.app_utils import (
     bounded_int,
@@ -40,7 +40,7 @@ from . import launch_photo
 from .launch_sites import MARK_GAP, site_mark
 from .market_style import BRAND_FADE_HEIGHT, market_background_color, market_header_palette, market_palette
 from .sources import (
-    _parse_time, _upload_url, _utc, coarse_date_label, fetch_launches, fetch_market_events, fetch_previous_launches, fetch_space_events,
+    LAUNCH_GRACE, _parse_time, _upload_url, _utc, coarse_date_label, fetch_launches, fetch_market_events, fetch_previous_launches, fetch_space_events,
     fetch_space_news,
 )
 from .source_footer import draw_footer
@@ -719,7 +719,8 @@ class OrbitalSignal(BasePlugin):
         except TaskCancelled:
             raise
         except Exception as exc:
-            logger.warning("Orbital Signal %s source unavailable: %s", name, type(exc).__name__)
+            reason = f"HTTP {exc.status}" if isinstance(exc, HttpStatusError) else type(exc).__name__
+            logger.warning("Orbital Signal %s source unavailable: %s", name, reason)
             if cache_valid:
                 return valid_cached, "stale_cache", type(exc).__name__
             return list(fixture), "fixture", type(exc).__name__
@@ -973,11 +974,18 @@ class OrbitalSignal(BasePlugin):
         draw = ImageDraw.Draw(image)
         boxes = self._panel_boxes(800, 480)
         self._draw_header(image, draw, boxes["header"], payload, now, palette, family)
+        launches = payload.get("launches") or []
+        if ((payload.get("status") or {}).get("sources") or {}).get("launches") == "stale_cache":
+            # Recheck at display time, including offline theme redraws. A saved
+            # live flag cannot confirm an ongoing webcast after a failed refresh.
+            earliest = _utc(now) - LAUNCH_GRACE
+            launches = [dict(row, webcast_live=False) for row in launches
+                        if self._valid_launch(row) and _parse_time(row["net"]) >= earliest]
         self._draw_launch(
             image,
             draw,
             boxes["launch"],
-            payload.get("launches") or [],
+            launches,
             now,
             palette,
             family,
