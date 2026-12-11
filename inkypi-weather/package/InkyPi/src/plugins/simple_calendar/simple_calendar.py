@@ -31,6 +31,7 @@ from plugins.simple_calendar import cn_holidays, panel_scene
 from plugins.simple_calendar.panel_stage import PanelStageMixin
 from plugins.simple_calendar.game_events import GameEventProvider, enabled as game_events_enabled
 from plugins.simple_calendar.apple_events import AppleEventProvider
+from plugins.simple_calendar.season_events import SeasonEventProvider
 from plugins.simple_calendar.game_event_sources import SERIES as GAME_EVENT_SERIES
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import get_base_ui_font, get_font
@@ -314,6 +315,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
     def __init__(self, config, **dependencies):
         self.game_events = dependencies.pop("game_event_provider", None) or GameEventProvider()
         self.apple_events = dependencies.pop("apple_event_provider", None) or AppleEventProvider()
+        self.season_events = dependencies.pop("season_event_provider", None) or SeasonEventProvider()
         super().__init__(config, **dependencies)
 
     def generate_settings_template(self):
@@ -408,7 +410,9 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 selected_date,
                 tz,
             )
-        for enabled_key, provider in (("showGameEvents", self.game_events), ("showAppleEvents", self.apple_events)):
+        # Steam's sales and the GDQ marathons come with the game broadcasts' switch.
+        for enabled_key, provider in (("showGameEvents", self.game_events), ("showAppleEvents", self.apple_events),
+                                      ("showGameEvents", self.season_events)):
             if not game_events_enabled(settings.get(enabled_key)):
                 continue
             event_result = (
@@ -417,10 +421,14 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 else provider.refresh(settings)
             )
             _current_month, next_month = self._current_and_next_month(selected_date)
-            calendar_events = [
-                event
-                for month_date in (selected_date, next_month)
-                for event in provider.calendar_events(event_result, month_date, tz)
+            calendar_events = provider.calendar_events(event_result, selected_date, tz)
+            # A span that runs through this month's last day (a sale "至1/4") is already listed;
+            # its days in the next month are not listed again under NEXT MONTH.
+            running = {(event["title"], event["label"]) for event in calendar_events
+                       if not event.get("time") and (event["date"] + timedelta(days=1)).month != event["date"].month}
+            calendar_events += [
+                event for event in provider.calendar_events(event_result, next_month, tz)
+                if event.get("time") or (event["title"], event["label"]) not in running
             ]
             if theme_palette:
                 for event in calendar_events:

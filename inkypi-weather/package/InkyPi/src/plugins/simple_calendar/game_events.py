@@ -90,6 +90,7 @@ class GameEventProvider:
     valid_source_url = staticmethod(valid_source_url)
     event_label = "GAME"
     event_color = (93, 45, 121)
+    accept_header = "text/html,application/rss+xml,text/calendar"
 
     def __init__(self, directory=None, *, fetch_text=None):
         base = Path(os.environ.get("INKYPI_DATA_DIR", "/var/lib/inkypi/data"))
@@ -147,6 +148,11 @@ class GameEventProvider:
                 date.fromisoformat(item["event_date"])
                 if item.get("previous_date") is not None:
                     date.fromisoformat(item["previous_date"])
+                # A span's last day or closing moment (only the season schedule records one).
+                if item.get("end_date") is not None:
+                    date.fromisoformat(item["end_date"])
+                if item.get("ends_at") is not None and not _instant(item["ends_at"]):
+                    raise ValueError("invalid event end")
                 if item.get("event_timezone"):
                     try:
                         ZoneInfo(item["event_timezone"])
@@ -178,7 +184,7 @@ class GameEventProvider:
                 with provider_io_lease(url, context=context), DeadlineRetry.for_context(context):
                     response = get_http_session().get(
                         url, timeout=max(0.1, min(8, context.remaining_seconds())), stream=True,
-                        allow_redirects=False, headers={"User-Agent": "InkyPi-GameCalendar/1.0", "Accept": "text/html,application/rss+xml,text/calendar"},
+                        allow_redirects=False, headers={"User-Agent": "InkyPi-GameCalendar/1.0", "Accept": self.accept_header},
                     )
                     try:
                         if response.status_code in (301, 302, 303, 307, 308):
@@ -302,6 +308,9 @@ class GameEventProvider:
             item["starts_at"] = announcement.starts_at.isoformat() if announcement.starts_at else None
             item["published_at"] = announcement.published_at.isoformat() if announcement.published_at else None
             item["previous_date"] = announcement.previous_date.isoformat() if announcement.previous_date else None
+            for key in ("end_date", "ends_at"):  # a span announcement's end, kept as text like the rest
+                if item.get(key) is not None:
+                    item[key] = item[key].isoformat()
             item["checked_at"] = now.isoformat()
             matching = next((old for old in all_items if self._same_event(old, item)), None)
             if not matching and item["previous_date"]:

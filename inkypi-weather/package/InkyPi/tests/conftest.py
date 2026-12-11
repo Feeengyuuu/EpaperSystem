@@ -170,6 +170,22 @@ def _local_events_feeds_offline(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _calendar_season_schedule_offline(monkeypatch):
+    """The calendar's Steam sale and GDQ schedule never reaches the network in tests: a refresh
+    only replays what is stored, unless a test gives the provider a reader of its own."""
+    from plugins.simple_calendar.season_events import SeasonEventProvider
+
+    refresh = SeasonEventProvider.refresh
+
+    def offline(self, settings, *, now=None):
+        if self.fetch_text is None:
+            return self.read(settings, now=now)
+        return refresh(self, settings, now=now)
+
+    monkeypatch.setattr(SeasonEventProvider, "refresh", offline)
+
+
+@pytest.fixture(autouse=True)
 def _tech_pulse_extra_boards_offline(monkeypatch):
     """Tech Pulse's LMArena board never reaches the network in tests: its
     loader finds no client (and keeps what it has) unless a test gives it one."""
