@@ -285,3 +285,64 @@ def test_reviews_and_all_time_low_are_named_by_their_marks_beside_the_offer(mode
     assert any(red > 200 and 140 < green < 200 and blue < 70 for red, green, blue in pixels)
     cobalt = {(37, 84, 199), (59, 110, 230)}
     assert not cobalt & {page.getpixel((x, y)) for x in range(0, 800) for y in range(row[1], row[3])}
+
+
+def _stamp(*parts):
+    return int(datetime(*parts, tzinfo=timezone.utc).timestamp())
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_the_hero_names_the_day_its_sale_ends_and_rows_count_down_the_last_two_days(mode):
+    from plugins.game_deals.render import CRIMSON, DEAL_GREEN, FREE_OUTLINE
+
+    now = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)
+    hero = dict(offers()[0], lowest_price="2.99", sale_ends=_stamp(2026, 12, 14, 18))
+    soon = dict(offers()[1], sale_ends=_stamp(2026, 12, 11, 18), metacritic=89, steam_rating="Very Positive",
+                steam_rating_percent=90, steam_rating_count=5000, lowest_price="1.49")
+    later = dict(offers()[2], sale_ends=_stamp(2026, 12, 17, 18))
+    free = dict(offers()[5], sale_price="0.00", normal_price="14.99", discount_percent=100, free_to_keep=True,
+                sale_ends=_stamp(2026, 12, 11, 18))
+    ended = dict(offers()[6], sale_ends=_stamp(2026, 12, 10, 18))
+    page = render_page(DealSnapshot((hero, soon, later, free, ended), now, "live", "steam"), {},
+                       theme={"mode": mode}, now=now)
+    first, second, third, fourth, fifth = page.info["game_deals_layout"]
+
+    # The end is local (10:00 Pacific on the 14th); it takes the place of the all-time low's month.
+    assert first["aside"] == [("saved", "立省 $297.00"), ("ends", "截止 12-14")]
+    assert ("countdown", "剩 22 小时") in second["marks"] and second["marks"][0] == ("low", "史低 $1.49")
+    assert third["marks"] == []                       # a week away: no countdown
+    assert fourth["marks"] == [("free_to_keep", "限免"), ("countdown", "剩 22 小时")]
+    assert fifth["marks"] == []                       # already over: nothing claimed
+    # The giveaway's box is a one-pixel outline in green with the page inside it, never a filled plate;
+    # the only filled green in the row stays the discount block at its right.
+    left, top, right, bottom = fourth["box"]
+    background = page.getpixel((2, 2))
+    marks = [(x, y) for x in range(left + 90, left + 150) for y in range(top + 22, bottom)
+             if page.getpixel((x, y)) == FREE_OUTLINE[mode]]
+    assert marks and len(marks) < 120
+    xs, ys = [x for x, _ in marks], [y for _, y in marks]
+    inside = page.getpixel(((min(xs) + max(xs)) // 2, min(ys) + 2))
+    assert inside != FREE_OUTLINE[mode] and inside != DEAL_GREEN
+    assert background in {page.getpixel((x, min(ys) + 2)) for x in range(min(xs) + 2, max(xs) - 1)}
+    # The countdown is crimson text on the page.
+    assert CRIMSON[mode] in {page.getpixel((x, y)) for x in range(left + 90, right - 120) for y in range(top + 22, bottom)}
+
+
+def test_a_hero_ending_within_two_days_gives_the_hour_in_crimson_and_a_giveaway_says_so():
+    from plugins.game_deals.render import CRIMSON, HERO, HERO_ASIDE_Y
+
+    now = datetime(2026, 12, 10, 20, tzinfo=timezone.utc)
+    free = dict(offers()[0], sale_price="0.00", normal_price="14.99", discount_percent=100, free_to_keep=True,
+                lowest_price="0.00", sale_ends=_stamp(2026, 12, 11, 18), deal_rating="10.0")
+    page = render_page(DealSnapshot((free,), now, "live", "steam"), {}, theme={"mode": "day"}, now=now)
+    hero, = page.info["game_deals_layout"]
+
+    assert hero["aside"] == [("saved", "立省 $14.99"), ("deal_rating", "好价 10.0/10"), ("ends", "免费领取至 12-11 10:00")]
+    # Being given away now, it is not also marked "once free".
+    assert hero["marks"][0] == ("free_to_keep", "限免") and "low" not in dict(hero["marks"])
+    foot = {page.getpixel((x, y)) for x in range(HERO[2] - 150, HERO[2]) for y in range(HERO_ASIDE_Y + 40, HERO[3])}
+    assert CRIMSON["day"] in foot
+    # Without an end the foot keeps its old last line.
+    plain = dict(offers()[0], lowest_price="2.99", lowest_at=_stamp(2025, 6, 15))
+    page = render_page(DealSnapshot((plain,), now, "live", "steam"), {}, theme={"mode": "day"}, now=now)
+    assert page.info["game_deals_layout"][0]["aside"][-1] == ("when", "史低见于 2025-06")

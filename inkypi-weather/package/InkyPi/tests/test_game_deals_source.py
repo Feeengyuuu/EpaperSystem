@@ -196,8 +196,10 @@ def test_chinese_names_are_remembered_and_steam_failure_keeps_english(tmp_path):
     repo.load({}, now=NOW)
     http.names = RuntimeError("Steam unavailable")
     later = repo.load({}, now=NOW + timedelta(hours=2))
-    # Names (found and absent) and the store list are cached for 30 days, so neither is asked again.
-    assert [url for url, _ in http.calls] == [API_URL, ITEMS_URL, STORES_URL, GAMES_URL, API_URL, GAMES_URL]
+    # Names (found and absent) and the store list are cached for 30 days, so neither is asked again;
+    # the sales' ends are asked of Steam with every offer refresh (the last request of each).
+    assert [url for url, _ in http.calls] == [API_URL, ITEMS_URL, STORES_URL, GAMES_URL, ITEMS_URL,
+                                              API_URL, GAMES_URL, ITEMS_URL]
     assert later.state == "live" and later.deals[0]["title_zh"] == "霍格沃茨之遗"
     fresh = DealRepository(tmp_path / "other", http=http).load({}, now=NOW)
     assert fresh.state == "live" and all(deal["title_zh"] == "" for deal in fresh.deals)
@@ -225,7 +227,7 @@ def test_cache_from_before_chinese_names_is_refetched_once(tmp_path):
     assert repo.load({}, now=NOW + timedelta(minutes=5), cached_only=True).deals[0]["title_zh"] == ""
     assert repo.load({}, now=NOW + timedelta(minutes=5)).deals[0]["title_zh"] == "霍格沃茨之遗"
     assert repo.load({}, now=NOW + timedelta(minutes=10)).state == "fresh_cache"
-    assert [url for url, _ in http.calls] == [API_URL, ITEMS_URL, STORES_URL, GAMES_URL]
+    assert [url for url, _ in http.calls] == [API_URL, ITEMS_URL, STORES_URL, GAMES_URL, ITEMS_URL]
 
 
 def test_previous_six_offer_cache_stays_readable(tmp_path):
@@ -351,3 +353,72 @@ def test_reading_the_kept_store_names_counts_as_using_them(tmp_path):
 
     assert asked == []
     assert time.time() - path.stat().st_mtime < 60
+
+
+def _steam_sales():
+    return {"response": {"store_items": [
+        {"appid": 48000, "success": 1, "name": "LIMBO", "best_purchase_option": {
+            "discount_pct": 90, "active_discounts": [{"discount_amount": "1125", "discount_end_date": 1797271200},
+                                                     {"discount_end_date": 1797616800}]}},
+        {"appid": 204450, "success": 1, "name": "Call of Juarez: Gunslinger", "is_free": True,
+         "is_free_temporarily": True, "best_purchase_option": {
+             "discount_pct": 100, "is_free_to_keep": True, "free_to_keep_ends": 1797012000}},
+        {"appid": 8850, "success": 1, "name": "BioShock 2", "best_purchase_option": {
+            "active_discounts": [{"discount_end_date": "soon"}]}},
+        {"appid": 6850, "success": 15},
+    ]}}
+
+
+def test_each_offers_sale_end_and_giveaway_come_from_steam_and_survive_the_cache(tmp_path):
+    rows = [row(gameID="1", title="LIMBO", steamAppID="48000"),
+            row(gameID="2", title="Call of Juarez: Gunslinger", steamAppID="204450", salePrice="0.00"),
+            row(gameID="3", title="BioShock 2", steamAppID="8850"),
+            row(gameID="4", title="Hitman 2", steamAppID="6850"),
+            row(gameID="5", title="Bundle Without App", steamAppID=None)]
+    http = StoreHTTP(rows, _steam_sales())
+    repo = DealRepository(tmp_path, http=http)
+    snapshot = repo.load({}, now=NOW)
+
+    assert [(deal["sale_ends"], deal["free_to_keep"]) for deal in snapshot.deals] == [
+        (1797271200, False), (1797012000, True), (0, False), (0, False), (0, False)]
+    url, kwargs = http.calls[-1]
+    query = json.loads(kwargs["params"]["input_json"])
+    assert url == ITEMS_URL and [item["appid"] for item in query["ids"]] == [48000, 204450, 8850, 6850]
+    assert kwargs["allow_redirects"] is False and kwargs["max_bytes"] <= 256 * 1024 and kwargs["timeout"] <= 8
+    cached = repo.load({}, now=NOW + timedelta(minutes=5), cached_only=True)
+    assert [(deal["sale_ends"], deal["free_to_keep"]) for deal in cached.deals][:2] == [
+        (1797271200, False), (1797012000, True)]
+    # A cached end that is not a plausible time, or a giveaway flag that is not a plain true, is dropped.
+    path = tmp_path / "deals-steam.json"
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    envelope["deals"][0]["sale_ends"], envelope["deals"][1]["free_to_keep"] = "tomorrow", "yes"
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+    odd = repo.load({}, now=NOW + timedelta(minutes=5), cached_only=True)
+    assert (odd.deals[0]["sale_ends"], odd.deals[1]["free_to_keep"]) == (0, False)
+
+
+def test_a_failed_end_lookup_keeps_the_offers_and_the_ends_still_ahead(tmp_path):
+    rows = [row(gameID="1", title="LIMBO", steamAppID="48000", dealID="limbo"),
+            row(gameID="2", title="Call of Juarez: Gunslinger", steamAppID="204450", dealID="juarez")]
+    http = StoreHTTP(rows, _steam_sales())
+    repo = DealRepository(tmp_path, http=http)
+    repo.load({}, now=NOW)
+    http.names = RuntimeError("Steam unavailable")
+    # After the giveaway's end (2026-12-11 18:00 UTC) and before the discount's.
+    later = repo.load({}, now=datetime(2026, 12, 12, tzinfo=timezone.utc), force=True)
+
+    assert later.state == "live" and len(later.deals) == 2
+    assert [(deal["sale_ends"], deal["free_to_keep"]) for deal in later.deals] == [(1797271200, False), (0, False)]
+
+
+def test_cache_from_before_sale_ends_is_refetched_once(tmp_path):
+    http = StoreHTTP([row(gameID="1")], steam_items())
+    repo = DealRepository(tmp_path, http=http)
+    repo.load({}, now=NOW)
+    path = tmp_path / "deals-steam.json"
+    envelope = json.loads(path.read_text(encoding="utf-8"))
+    assert envelope["facts"] == 2
+    envelope["facts"] = 1
+    path.write_text(json.dumps(envelope), encoding="utf-8")
+    assert repo.load({}, now=NOW + timedelta(minutes=5)).state == "live"
+    assert repo.load({}, now=NOW + timedelta(minutes=10)).state == "fresh_cache"

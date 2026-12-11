@@ -60,6 +60,12 @@ CRIMSON = {"day": (200, 30, 50), "night": (226, 54, 72)}
 GRAPHITE = {"day": (38, 44, 52), "night": (52, 60, 70)}
 LOW_LABELS = {"low": "史低", "near": "近史低", "free": "曾免费"}
 DEAL_GREEN = (20, 108, 58)
+# A game Steam is giving away to keep: its words in a thin box of the discount block's green (a
+# brighter one on the night page), never a filled chip.
+FREE_LABEL = "限免"
+FREE_OUTLINE = {"day": DEAL_GREEN, "night": (72, 200, 128)}
+# A sale ending within this many hours counts down in its row, and the hero's end date turns crimson.
+ENDING_SOON_HOURS = 48
 
 
 def _font(size, bold=False):
@@ -155,39 +161,69 @@ def _chip(draw, x, middle, label, fill, font, height, ink="white"):
     return x + width
 
 
-def _marks(image, draw, deal, x, middle, right, mode, ink, *, mark_height, font):
-    """The offer's all-time low, Metacritic score and Steam review share from ``x`` along ``middle``,
-    the review sources named by their official marks; a mark that would pass ``right`` is left off.
+def sale_end(deal, now):
+    """(The sale's end in local time, the whole hours left) while that end is ahead, else (None, 0)."""
+    stamp = int(deal.get("sale_ends") or 0)
+    if not stamp or now is None:
+        return None, 0
+    left = stamp - now.timestamp()
+    if left <= 0:
+        return None, 0
+    return datetime.fromtimestamp(stamp, LOCAL_ZONE), int(left // 3600)
+
+
+def countdown_label(hours):
+    return f"剩 {hours} 小时" if hours >= 1 else "不足 1 小时"
+
+
+def _marks(image, draw, deal, x, middle, right, mode, ink, *, mark_height, font, now=None, countdown=False):
+    """The offer's all-time low, its giveaway mark, (with ``countdown``) the hours left of a sale
+    about to end, its Metacritic score and Steam review share from ``x`` along ``middle``, the
+    review sources named by their official marks; a mark that would pass ``right`` is left off.
     Returns what was drawn, for the layout record."""
     drawn, height = [], mark_height + 2
     gap = max(5, mark_height // 2)
     text_ink = ink or (8, 12, 10)
+    pad = max(4, height // 3)
     items = []
     low, low_price = low_mark(deal)
-    if low:
+    # A game being given away now says so; "once free" beside it would only repeat it.
+    if low and not (low == "free" and deal.get("free_to_keep")):
         label = LOW_LABELS.get(low) or f"史低 ${low_price}"
-        items.append(("low", label, None, CRIMSON[mode] if low in {"low", "near"} else GRAPHITE[mode]))
+        items.append(("low", label, None, "chip", CRIMSON[mode] if low in {"low", "near"} else GRAPHITE[mode]))
+    if deal.get("free_to_keep"):
+        items.append(("free_to_keep", FREE_LABEL, None, "outline", FREE_OUTLINE[mode]))
+    ends, hours = sale_end(deal, now)
+    if countdown and ends is not None and hours < ENDING_SOON_HOURS:
+        items.append(("countdown", countdown_label(hours), None, "text", CRIMSON[mode]))
     score = int(deal.get("metacritic") or 0)
     if score:
-        items.append(("metacritic", str(score), "metacritic_mark", None))
+        items.append(("metacritic", str(score), "metacritic_mark", "text", text_ink))
     percent = int(deal.get("steam_rating_percent") or 0)
     if percent and deal.get("steam_rating"):
-        items.append(("steam_rating", f"{percent}%", "steam_mark", None))
-    for kind, label, logo_name, fill in items:
+        items.append(("steam_rating", f"{percent}%", "steam_mark", "text", text_ink))
+    for kind, label, logo_name, style, colour in items:
         # Steam's black mark takes the night page's ink; Metacritic's roundel keeps its own black
         # disc inside its yellow ring, which holds on either page.
         logo = _source_mark(logo_name, mark_height, ink if logo_name == "steam_mark" else None) if logo_name else None
         label_w = round(font.getlength(label))
-        needed = (logo.width + 3 if logo is not None else 0) + label_w + (2 * max(4, height // 3) if fill else 0)
+        needed = (logo.width + 3 if logo is not None else 0) + label_w + (2 * pad if style != "text" else 0)
         if x + needed > right:
             continue
         if logo is not None:
             x = _paste_mark(image, logo, x, middle) + 3
-        if fill:
+        if style == "chip":
             # The all-time low stays a solid chip; the scores are their source's mark and the figure alone.
-            x = _chip(draw, x, middle, label, fill, font, height) + gap
+            x = _chip(draw, x, middle, label, colour, font, height) + gap
+        elif style == "outline":
+            # The giveaway's words in the page's ink inside a one-pixel box, the page showing through.
+            top = round(middle - height / 2)
+            draw.rounded_rectangle((x, top, x + label_w + 2 * pad, top + height), radius=max(3, height // 4),
+                                   outline=colour, width=1)
+            draw.text((x + pad + label_w / 2, middle), label, font=font, fill=text_ink, anchor="mm")
+            x += label_w + 2 * pad + gap
         else:
-            draw.text((x, middle), label, font=font, fill=text_ink, anchor="lm")
+            draw.text((x, middle), label, font=font, fill=colour, anchor="lm")
             x += label_w + gap
         drawn.append((kind, label))
     return drawn
@@ -261,9 +297,10 @@ def _verdict(image, draw, deal, x, middle, right, ink, muted):
     return line
 
 
-def _aside(image, draw, deal, right, ink, muted):
+def _aside(image, draw, deal, right, ink, muted, mode="day", now=None):
     """The hero's foot at its right: what the sale saves, CheapShark's deal rating by its mark, and
-    when the all-time low was seen (or the release year). The lines drawn, for the layout record."""
+    the day the sale ends (crimson, with its hour, once that is within two days); without a known
+    end, when the all-time low was seen or the release year. The lines drawn, for the layout record."""
     lines = []
     saved = Decimal(deal["normal_price"]) - Decimal(deal["sale_price"])
     if saved > 0:
@@ -272,7 +309,13 @@ def _aside(image, draw, deal, right, ink, muted):
         shark = _mark("cheapshark_mark", 15)
         lines.append(("deal_rating", f"好价 {deal['deal_rating']}/10", _font(14, True), ink, shark))
     when = ""
-    if deal.get("lowest_at") and low_mark(deal)[0]:
+    ends, hours = sale_end(deal, now)
+    if ends is not None:
+        soon = hours < ENDING_SOON_HOURS
+        day = ends.strftime("%m-%d %H:%M") if soon else ends.strftime("%m-%d")
+        lines.append(("ends", ("免费领取至 " if deal.get("free_to_keep") else "截止 ") + day, _font(13, True),
+                      CRIMSON[mode] if soon else ink, None))
+    elif deal.get("lowest_at") and low_mark(deal)[0]:
         when = "史低见于 " + datetime.fromtimestamp(deal["lowest_at"], LOCAL_ZONE).strftime("%Y-%m")
     elif deal.get("release_date"):
         when = datetime.fromtimestamp(deal["release_date"], LOCAL_ZONE).strftime("%Y 年发售")
@@ -291,7 +334,7 @@ def _aside(image, draw, deal, right, ink, muted):
     return [(kind, text) for kind, text, *_rest in lines], left
 
 
-def _hero(image, draw, deal, cover, price_tags, mode, ink, muted):
+def _hero(image, draw, deal, cover, price_tags, mode, ink, muted, now=None):
     left, _top, right, _bottom = HERO
     art = _fit_art(image, cover, HERO_ART)
     if art is None:
@@ -305,9 +348,10 @@ def _hero(image, draw, deal, cover, price_tags, mode, ink, muted):
                        price_size=HERO_PRICE_SIZE)
     # The marks and Steam's verdict keep to the card's left; its right foot holds the aside, and the
     # large marks row may run on to a clear gap before the aside's widest line.
-    aside, aside_left = _aside(image, draw, deal, right, ink, muted)
+    aside, aside_left = _aside(image, draw, deal, right, ink, muted, mode, now)
     marks = _marks(image, draw, deal, left, HERO_FACTS_MIDDLE, max(HERO_ASIDE_LEFT - 8, round(aside_left) - 12), mode,
-                   ink if mode == "night" else None, mark_height=HERO_MARK_HEIGHT, font=_font(HERO_MARK_TEXT, True))
+                   ink if mode == "night" else None, mark_height=HERO_MARK_HEIGHT, font=_font(HERO_MARK_TEXT, True),
+                   now=now)
     note = _verdict(image, draw, deal, left, HERO_NOTE_MIDDLE, HERO_ASIDE_LEFT - 8,
                     ink if mode == "night" else None, muted)
     return {"role": "hero", "title": deal["title"], "lines": [line], "text_width": right - left,
@@ -315,7 +359,7 @@ def _hero(image, draw, deal, cover, price_tags, mode, ink, muted):
             "note": note, "aside": aside, **facts}
 
 
-def _row(image, draw, deal, rank, top, cover, price_tags, mode, ink, muted):
+def _row(image, draw, deal, rank, top, cover, price_tags, mode, ink, muted, now=None):
     middle = top + ROW_HEIGHT / 2
     thumb_left = LIST_LEFT
     thumb_box = (thumb_left, round(middle - THUMB[1] / 2), thumb_left + THUMB[0], round(middle + THUMB[1] / 2))
@@ -332,7 +376,8 @@ def _row(image, draw, deal, rank, top, cover, price_tags, mode, ink, muted):
     # The name on a baseline and its marks under it, the pair centred in the row clear of its rules.
     draw.text((LIST_TEXT_X, top + ROW_TITLE_BASELINE), line, font=title_font, fill=ink, anchor="ls")
     marks = _marks(image, draw, deal, LIST_TEXT_X, top + ROW_MARKS_MIDDLE, text_right, mode,
-                   ink if mode == "night" else None, mark_height=ROW_MARK_HEIGHT, font=_font(10, True))
+                   ink if mode == "night" else None, mark_height=ROW_MARK_HEIGHT, font=_font(10, True),
+                   now=now, countdown=True)
     badge_top = round(middle - LIST_BADGE[1] / 2)
     facts = _price_row(image, draw, price_tags, deal, (price_left, badge_top, LIST_RIGHT, badge_top + LIST_BADGE[1]),
                        badge_w=LIST_BADGE[0], original_size=12, badge_size=17, muted=muted, stacked=True)
@@ -363,12 +408,12 @@ def render_page(snapshot, covers, *, dimensions=SIZE, theme=None, now=None):
         hero_index = pick_hero(deals)
         hero = deals[hero_index]
         hero_cover = covers.get(f"hero:{hero['game_id']}") or covers.get(hero["game_id"])
-        layout.append(_hero(image, draw, hero, hero_cover, price_tags, mode, ink, muted))
+        layout.append(_hero(image, draw, hero, hero_cover, price_tags, mode, ink, muted, now))
         others = [deal for index, deal in enumerate(deals) if index != hero_index]
         for position, deal in enumerate(others):
             top = LIST_TOP + position * ROW_PITCH
             layout.append(_row(image, draw, deal, position + 2, top, covers.get(deal["game_id"]), price_tags,
-                               mode, ink, muted))
+                               mode, ink, muted, now))
         draw.line((388, 72, 388, 440), fill=ink, width=1)
         for position in range(1, len(others)):
             y = LIST_TOP + position * ROW_PITCH - 1

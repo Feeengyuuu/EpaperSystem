@@ -15,6 +15,7 @@ from utils.plugin_cache import parse_datetime
 
 from .facts import StoreNames, game_lows, history, ratings
 from .names import ChineseNameCache, chinese_title
+from .sale_ends import sale_ends, sale_window
 
 
 API_URL = "https://www.cheapshark.com/api/1.0/deals"
@@ -25,8 +26,9 @@ MAX_JSON_BYTES = 128 * 1024
 MAX_ITEMS = 10
 SCHEMA_VERSION = 1
 NAME_LANGUAGE = "schinese"
-# Offers cached before reviews and all-time lows were kept are fetched again once.
-FACTS_VERSION = 1
+# Offers cached before reviews and all-time lows (1) or the sales' ends (2) were kept are fetched
+# again once.
+FACTS_VERSION = 2
 _ABORT = (TaskCancelled, TaskDeadlineExceeded)
 
 
@@ -128,6 +130,8 @@ def normalize_deals(payload, *, scope="steam", store_names=None):
             # (cached offers carry it already).
             **ratings(row),
             **history(row),
+            # When Steam's discount ends and whether the game is free to keep (cached offers carry them).
+            **sale_window(row),
         })
         if len(deals) == MAX_ITEMS:
             break
@@ -173,7 +177,8 @@ class DealRepository:
                      "steamRatingPercent": item.get("steam_rating_percent"),
                      "steamRatingCount": item.get("steam_rating_count"),
                      "dealRating": item.get("deal_rating"), "releaseDate": item.get("release_date"),
-                     "lowest_price": item.get("lowest_price"), "lowest_at": item.get("lowest_at")}
+                     "lowest_price": item.get("lowest_price"), "lowest_at": item.get("lowest_at"),
+                     "sale_ends": item.get("sale_ends"), "free_to_keep": item.get("free_to_keep")}
                     for item in deals]
             names = {item["store_id"]: item["store_name"] for item in deals
                      if isinstance(item, dict) and isinstance(item.get("store_name"), str)}
@@ -211,6 +216,22 @@ class DealRepository:
                 deal["store_name"] = stores[deal["store_id"]]
             low = lows.get(deal["game_id"]) or {}
             deal.update(history({"lowest_price": low.get("price"), "lowest_at": low.get("date")}))
+
+    def _add_sale_ends(self, deals, previous, *, now, context):
+        """Each offer's sale end from Steam. A failed lookup keeps the end the same offer had
+        before, while that end is still ahead."""
+        try:
+            ends = sale_ends(self.http, [deal["steam_app_id"] for deal in deals], context=context,
+                             user_agent=USER_AGENT)
+        except _ABORT:
+            raise
+        except Exception:
+            kept = {item.get("deal_id"): item for item in previous if isinstance(item, dict)}
+            ends = {deal["steam_app_id"]: sale_window(kept[deal["deal_id"]]) for deal in deals
+                    if deal["steam_app_id"] and deal["deal_id"] in kept
+                    and sale_window(kept[deal["deal_id"]])["sale_ends"] > now.timestamp()}
+        for deal in deals:
+            deal.update(sale_window(ends.get(deal["steam_app_id"]) or {}))
 
     def load(self, settings, *, now=None, context=None, cached_only=False, force=False):
         now = now or datetime.now(timezone.utc)
@@ -251,6 +272,9 @@ class DealRepository:
             if context:
                 context.raise_if_cancelled()
             self._add_history(deals, now=now, context=context)
+            if context:
+                context.raise_if_cancelled()
+            self._add_sale_ends(deals, envelope.get("deals") or [], now=now, context=context)
             if context:
                 context.raise_if_cancelled()
             envelope = {"schema": SCHEMA_VERSION, "scope": scope, "currency": "USD",
