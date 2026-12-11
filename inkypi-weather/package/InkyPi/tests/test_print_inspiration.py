@@ -239,14 +239,17 @@ def test_the_lists_the_previous_release_kept_still_show_before_the_first_refresh
     the previous cache schema read the same, so it shows them instead of "MakerWorld 暂不可用"."""
     monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
     from plugins.print_inspiration import print_inspiration as module
-    pool = [sources.normalize_hit(hit(str(1000 + index), f"Trend {index}")) for index in range(8)]
+    # Schema 2 kept a remix count but no filament swatches in the profile.
+    pool = [{**sources.normalize_hit(hit(str(1000 + index), f"Trend {index}")), "remixes": 0} for index in range(8)]
+    details = sources.design_details(DESIGN)
+    del details["print"]["swatches"]
     monkeypatch.setattr(sources, "fetch_pool", lambda context: {"models": pool})
     monkeypatch.setattr(sources, "fetch_classics", lambda context: {"models": pool[:3]})
-    monkeypatch.setattr(sources, "fetch_details", lambda model_id, context: {"details": sources.design_details(DESIGN)})
+    monkeypatch.setattr(sources, "fetch_details", lambda model_id, context: {"details": details})
     plugin = PrintInspiration({"id": "print_inspiration"})
     context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
     current = module.CACHE_SCHEMA
-    monkeypatch.setattr(module, "CACHE_SCHEMA", module.CACHE_READS[-1])
+    monkeypatch.setattr(module, "CACHE_SCHEMA", 2)
     plugin._payload({}, NOW, allow_network=True, context=context)
     monkeypatch.setattr(module, "CACHE_SCHEMA", current)
 
@@ -254,6 +257,11 @@ def test_the_lists_the_previous_release_kept_still_show_before_the_first_refresh
 
     assert offline["week"][0]["name"] == "Trend 0" and offline["classics"][0]["name"] == "Trend 0"
     assert offline["provenance"].value == "stale_cache"
+    lead = offline["week"][0]
+    assert lead["print"]["material"] == "PLA" and not render.filament_swatches(lead)
+    with Image.new("RGB", (480, 360), (200, 120, 60)) as cover:
+        with render.render_page((800, 480), offline, {}, NOW, {lead["image"]: cover}) as page:
+            assert page.getpixel((150, 160))[:3] == (200, 120, 60)
 
 
 def test_the_leads_gallery_pictures_are_fetched_small(monkeypatch, tmp_path):

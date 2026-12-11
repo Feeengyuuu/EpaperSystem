@@ -81,6 +81,18 @@ def test_provider_failure_falls_back_to_usable_cache_then_unavailable(tmp_path):
     assert (expired["state"], expired["data"]) == (UNAVAILABLE, {})
 
 
+def test_source_failure_reports_http_status_without_the_request(tmp_path, caplog):
+    from utils.http_client import HttpStatusError
+
+    def retired(_context):
+        raise HttpStatusError("GET", "https://example.org/private-path?key=private-value", 410)
+
+    result = _book(tmp_path).load(_source(retired), NOW, allow_network=True, context=_context())
+    assert (result["state"], result["error"]) == (UNAVAILABLE, "HttpStatusError")
+    assert "HTTP 410" in caplog.text
+    assert "private" not in caplog.text and "example.org" not in caplog.text
+
+
 def test_cache_only_reads_never_fetch(tmp_path):
     book = _book(tmp_path)
     book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
@@ -215,6 +227,20 @@ def test_invalid_or_foreign_cache_files_are_ignored(tmp_path):
     path.write_text(json.dumps({**payload, "data": {"value": 2}}), encoding="utf-8")
 
     assert book.read(spec) is None
+
+
+@pytest.mark.parametrize("schema", [[], {}])
+@pytest.mark.parametrize("also_reads", [(), (1,)])
+def test_a_malformed_schema_is_ignored_and_replaced_on_refresh(tmp_path, schema, also_reads):
+    book = SourceBook(tmp_path / "sources", CacheBudget(86400, 8, 1024 * 1024), schema=2, also_reads=also_reads)
+    spec = _source(lambda _ctx: {"value": 2})
+    book.write(spec, {"schema": schema, "identity": spec.identity, "fetched_at": NOW.isoformat(),
+                      "data": {"value": 1}})
+
+    assert book.load(spec, NOW, allow_network=False, context=_context())["state"] == UNAVAILABLE
+    assert book.load(spec, NOW, allow_network=True, context=_context())["state"] == LIVE
+    recovered = book.load(spec, NOW, allow_network=False, context=_context())
+    assert (recovered["state"], recovered["data"]) == (FRESH_CACHE, {"value": 2})
 
 
 def test_combined_provenance_marks_any_degraded_source():

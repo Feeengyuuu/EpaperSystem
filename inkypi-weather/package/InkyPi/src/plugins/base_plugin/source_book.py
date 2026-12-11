@@ -19,6 +19,7 @@ from typing import Any
 from plugins.base_plugin.render_provenance import SourceProvenance
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
+from utils.http_client import HttpStatusError
 
 
 logger = logging.getLogger(__name__)
@@ -67,7 +68,8 @@ class SourceBook:
         self.directory = Path(directory)
         self.budget = budget
         self.schema = schema
-        self.also_reads = frozenset(also_reads)
+        # A malformed JSON schema can be a list or dict. Compare it without hashing.
+        self.also_reads = tuple(also_reads)
         self.max_bytes = int(max_bytes)
         self.checkpoint = checkpoint or (lambda context: context.raise_if_cancelled())
 
@@ -138,6 +140,7 @@ class SourceBook:
             return {**cached, "state": FRESH_CACHE, "error": ""}
         error = ""
         if allow_network:
+            status = ""
             if context.remaining_seconds() < source.min_remaining_seconds:
                 error = "deadline_budget"
             else:
@@ -164,8 +167,10 @@ class SourceBook:
                     raise
                 except Exception as exc:  # provider faults stay local to this source
                     error = type(exc).__name__
+                    if isinstance(exc, HttpStatusError):
+                        status = f", HTTP {exc.status}"
                 if error:
-                    logger.warning("%s refresh failed (%s)", source.name, error)
+                    logger.warning("%s refresh failed (%s%s)", source.name, error, status)
         if cached and age is not None and -CLOCK_SKEW_SECONDS <= age <= source.usable_seconds:
             return {**cached, "state": STALE_CACHE, "error": error}
         return {"data": {}, "fetched_at": None, "state": UNAVAILABLE, "error": error or "no_cache"}
