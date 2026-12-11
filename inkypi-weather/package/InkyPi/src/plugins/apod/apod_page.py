@@ -31,6 +31,10 @@ WORDMARK_PATH = (
 WORDMARK_FALLBACK_TEXT = "NASAPics × SPACE WEATHER"
 # The caption's kicker when the day's APOD is a video shown by its still frame.
 VIDEO_STILL_KICKER = "TODAY'S VIDEO | STILL FRAME"
+# The caption's source line names NASA's picture of the day, or, for a picture standing in for
+# it from NASA's image library, says that it is not the APOD.
+APOD_SOURCE_LABEL = "NASA APOD"
+STAND_IN_SOURCE_LABEL = "NASA 新图"
 # NASA's insignia at the caption's lower right (px tall).
 NASA_INSIGNIA_PATH = Path(__file__).resolve().parent / "nasa_logo.png"
 NASA_INSIGNIA_HEIGHT = 46
@@ -204,6 +208,7 @@ def _measurement_signature(
         str(apod.date),
         str(apod.warning or ""),
         "still" if getattr(apod, "video_still", False) else "",
+        "stand-in" if getattr(apod, "stand_in", False) else "",
         f"{int(dimensions[0])}x{int(dimensions[1])}",
     )
 
@@ -367,6 +372,7 @@ def _layout_caption(
     copyright: str | None = None,
     apod_date: str = "",
     warning: str | None = None,
+    source_label: str = APOD_SOURCE_LABEL,
 ) -> CaptionLayout:
     """Measure complete title strings and choose a bounded caption layout."""
 
@@ -397,7 +403,8 @@ def _layout_caption(
 
     kicker_font = _font(10, bold=True)
     meta_font = _font(10, bold=True)
-    credit_source = _normalize_inline_metadata(copyright or "NASA / APOD")
+    credit_source = _normalize_inline_metadata(
+        copyright or ("NASA" if source_label != APOD_SOURCE_LABEL else "NASA / APOD"))
     credit_copy = f"CREDIT{TEXT_SEPARATOR}{credit_source}"
     credit_lines = _wrap_complete(
         draw,
@@ -405,7 +412,7 @@ def _layout_caption(
         meta_font,
         RIGHT_TEXT_RECT[2] - RIGHT_TEXT_RECT[0],
     )
-    date_copy = f"NASA APOD{TEXT_SEPARATOR}{str(apod_date or 'date unavailable')}"
+    date_copy = f"{source_label}{TEXT_SEPARATOR}{str(apod_date or 'date unavailable')}"
     if _text_width(draw, date_copy, meta_font) > RIGHT_TEXT_RECT[2] - RIGHT_TEXT_RECT[0]:
         raise ApodPageLayoutError("complete APOD date does not fit the caption")
 
@@ -559,6 +566,7 @@ def measure_apod_page(
         copyright=apod.copyright,
         apod_date=apod.date,
         warning=apod.warning or (VIDEO_STILL_KICKER if getattr(apod, "video_still", False) else None),
+        source_label=STAND_IN_SOURCE_LABEL if getattr(apod, "stand_in", False) else APOD_SOURCE_LABEL,
     )
     photo_rect = PHOTO_RECT
     photo_size = (

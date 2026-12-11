@@ -5479,3 +5479,293 @@ def test_nasa_insignia_closes_the_caption_and_clears_long_credits():
     long_credit = replace(_page_record(), copyright="DES/DOE/FNAL/DECam/CTIO/NOIRLab/NSF/AURA Image Processing: "
                                                     "T.A. Rector (UAA/NOIRLab), R. Colombari & M. Zamani (NOIRLab)")
     assert page._fitting_insignia is not None and blue_in(render(long_credit), (750, 440, 795, 472))
+
+
+# --- NASA's newest library pictures standing in for a day without a usable APOD ---------------
+
+def _library_item(nasa_id, title, *, center="JSC", media_type="image", size=(1280, 853), day="2026-11-28",
+                  description="", keywords=(), photographer=None):
+    base = f"https://media.example.test/image/{nasa_id}/{nasa_id}"
+    return {
+        "data": [{"center": center, "date_created": f"{day}T00:00:00Z", "description": description,
+                  "keywords": list(keywords), "media_type": media_type, "nasa_id": nasa_id, "title": title,
+                  **({"photographer": photographer} if photographer else {})}],
+        "links": [{"href": f"{base}~thumb.jpg", "rel": "preview", "width": 640, "height": 426},
+                  {"href": f"{base}~medium.jpg", "rel": "alternate", "width": size[0], "height": size[1]},
+                  {"href": f"{base}~orig.jpg", "rel": "canonical", "width": 8256, "height": 5504}],
+    }
+
+
+def _library_listing():
+    return {"collection": {"items": [
+        _library_item("MAF_clip", "Core Stage Rolls Out", media_type="video", center="MAF"),
+        _library_item("NHQ1", "NASA and ASI Sign Moon Base Agreement", center="HQ"),
+        _library_item("iss075e0301220", "NASA astronaut Luke Delaney processes experiment containers",
+                      description="iss075e0301220 (Dec. 7, 2026) --- NASA astronaut Luke Delaney processes them."),
+        _library_item("KSC1", "Roman Space Telescope First Light Viewing", center="KSC",
+                      description="Members of the Launch Services Program gather to watch a livestream."),
+        _library_item("iss075e0301066", "Canadarm2 above the Pacific", size=(960, 1280)),
+        _library_item("AFRC1", "NASA Armstrong aircraft at MAX POWER", center="AFRC", day="2026-11-13",
+                      description="A research aircraft in flight over the desert.", photographer="(NASA/Jim Ross)"),
+        _library_item("AFRC2", "NASA Armstrong aircraft at MAX POWER", center="AFRC", day="2026-11-13"),
+        _library_item("iss075e0292191", "The colorful lights of fishing boats and cities across Southeast Asia",
+                      description="iss075e0292191 (Nov. 28, 2026) --- The colorful lights illuminate this photograph."),
+        _library_item("iss075e0280592", "Po Valley in Italy is surrounded by the Western Alps", day="2026-12-03"),
+        _library_item("small", "A small aurora", size=(640, 426)),
+        _library_item("undated", "A valley", day="soon"),
+    ]}}
+
+
+@pytest.fixture
+def library_media_host(monkeypatch):
+    from plugins.apod import nasa_recent
+
+    monkeypatch.setattr(nasa_recent, "MEDIA_HOST_PREFIX", "https://media.example.test/image/")
+    return nasa_recent
+
+
+def test_the_library_listing_keeps_landscape_views_and_passes_over_people_and_events(library_media_host):
+    pictures = library_media_host.parse_recent(_library_listing())
+
+    # Videos, the headquarters photo desk, crew at work, a gathering, a portrait-format frame, a
+    # second frame of the same set, a small picture and an undated one are all passed over.
+    assert [(picture["title"].split()[0], picture["score"]) for picture in pictures] == [
+        ("NASA", 1), ("The", 2), ("Po", 3)]
+    assert pictures[0]["credit"] == "NASA/Jim Ross" and pictures[1]["credit"] == "NASA/JSC"
+    assert pictures[1]["url"] == "https://media.example.test/image/iss075e0292191/iss075e0292191~medium.jpg"
+    assert pictures[2]["date"] == "2026-12-03"
+    for broken in (None, [], {"collection": None}, {"collection": {"items": [None, {"data": []}, {"data": [3]}]}}):
+        assert library_media_host.parse_recent(broken) == []
+    # Only NASA's own image host is taken: any other address in the listing is no picture.
+    library_media_host.MEDIA_HOST_PREFIX = "https://images-assets.nasa.gov/image/"
+    assert library_media_host.parse_recent(_library_listing()) == []
+
+
+def test_the_days_stand_in_is_the_same_all_day_and_another_the_next(library_media_host):
+    pictures = [{"title": name, "score": score} for name, score in
+                (("a", 3), ("plane", 1), ("b", 3), ("c", 3), ("pad", 2), ("d", 0), ("e", 0))]
+    first = library_media_host.pick_for_day(pictures, date(2026, 12, 10))
+    assert first == library_media_host.pick_for_day(pictures, date(2026, 12, 10))
+    assert len(first) == library_media_host.MAX_CANDIDATES
+    # The best-scored pictures take turns to lead; the rest follow by score.
+    leaders = [library_media_host.pick_for_day(pictures, date(2026, 12, 10 + offset))[0]["title"] for offset in range(3)]
+    assert sorted(leaders) == ["a", "b", "c"] and first[3]["title"] == "pad"
+    assert library_media_host.pick_for_day([], date(2026, 12, 10)) == []
+
+
+def _stand_in_selection():
+    return apod_module.ApodSelection(
+        device_day="2026-07-22", mode="today", requested_date="2026-07-22",
+        fingerprint="f" * 64, resolved_record_date="2026-07-22",
+    )
+
+
+def test_a_library_picture_becomes_a_record_that_says_it_is_not_the_apod(library_media_host):
+    picture = library_media_host.parse_recent(_library_listing())[1]
+    selection = _stand_in_selection()
+
+    record = apod_module._stand_in_record(picture, selection=selection, reason="video")
+
+    assert record.stand_in is True and record.video_still is False and record.media_type == "image"
+    assert (record.date, record.hdurl, record.url) == ("2026-11-28", picture["url"], None)
+    assert record.warning == "NASA 新图 · 今日 APOD 为视频" and record.copyright == "NASA/JSC"
+    assert apod_module._record_from_document(apod_module._record_document(record)).stand_in is True
+    plain = _task5_record()
+    assert plain.stand_in is False
+    assert apod_module._record_from_document(apod_module._record_document(plain)).stand_in is False
+    # A picture off NASA's hosts, without a still's name, a title or a real date is refused.
+    for change in ({"url": "https://example.com/a~medium.jpg"}, {"url": "https://media.example.test/a.mp4"},
+                   {"title": ""}, {"date": "2026-13-40"}):
+        assert apod_module._stand_in_record({**picture, **change}, selection=selection, reason="video") is None
+
+
+@pytest.mark.parametrize("reason", ["video", "current_media_unavailable"])
+def test_a_stand_in_survives_the_state_cache_only_with_its_own_kicker(tmp_path, library_media_host, reason):
+    selection = _stand_in_selection()
+    picture = library_media_host.parse_recent(_library_listing())[1]
+    requested = replace(
+        _task5_record(media_type="video", url="https://media.example.test/video", hdurl=None) if reason == "video"
+        else _task5_record(),
+        selection_key=selection.fingerprint, requested_device_date=selection.device_day,
+    )
+    shown = apod_module._stand_in_record(picture, selection=selection, reason=reason)
+    shown = replace(shown, image_url=shown.hdurl, image_cache_key=hashlib.sha256(shown.hdurl.encode()).hexdigest())
+    paths = SimpleNamespace(cache=tmp_path)
+
+    def kept(display, fallback_reason=reason):
+        apod_module._persist_apod_state(paths, apod_module.ApodDisplayState(
+            selection_fingerprint=selection.fingerprint, device_day=selection.device_day,
+            requested_date="2026-07-22", requested_record=requested, display_record=display,
+            fallback_reason=fallback_reason, provisional_media=fallback_reason == "current_media_unavailable"))
+        return apod_module._read_apod_state(tmp_path / "apod-state.json", selection=selection)
+
+    loaded = kept(shown)
+    # Its own date (months before the day it stands in for) is not a seven-day APOD fallback.
+    assert loaded is not None and loaded.display_record.stand_in and loaded.display_record.date == "2026-11-28"
+    assert kept(replace(shown, warning="LATEST AVAILABLE · APOD 2026-11-28")) is None
+    assert kept(replace(shown, warning=None)) is None
+    other = "video" if reason == "current_media_unavailable" else "current_media_unavailable"
+    assert kept(replace(shown, warning=apod_module.STAND_IN_WARNINGS[other])) is None
+    # A day shown by its own picture is never a stand-in.
+    assert kept(replace(shown, warning=None, date="2026-07-22"), None) is None
+
+
+@pytest.mark.parametrize("reason", ["video", "current_media_unavailable"])
+def test_the_caption_names_a_stand_in_nasa_new_picture_with_its_title_and_date(reason):
+    record = replace(
+        _task5_record(apod_date="2026-11-28", copyright="NASA/JSC",
+                      title="The colorful lights of fishing boats and cities across Southeast Asia"),
+        warning=apod_module.STAND_IN_WARNINGS[reason], stand_in=True,
+    )
+    page = _apod_page_module()
+
+    measured = page.measure_apod_page(apod=record, title_zh="东南亚渔船与城市的彩色灯光",
+                                                  translation_unavailable=False)
+    layout = measured.caption
+
+    assert layout.show_kicker and layout.kicker_copy == apod_module.STAND_IN_WARNINGS[reason].replace("·", "|")
+    assert layout.kicker_copy.startswith("NASA 新图 | 今日 APOD")
+    assert layout.date_copy == "NASA 新图 | 2026-11-28" and "APOD" not in layout.date_copy
+    assert " ".join(" ".join(layout.title_en_lines).split()) == record.title_en
+    # The same record as an APOD keeps the page's usual source line, and measures apart.
+    usual = page.measure_apod_page(apod=replace(record, stand_in=False, warning=None),
+                                               title_zh="东南亚渔船与城市的彩色灯光", translation_unavailable=False)
+    assert usual.caption.date_copy == "NASA APOD | 2026-11-28"
+    assert usual.content_signature != measured.content_signature
+
+
+class _StandInHttp(_MediaHttp):
+    """Today's APOD by case, the library listing, and the pictures' bytes."""
+
+    def __init__(self, today, listing=None):
+        picture = "https://media.example.test/image/{0}/{0}~medium.jpg"
+        super().__init__({
+            picture.format("iss075e0292191"): _image_bytes((1280, 853)),
+            picture.format("iss075e0280592"): _image_bytes((1280, 853)),
+            picture.format("AFRC1"): _image_bytes((1280, 853)),
+            "https://media.example.test/today.jpg": _image_bytes(),
+            "https://media.example.test/yesterday.jpg": _image_bytes(),
+        })
+        self.today, self.listing, self.json_calls = today, listing, []
+
+    def request_json(self, method, url, **kwargs):
+        self.json_calls.append(url)
+        if url == "https://images-assets.nasa.gov/recent.json":
+            assert kwargs["max_bytes"] == 768 * 1024 and kwargs["timeout"] == 12
+            if isinstance(self.listing, Exception):
+                raise self.listing
+            return SimpleNamespace(status=200, data=self.listing, headers={}, url=url)
+        if url.endswith("/260722"):
+            if isinstance(self.today, Exception):
+                raise self.today
+            return SimpleNamespace(status=200, data=dict(self.today), headers={}, url=url)
+        day = datetime.strptime(url.rsplit("/", 1)[-1], "%y%m%d").date().isoformat()
+        return SimpleNamespace(status=200, headers={}, url=url, data={
+            "date": day, "media_type": "image", "title": "Yesterday's Nebula", "explanation": "", "copyright": "",
+            "url": "https://media.example.test/yesterday.jpg"})
+
+
+def _run_stand_in_day(monkeypatch, plugin, http, settings=None):
+    shown = []
+    _patch_task5_orchestration(monkeypatch, weather=_page_weather(), http=http)
+    monkeypatch.setattr(apod_module, "render_apod_page",
+                        lambda **kwargs: shown.append(kwargs["apod"]) or Image.new("RGB", (800, 480), PHOTO_BLUE))
+    monkeypatch.setattr(apod_module, "write_context", lambda *args, **kwargs: None)
+    image = plugin.generate_image(settings or {}, _Task5DeviceConfig({"NASA_SECRET": "nasa-key"}))
+    assert image.size == (800, 480)
+    return shown[-1]
+
+
+def _apod_404():
+    from utils.http_client import HttpStatusError
+
+    return HttpStatusError("GET", "https://science.nasa.gov/", 404)
+
+
+def test_a_day_whose_apod_is_not_posted_yet_shows_nasas_new_picture(monkeypatch, apod_storage, library_media_host):
+    http = _StandInHttp(_apod_404(), _library_listing())
+
+    shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+
+    # 2026-07-22 picks the second of the two best-scored views; no earlier APOD is asked for.
+    assert shown.stand_in and shown.warning == "NASA 新图 · 今日 APOD 暂不可用"
+    assert shown.title_en in {"Po Valley in Italy is surrounded by the Western Alps",
+                              "The colorful lights of fishing boats and cities across Southeast Asia"}
+    assert http.json_calls == [f"{apod_module.APOD_ENDPOINT}/260722", "https://images-assets.nasa.gov/recent.json"]
+    assert len(http.downloads) == 1 and http.downloads[0]["url"] == shown.image_url
+    # The next refresh asks for the day again and, still without it, shows the same picture
+    # from the kept pick: the listing is read once a day, the picture once.
+    again = _run_stand_in_day(monkeypatch, apod_storage, http)
+    assert (again.title_en, again.stand_in) == (shown.title_en, True)
+    assert http.json_calls[2:] == [f"{apod_module.APOD_ENDPOINT}/260722"] and len(http.downloads) == 1
+    # Once NASA posts the day, the page is the APOD again.
+    http.today = _task5_apod_payload()
+    posted = _run_stand_in_day(monkeypatch, apod_storage, http)
+    assert (posted.title_en, posted.stand_in, posted.warning) == ("A Coronal Aurora", False, None)
+
+
+def test_a_video_day_without_a_still_shows_nasas_new_picture_all_day(monkeypatch, apod_storage, library_media_host):
+    video = {**_task5_apod_payload(), "media_type": "video", "url": "https://www.youtube.com/embed/x", "hdurl": None}
+    http = _StandInHttp(video, _library_listing())
+
+    shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+    again = _run_stand_in_day(monkeypatch, apod_storage, http)
+
+    assert shown.stand_in and shown.warning == "NASA 新图 · 今日 APOD 为视频" and shown.date != "2026-07-22"
+    assert (again.title_en, again.warning, again.stand_in) == (shown.title_en, shown.warning, True)
+    # The second drawing comes from the kept state: nothing is asked for or downloaded again.
+    assert http.json_calls == [f"{apod_module.APOD_ENDPOINT}/260722", "https://images-assets.nasa.gov/recent.json"]
+    assert len(http.downloads) == 1
+
+
+def test_a_normal_day_never_asks_the_image_library(monkeypatch, apod_storage, library_media_host):
+    http = _StandInHttp(_task5_apod_payload(), _library_listing())
+
+    shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+
+    assert (shown.title_en, shown.stand_in, shown.warning) == ("A Coronal Aurora", False, None)
+    assert http.json_calls == [f"{apod_module.APOD_ENDPOINT}/260722"]
+    assert not (apod_module._instance_paths(apod_storage).cache / "nasa-recent.json").exists()
+
+
+@pytest.mark.parametrize("listing", [
+    RuntimeError("unexpected"), {"collection": {"items": []}}, {"date": "2026-07-22"},
+])
+def test_without_a_usable_library_picture_the_latest_apod_is_shown_as_before(
+    monkeypatch, apod_storage, library_media_host, listing
+):
+    from utils.http_client import HttpClientError
+
+    listing = HttpClientError("library down") if isinstance(listing, RuntimeError) else listing
+    video = {**_task5_apod_payload(), "media_type": "video", "url": "https://www.youtube.com/embed/x", "hdurl": None}
+    http = _StandInHttp(video, listing)
+
+    shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+
+    assert (shown.title_en, shown.stand_in) == ("Yesterday's Nebula", False)
+    assert shown.warning == "LATEST AVAILABLE · APOD 2026-07-21"
+
+
+def test_a_library_picture_that_does_not_load_gives_way_to_the_next(monkeypatch, apod_storage, library_media_host):
+    http = _StandInHttp(_apod_404(), _library_listing())
+    for url in list(http.payloads):
+        if "iss075e" in url:
+            http.payloads[url] = _image_bytes((400, 300))  # smaller than the photo cell
+
+    shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+
+    assert shown.stand_in and shown.title_en == "NASA Armstrong aircraft at MAX POWER"
+    assert shown.copyright == "NASA/Jim Ross" and shown.date == "2026-11-13"
+
+
+def test_a_missing_custom_date_and_other_failures_today_still_fail(monkeypatch, apod_storage, library_media_host):
+    from utils.http_client import HttpStatusError
+
+    http = _StandInHttp(HttpStatusError("GET", "https://science.nasa.gov/", 503), _library_listing())
+    with pytest.raises(RuntimeError, match=r"\[http_status_503\]"):
+        _run_stand_in_day(monkeypatch, apod_storage, http)
+    assert "https://images-assets.nasa.gov/recent.json" not in http.json_calls
+    http = _StandInHttp(_apod_404(), _library_listing())
+    with pytest.raises(RuntimeError, match=r"\[http_status_404\]"):
+        _run_stand_in_day(monkeypatch, apod_storage, http, {"customDate": "2026-07-22"})
+    assert "https://images-assets.nasa.gov/recent.json" not in http.json_calls

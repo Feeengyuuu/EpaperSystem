@@ -17,7 +17,7 @@ from plugins.apod.apod_page import (
     measure_apod_page,
     render_apod_page,
 )
-from plugins.apod import sky_watch
+from plugins.apod import nasa_recent, sky_watch
 from plugins.apod.apod_payload import normalize_official_payload
 from plugins.base_plugin.source_book import Source, SourceBook
 from plugins.apod.space_weather import (
@@ -176,6 +176,9 @@ class ApodRecord:
     warning: str | None
     # A video day shown by the still frame NASA gives it (its hdurl), as that day's picture.
     video_still: bool = False
+    # Not an APOD at all: a new picture from NASA's image library standing in for a day whose
+    # APOD is not there to show. Its date is the picture's own.
+    stand_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -668,6 +671,16 @@ def _format_utc(value: datetime) -> str:
 
 def _fallback_warning(apod_date: str) -> str:
     return f"LATEST AVAILABLE \N{MIDDLE DOT} APOD {apod_date}"
+
+
+# The caption's kicker over a stand-in picture says why it is not the day's APOD.
+STAND_IN_WARNINGS = {
+    "current_media_unavailable": "NASA 新图 · 今日 APOD 暂不可用",
+    "video": "NASA 新图 · 今日 APOD 为视频",
+}
+STAND_IN_CACHE_SCHEMA = 1
+MAX_STAND_IN_JSON_BYTES = 64 * 1024
+UNPUBLISHED_TITLE = "Astronomy Picture of the Day"
 
 
 STILL_IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".gif")
@@ -1647,6 +1660,7 @@ def _record_document(record: ApodRecord) -> dict[str, Any]:
         "source_state": record.source_state,
         "warning": record.warning,
         "video_still": record.video_still,
+        "stand_in": record.stand_in,
     }
 
 
@@ -1704,6 +1718,7 @@ def _record_from_document(raw: Any) -> ApodRecord:
         source_state=source_state,
         warning=_optional_text(raw.get("warning"), maximum=300),
         video_still=raw.get("video_still") is True and media_type == "image",
+        stand_in=raw.get("stand_in") is True and media_type == "image",
     )
 
 
@@ -1764,11 +1779,16 @@ def _read_apod_state(
         if fallback_reason is None:
             if (
                 displayed.date != requested.date
+                or displayed.stand_in
                 or displayed.warning is not None
                 or requested.media_type != "image"
                 or requested.image_url != displayed.image_url
                 or requested.image_cache_key != displayed.image_cache_key
             ):
+                return None
+        elif displayed.stand_in:
+            # A library picture carries its own date; its kicker must be the reason's own.
+            if displayed.warning != STAND_IN_WARNINGS[fallback_reason]:
                 return None
         else:
             requested_day = date.fromisoformat(requested.date)
@@ -1872,6 +1892,111 @@ def _refetch_provisional_record(
     return replace(state, requested_record=fresh)
 
 
+def _unpublished_state(selection: ApodSelection) -> ApodDisplayState:
+    """Today before NASA has posted the day's APOD (its address answers 404): a record with no
+    picture, so the page shows a stand-in and asks again at the next refresh."""
+    requested = ApodRecord(
+        selection_key=selection.fingerprint,
+        requested_device_date=selection.device_day,
+        date=str(selection.resolved_record_date),
+        media_type="image",
+        title_en=UNPUBLISHED_TITLE,
+        title_zh=None,
+        translation_state="pending",
+        explanation="",
+        copyright=None,
+        url=None,
+        hdurl=None,
+        image_url=None,
+        image_cache_key=None,
+        fetched_at_utc=_utc_now(),
+        source_state="unavailable",
+        warning=None,
+    )
+    return ApodDisplayState(
+        selection_fingerprint=selection.fingerprint,
+        device_day=selection.device_day,
+        requested_date=requested.date,
+        requested_record=requested,
+        display_record=requested,
+        fallback_reason=None,
+        provisional_media=False,
+    )
+
+
+def _stand_in_pictures(*, http: HttpClient, paths: InstancePaths, device_day: str, context) -> list[dict]:
+    """The day's stand-in pictures from NASA's image library, in the order to try them. The
+    listing is read once a device day; the pick is kept beside the APOD state. No listing, or
+    nothing in it worth showing, is an empty list: the page then falls back as it always did."""
+    path = paths.cache / "nasa-recent.json"
+    kept = _read_bounded_json(path, max_bytes=MAX_STAND_IN_JSON_BYTES)
+    if (
+        kept is not None
+        and kept.get("schema") == STAND_IN_CACHE_SCHEMA
+        and kept.get("device_day") == device_day
+        and isinstance(kept.get("pictures"), list)
+    ):
+        return [picture for picture in kept["pictures"] if isinstance(picture, Mapping)]
+    try:
+        _task_checkpoint(context)
+        response = http.request_json(
+            "GET",
+            nasa_recent.RECENT_URL,
+            context=context,
+            timeout=nasa_recent.RECENT_TIMEOUT_SECONDS,
+            max_bytes=nasa_recent.MAX_RECENT_BYTES,
+            allow_redirects=False,
+        )
+        _task_checkpoint(context)
+        pictures = nasa_recent.pick_for_day(
+            nasa_recent.parse_recent(response.data), date.fromisoformat(device_day)
+        )
+    except _ABORT_EXCEPTIONS:
+        raise
+    except (HttpClientError, TypeError, ValueError, KeyError, AttributeError) as error:
+        logger.warning("NASA image library listing unavailable (%s)", type(error).__name__)
+        return []
+    try:
+        atomic_write_json(
+            path,
+            {"schema": STAND_IN_CACHE_SCHEMA, "device_day": device_day, "pictures": pictures},
+        )
+    except OSError:
+        logger.warning("NASA image library pick could not be kept", exc_info=True)
+    return pictures
+
+
+def _stand_in_record(picture: Mapping[str, Any], *, selection: ApodSelection, reason: str) -> ApodRecord | None:
+    """A library picture as the page's record, marked as a stand-in; None when it is unusable."""
+    url = _safe_media_candidate(picture.get("url"))
+    try:
+        title = _required_text(picture.get("title"), label="title", maximum=600)
+        day = _canonical_date_text(picture.get("date"), label="picture date")
+    except ValueError:
+        return None
+    if url is None or not _is_still_image(url):
+        return None
+    return ApodRecord(
+        selection_key=selection.fingerprint,
+        requested_device_date=selection.device_day,
+        date=day,
+        media_type="image",
+        title_en=title,
+        title_zh=None,
+        translation_state="pending",
+        explanation=str(picture.get("explanation") or "")[:20_000],
+        copyright=_optional_text(picture.get("credit"), maximum=500),
+        url=None,
+        hdurl=url,
+        image_url=None,
+        image_cache_key=None,
+        fetched_at_utc=_utc_now(),
+        source_state="live",
+        warning=STAND_IN_WARNINGS[reason],
+        stand_in=True,
+    )
+
+
 def _load_or_fetch_apod_state(
     *,
     http: HttpClient,
@@ -1965,13 +2090,24 @@ class Apod(BasePlugin):
             context=context,
         )
         _task_checkpoint(context)
-        state, selection = _load_or_fetch_apod_state(
-            http=http,
-            api_key=api_key,
-            selection=selection,
-            paths=paths,
-            context=context,
-        )
+        unpublished = False
+        try:
+            state, selection = _load_or_fetch_apod_state(
+                http=http,
+                api_key=api_key,
+                selection=selection,
+                paths=paths,
+                context=context,
+            )
+        except _ABORT_EXCEPTIONS:
+            raise
+        except RuntimeError as error:
+            # Today's APOD is not posted yet: NASA's newest library picture stands in, and the
+            # day is asked for again at the next refresh. Any other failure stays a failure.
+            if selection.mode != "today" or not str(error).endswith("[http_status_404]"):
+                raise
+            logger.info("APOD %s is not published yet; showing a stand-in", selection.resolved_record_date)
+            state, unpublished = _unpublished_state(selection), True
         _task_checkpoint(context)
 
         rendered_at = _utc_now()
@@ -2008,9 +2144,10 @@ class Apod(BasePlugin):
                 context=context,
             )
         else:
-            if (
+            if unpublished or (
                 state.requested_record.media_type != "image"
                 and state.display_record.date == state.requested_record.date
+                and not state.display_record.stand_in
             ):
                 displayed, source_image, unavailable, measurement, state = (
                     self._resolve_media_fallback(
@@ -2050,7 +2187,7 @@ class Apod(BasePlugin):
                             fallback_reason=None,
                             provisional_media=False,
                         )
-                    elif displayed.date == state.requested_record.date:
+                    elif displayed.date == state.requested_record.date and not displayed.stand_in:
                         state = replace(
                             state,
                             requested_record=displayed,
@@ -2310,12 +2447,54 @@ class Apod(BasePlugin):
             if requested.media_type == "image"
             else "video"
         )
+        if selection.mode == "today":
+            # The day's own picture is missing or is a video: a new picture from NASA's library
+            # stands in, said to be one. The picture already shown today is tried first.
+            candidates = [state.display_record] if state.display_record.stand_in else []
+            for picture in _stand_in_pictures(
+                http=http, paths=paths, device_day=selection.device_day, context=context
+            ):
+                record = _stand_in_record(picture, selection=selection, reason=fallback_reason)
+                if record is not None and all(record.hdurl != kept.hdurl for kept in candidates):
+                    candidates.append(record)
+            for candidate in candidates:
+                _task_checkpoint(context)
+                candidate = replace(candidate, warning=STAND_IN_WARNINGS[fallback_reason])
+                try:
+                    prepared, unavailable, measurement = self._prepare_record(
+                        candidate,
+                        paths=paths,
+                        device_config=device_config,
+                        context=context,
+                    )
+                    displayed, source_image = self._resolve_record_media(
+                        prepared,
+                        paths=paths,
+                        photo_size=measurement.photo_size,
+                        context=context,
+                    )
+                except _ABORT_EXCEPTIONS:
+                    raise
+                except (ApodMediaUnavailable, ApodPageLayoutError):
+                    continue
+                new_state = replace(
+                    state,
+                    requested_record=requested,
+                    display_record=displayed,
+                    fallback_reason=fallback_reason,
+                    provisional_media=(
+                        fallback_reason == "current_media_unavailable"
+                    ),
+                )
+                _task_checkpoint(context)
+                return displayed, source_image, unavailable, measurement, new_state
         for offset in range(1, 8):
             _task_checkpoint(context)
             candidate_date = (requested_day - timedelta(days=offset)).isoformat()
             if (
                 state.display_record.date == candidate_date
                 and state.display_record.media_type == "image"
+                and not state.display_record.stand_in
             ):
                 candidate = state.display_record
             else:
@@ -2384,7 +2563,7 @@ class Apod(BasePlugin):
         *,
         context=None,
     ):
-        summary = f"NASA APOD: {record.title_en} ({record.date})"
+        summary = f"{'NASA image' if getattr(record, 'stand_in', False) else 'NASA APOD'}: {record.title_en} ({record.date})"
         facts = [
             {"label": "date", "value": record.date},
             {
