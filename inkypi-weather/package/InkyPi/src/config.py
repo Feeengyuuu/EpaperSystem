@@ -363,6 +363,7 @@ class Config:
         self._add_ai_papers_page()
         self._add_daily_digest_page()
         self._add_print_inspiration_page()
+        self._add_outside_now_page()
         self._add_composite_pages()
         self._retire_composite_pages()
 
@@ -415,6 +416,11 @@ class Config:
         from print_inspiration_page_migration import apply_print_inspiration_page_migration
 
         apply_print_inspiration_page_migration(self)
+
+    def _add_outside_now_page(self):
+        from outside_now_page_migration import apply_outside_now_page_migration
+
+        apply_outside_now_page_migration(self)
 
     def _add_composite_pages(self):
         from composite_pages_migration import apply_composite_pages_migration
