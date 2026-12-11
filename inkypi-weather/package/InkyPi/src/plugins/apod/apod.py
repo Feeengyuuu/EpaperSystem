@@ -2158,6 +2158,7 @@ class Apod(BasePlugin):
                         paths=paths,
                         device_config=device_config,
                         context=context,
+                        unpublished=unpublished,
                     )
                 )
             else:
@@ -2439,7 +2440,12 @@ class Apod(BasePlugin):
         paths,
         device_config,
         context,
+        unpublished=False,
     ):
+        """The picture for a day whose own cannot be shown: the newest usable APOD of the seven
+        days before it. A new picture from NASA's library stands in, said to be one, only where
+        no APOD would: before those days when today's APOD is not posted yet, after them when
+        none of them has a usable picture."""
         requested = state.requested_record
         requested_day = date.fromisoformat(requested.date)
         fallback_reason = (
@@ -2447,9 +2453,10 @@ class Apod(BasePlugin):
             if requested.media_type == "image"
             else "video"
         )
-        if selection.mode == "today":
-            # The day's own picture is missing or is a video: a new picture from NASA's library
-            # stands in, said to be one. The picture already shown today is tried first.
+        def stand_in():
+            # The picture already shown today is tried first.
+            if selection.mode != "today":
+                return None
             candidates = [state.display_record] if state.display_record.stand_in else []
             for picture in _stand_in_pictures(
                 http=http, paths=paths, device_day=selection.device_day, context=context
@@ -2488,6 +2495,12 @@ class Apod(BasePlugin):
                 )
                 _task_checkpoint(context)
                 return displayed, source_image, unavailable, measurement, new_state
+            return None
+
+        if unpublished:
+            shown = stand_in()
+            if shown is not None:
+                return shown
         for offset in range(1, 8):
             _task_checkpoint(context)
             candidate_date = (requested_day - timedelta(days=offset)).isoformat()
@@ -2550,6 +2563,9 @@ class Apod(BasePlugin):
             _task_checkpoint(context)
             return displayed, source_image, unavailable, measurement, new_state
 
+        shown = None if unpublished else stand_in()
+        if shown is not None:
+            return shown
         raise ApodMediaUnavailable(
             "No usable APOD image was available within seven prior days"
         )

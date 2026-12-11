@@ -912,8 +912,14 @@ def test_apod_video_fallback_never_crosses_requested_day_minus_seven(
         def __init__(self):
             self.apod_dates = []
             self.download_urls = []
+            self.library_requests = 0
 
         def request_json(self, _method, url, **kwargs):
+            if url == "https://images-assets.nasa.gov/recent.json":
+                # Asked only once the seven days gave nothing; here it has no picture either.
+                assert len(self.apod_dates) == 8
+                self.library_requests += 1
+                return SimpleNamespace(data={"collection": {"items": []}}, url=url)
             requested = _requested_apod_date(url, kwargs)
             self.apod_dates.append(requested)
             if requested == "2026-07-22" or requested >= "2026-07-16":
@@ -990,6 +996,7 @@ def test_apod_video_fallback_never_crosses_requested_day_minus_seven(
         "2026-07-15",
     ]
     assert http.download_urls == [corrupt_url]
+    assert http.library_requests == 1
     assert "2026-07-14" not in http.apod_dates
     assert forbidden_url not in http.download_urls
 

@@ -5704,18 +5704,39 @@ def test_a_day_whose_apod_is_not_posted_yet_shows_nasas_new_picture(monkeypatch,
     assert (posted.title_en, posted.stand_in, posted.warning) == ("A Coronal Aurora", False, None)
 
 
-def test_a_video_day_without_a_still_shows_nasas_new_picture_all_day(monkeypatch, apod_storage, library_media_host):
-    video = {**_task5_apod_payload(), "media_type": "video", "url": "https://www.youtube.com/embed/x", "hdurl": None}
-    http = _StandInHttp(video, _library_listing())
+def _video_day():
+    return {**_task5_apod_payload(), "media_type": "video", "url": "https://www.youtube.com/embed/x", "hdurl": None}
+
+
+def test_a_video_day_shows_the_latest_apod_and_never_asks_the_image_library(
+    monkeypatch, apod_storage, library_media_host
+):
+    http = _StandInHttp(_video_day(), _library_listing())
 
     shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+
+    assert (shown.title_en, shown.stand_in) == ("Yesterday's Nebula", False)
+    assert shown.warning == "LATEST AVAILABLE · APOD 2026-07-21"
+    assert http.json_calls == [f"{apod_module.APOD_ENDPOINT}/260722", f"{apod_module.APOD_ENDPOINT}/260721"]
+
+
+def test_a_video_day_whose_seven_earlier_days_have_no_usable_picture_shows_nasas_new_picture_all_day(
+    monkeypatch, apod_storage, library_media_host
+):
+    http = _StandInHttp(_video_day(), _library_listing())
+    http.payloads["https://media.example.test/yesterday.jpg"] = _image_bytes((400, 300))  # too small to show
+
+    shown = _run_stand_in_day(monkeypatch, apod_storage, http)
+    asked = list(http.json_calls)
     again = _run_stand_in_day(monkeypatch, apod_storage, http)
 
     assert shown.stand_in and shown.warning == "NASA 新图 · 今日 APOD 为视频" and shown.date != "2026-07-22"
     assert (again.title_en, again.warning, again.stand_in) == (shown.title_en, shown.warning, True)
+    # The day, its seven earlier days, and only then the library.
+    assert asked == [f"{apod_module.APOD_ENDPOINT}/2607{day}" for day in range(22, 14, -1)] + [
+        "https://images-assets.nasa.gov/recent.json"]
     # The second drawing comes from the kept state: nothing is asked for or downloaded again.
-    assert http.json_calls == [f"{apod_module.APOD_ENDPOINT}/260722", "https://images-assets.nasa.gov/recent.json"]
-    assert len(http.downloads) == 1
+    assert http.json_calls == asked
 
 
 def test_a_normal_day_never_asks_the_image_library(monkeypatch, apod_storage, library_media_host):
@@ -5737,13 +5758,13 @@ def test_without_a_usable_library_picture_the_latest_apod_is_shown_as_before(
     from utils.http_client import HttpClientError
 
     listing = HttpClientError("library down") if isinstance(listing, RuntimeError) else listing
-    video = {**_task5_apod_payload(), "media_type": "video", "url": "https://www.youtube.com/embed/x", "hdurl": None}
-    http = _StandInHttp(video, listing)
+    http = _StandInHttp(_apod_404(), listing)
 
     shown = _run_stand_in_day(monkeypatch, apod_storage, http)
 
     assert (shown.title_en, shown.stand_in) == ("Yesterday's Nebula", False)
     assert shown.warning == "LATEST AVAILABLE · APOD 2026-07-21"
+    assert http.json_calls[:2] == [f"{apod_module.APOD_ENDPOINT}/260722", "https://images-assets.nasa.gov/recent.json"]
 
 
 def test_a_library_picture_that_does_not_load_gives_way_to_the_next(monkeypatch, apod_storage, library_media_host):
