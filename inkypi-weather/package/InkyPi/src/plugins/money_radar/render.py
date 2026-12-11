@@ -690,14 +690,37 @@ def _weekday_date(day):
     return f"{value:%m/%d} 周{WEEKDAYS[value.weekday()]}"
 
 
+def _eps_money(value):
+    return f"-${abs(value):.2f}" if value < 0 else f"${value:.2f}"
+
+
+def earnings_figures(item):
+    """A report's consensus and year-ago earnings a share, longest wording first:
+    ["预期 $4.92 · 去年 $4.34", "预期 $4.92"]; empty without a figure."""
+    estimate, year_ago = finite(item.get("eps_estimate")), finite(item.get("eps_year_ago"))
+    parts = ([f"预期 {_eps_money(estimate)}"] if estimate is not None else []) + (
+        [f"去年 {_eps_money(year_ago)}"] if year_ago is not None else [])
+    return [" · ".join(parts[:count]) for count in range(len(parts), 0, -1)]
+
+
+def _earnings_stacked(items, rows):
+    """Whether the reports stand one a line across the whole width: when they fit the rows that
+    way and one has a figure to show in the room that gives."""
+    return len(items) <= rows and any(earnings_figures(item) for item in items)
+
+
 def _earnings(canvas, payload, now, left, right, top, rows):
-    """Up to EARNINGS_COLUMNS * ``rows`` coming earnings in columns side by side; returns the rows used."""
+    """Up to EARNINGS_COLUMNS * ``rows`` coming earnings in columns side by side; returns the rows
+    used. One or two reports with earnings-a-share figures take a whole line each instead, the
+    figures ("预期 $4.92 · 去年 $4.34") before the days left."""
     data = payload["earnings"]["data"]
     items = upcoming_earnings(data.get("items"), now)[:rows * EARNINGS_COLUMNS]
     if not items:
         canvas.text((left, top), f"{_earnings_window(data)}持仓无财报", 13, "muted", anchor="lm")
         return 1
-    width = (right - left - EARNINGS_COLUMN_GAP * (EARNINGS_COLUMNS - 1)) / EARNINGS_COLUMNS
+    stacked = _earnings_stacked(items, rows)
+    columns = 1 if stacked else EARNINGS_COLUMNS
+    width = (right - left - EARNINGS_COLUMN_GAP * (columns - 1)) / columns
     calendar = _calendar_icon()
     lead = (calendar.width if calendar is not None else 14) + 4
     cells = []
@@ -714,7 +737,7 @@ def _earnings(canvas, payload, now, left, right, top, rows):
     # The dates keep their weekday only when every cell has room for it, so the columns read alike.
     weekday = all(room(day, when, item["symbol"], hour) <= width for item, day, when, hour in cells)
     for index, (item, day, when, hour) in enumerate(cells):
-        column, row = divmod(index, rows)
+        column, row = (0, index) if stacked else divmod(index, rows)
         x0, y = left + column * (width + EARNINGS_COLUMN_GAP), top + row * 19
         x1 = x0 + width
         if column:
@@ -732,7 +755,12 @@ def _earnings(canvas, payload, now, left, right, top, rows):
             x += HOLDING_LOGO_SLOT + 1
         x += canvas.text((x, y), item["symbol"], 12, anchor="lm", width=end - x) + 3
         if hour and x + canvas.width(hour, 11, bold=False) <= end:
-            canvas.text((x, y), hour, 11, "muted", anchor="lm", bold=False)
+            x += canvas.text((x, y), hour, 11, "muted", anchor="lm", bold=False)
+        if stacked:
+            figures = next((text for text in earnings_figures(item)
+                            if canvas.width(text, 11, bold=False) <= end - 8 - x - 8), None)
+            if figures:
+                canvas.text((end - 8, y), figures, 11, anchor="rm", bold=False)
     return min(len(items), rows)
 
 
@@ -744,9 +772,11 @@ def _earnings_window(data):
 
 def _earnings_rows(payload, now):
     """Rows the earnings take in the holdings card: as many as their columns need, at most
-    EARNINGS_ROWS, and one for the 'none due' line."""
-    count = len(upcoming_earnings((payload["earnings"]["data"] or {}).get("items"), now))
-    return max(1, min(EARNINGS_ROWS, math.ceil(count / EARNINGS_COLUMNS)))
+    EARNINGS_ROWS, and one for the 'none due' line; one or two reports with figures take a line each."""
+    items = upcoming_earnings((payload["earnings"]["data"] or {}).get("items"), now)
+    if _earnings_stacked(items, EARNINGS_ROWS):
+        return len(items)
+    return max(1, min(EARNINGS_ROWS, math.ceil(len(items) / EARNINGS_COLUMNS)))
 
 
 def _calendar_icon():

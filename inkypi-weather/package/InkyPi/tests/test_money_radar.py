@@ -291,7 +291,7 @@ def test_keyless_refresh_disables_key_gated_feeds(monkeypatch, tmp_path):
 def test_nasdaq_calendar_keeps_only_the_holdings_rows():
     payload = {"data": {"asOf": "Wed, Nov 4, 2026", "rows": [
         {"symbol": "TM", "time": "time-not-supplied", "epsForecast": "", "name": "Toyota"},
-        {"symbol": "FIG", "time": "time-after-hours", "epsForecast": "($0.22)", "name": "Figma"},
+        {"symbol": "FIG", "time": "time-after-hours", "epsForecast": "($0.22)", "lastYearEPS": "$0.04", "name": "Figma"},
         {"symbol": "AAPL", "time": "time-pre-market", "epsForecast": "$1,201.98"},
         {"symbol": "AAPL", "time": "time-after-hours", "epsForecast": "$1.98"},
         {"symbol": "NVDA", "time": "time-not-supplied", "epsForecast": "N/A"}, "junk"]}}
@@ -299,9 +299,9 @@ def test_nasdaq_calendar_keeps_only_the_holdings_rows():
     data = sources.normalize_nasdaq_earnings(payload, "2026-11-04", ("AAPL", "FIG", "NVDA", "TSLA"))
 
     assert data["items"] == [
-        {"symbol": "FIG", "date": "2026-11-04", "hour": "amc", "eps_estimate": -0.22},
-        {"symbol": "AAPL", "date": "2026-11-04", "hour": "bmo", "eps_estimate": 1201.98},
-        {"symbol": "NVDA", "date": "2026-11-04", "hour": "", "eps_estimate": None}]
+        {"symbol": "FIG", "date": "2026-11-04", "hour": "amc", "eps_estimate": -0.22, "eps_year_ago": 0.04},
+        {"symbol": "AAPL", "date": "2026-11-04", "hour": "bmo", "eps_estimate": 1201.98, "eps_year_ago": None},
+        {"symbol": "NVDA", "date": "2026-11-04", "hour": "", "eps_estimate": None, "eps_year_ago": None}]
     assert sources.valid_earnings(data)
     # Weekends and market holidays come back with null rows: nobody reports.
     assert sources.normalize_nasdaq_earnings({"data": {"rows": None}}, "2026-11-07", ("AAPL",))["items"] == []
@@ -645,7 +645,8 @@ def test_share_classes_match_nasdaqs_and_yahoos_spelling():
 
     items = sources.normalize_nasdaq_earnings(payload, "2026-11-06", ("BRK.B", "AAPL"))["items"]
 
-    assert items == [{"symbol": "BRK.B", "date": "2026-11-06", "hour": "bmo", "eps_estimate": 4.81}]
+    assert items == [{"symbol": "BRK.B", "date": "2026-11-06", "hour": "bmo", "eps_estimate": 4.81,
+                      "eps_year_ago": None}]
     assert (sources.yahoo_symbol("BRK.B"), sources.yahoo_symbol("BRK/B"), sources.yahoo_symbol("AAPL")) == (
         "BRK-B", "BRK-B", "AAPL")
 
@@ -770,3 +771,37 @@ def test_the_header_is_one_row_of_source_logos_without_the_colour_key(monkeypatc
     assert money_render._source_logos(canvas, 0, 40, mode == "night") is None
     wide = money_render._source_logos(canvas, 0, 2000, mode == "night")
     assert wide is not None and wide[1] - wide[0] > right - left
+
+
+def test_one_or_two_reports_take_a_line_each_to_show_their_earnings_a_share(monkeypatch):
+    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
+    drawn = []
+    original = canvas.text
+    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs:
+                        drawn.append((round(xy[0]), round(xy[1]), text)) or original(xy, text, *args, **kwargs))
+    cost = {"symbol": "COST", "date": "2026-10-28", "hour": "amc", "eps_estimate": 4.92, "eps_year_ago": 4.34}
+    fig = {"symbol": "FIG", "date": "2026-11-04", "hour": "", "eps_estimate": -0.22, "eps_year_ago": None}
+    plain = {"symbol": "TSLA", "date": "2026-11-05", "hour": ""}
+    assert money_render.earnings_figures(cost) == ["预期 $4.92 · 去年 $4.34", "预期 $4.92"]
+    assert money_render.earnings_figures(fig) == ["预期 -$0.22"] and money_render.earnings_figures(plain) == []
+
+    def payload(*items):
+        return {"earnings": {"data": {"items": list(items)}}}
+
+    # Two reports with figures: a line each (two rows), the figures inside the half before the days left.
+    assert money_render._earnings_rows(payload(cost, fig), NOW) == 2
+    assert money_render._earnings(canvas, payload(cost, fig), NOW, 22, 390, 378, 2) == 2
+    spots = {text: (x, y) for x, y, text in drawn}
+    assert spots["COST"][1] < spots["FIG"][1] and max(spots["COST"][0], spots["FIG"][0]) < 206
+    assert spots["预期 $4.92 · 去年 $4.34"][1] == spots["COST"][1] and spots["预期 -$0.22"][1] == spots["FIG"][1]
+    assert all(22 <= x <= 390 for x, _y, _text in drawn)
+    # Without a figure, and with more reports than lines, the columns stay as they were.
+    assert money_render._earnings_rows(payload(plain, {**plain, "symbol": "AAPL"}), NOW) == 1
+    assert money_render._earnings_rows(payload(cost, fig, plain), NOW) == 2
+    drawn.clear()
+    money_render._earnings(canvas, payload(cost, fig, plain), NOW, 22, 390, 378, 2)
+    assert not any("预期" in str(text) for *_xy, text in drawn)
+    # A line too narrow for both figures keeps the estimate.
+    drawn.clear()
+    money_render._earnings(canvas, payload(cost), NOW, 22, 290, 378, 1)
+    assert [text for *_xy, text in drawn if "预期" in str(text)] == ["预期 $4.92"]

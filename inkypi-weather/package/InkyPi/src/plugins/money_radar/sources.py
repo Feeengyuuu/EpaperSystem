@@ -560,7 +560,8 @@ def normalize_nasdaq_earnings(payload, day, symbols):
         symbol = wanted.get(share_class_key((row or {}).get("symbol"))) if isinstance(row, dict) else None
         if symbol and all(item["symbol"] != symbol for item in items):
             items.append({"symbol": symbol, "date": day, "hour": NASDAQ_HOURS.get(str(row.get("time") or ""), ""),
-                          "eps_estimate": _eps(row.get("epsForecast"))})
+                          "eps_estimate": _eps(row.get("epsForecast")),
+                          "eps_year_ago": _eps(row.get("lastYearEPS"))})
     return {"items": items, "date": day}
 
 
