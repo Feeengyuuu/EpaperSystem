@@ -57,7 +57,7 @@ DEFAULT_TRACK_HISTORY_POINTS = 6
 DEFAULT_SOURCE_ORDER = "\n".join(
     [
         "adsb_lol",
-        "airplanes_live",
+        "adsb_fi",
         "opensky",
         "flightaware",
         "rapidapi_custom",
@@ -90,7 +90,9 @@ MATERIAL_FLIGHT_ICON_POINTS = (
 )
 
 ADSB_LOL_POINT_URL = "https://api.adsb.lol/v2/point/{lat:.4f}/{lon:.4f}/{radius:.0f}"
-AIRPLANES_LIVE_POINT_URL = "https://api.airplanes.live/v2/point/{lat:.4f}/{lon:.4f}/{radius:.0f}"
+# adsb.fi's open data (https://adsb.fi, personal non-commercial use, credited in the header when it
+# is the source): aircraft within up to 250 NM of a point, at most one request a second.
+ADSB_FI_POINT_URL = "https://opendata.adsb.fi/api/v3/lat/{lat:.4f}/lon/{lon:.4f}/dist/{radius:.0f}"
 OPENSKY_STATES_URL = "https://opensky-network.org/api/states/all"
 FLIGHTAWARE_POSITIONS_URL = "https://aeroapi.flightaware.com/aeroapi/flights/search/positions"
 GOOGLE_STATIC_MAPS_URL = "https://maps.googleapis.com/maps/api/staticmap"
@@ -128,7 +130,7 @@ TARGET_ALTITUDE_GAP_FT = 300
 
 SOURCE_LABELS = {
     "adsb_lol": "ADSB.lol",
-    "airplanes_live": "Airplanes",
+    "adsb_fi": "adsb.fi",
     "opensky": "OpenSky",
     "flightaware": "FlightAware",
     "rapidapi_custom": "RapidAPI",
@@ -627,9 +629,9 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
         if source_key == "adsb_lol":
             url = ADSB_LOL_POINT_URL.format(lat=lat, lon=lon, radius=radius_nm)
             return self._fetch_readsb_point(url, "adsb_lol", lat, lon, timeout)
-        if source_key == "airplanes_live":
-            url = AIRPLANES_LIVE_POINT_URL.format(lat=lat, lon=lon, radius=radius_nm)
-            return self._fetch_readsb_point(url, "airplanes_live", lat, lon, timeout)
+        if source_key == "adsb_fi":
+            url = ADSB_FI_POINT_URL.format(lat=lat, lon=lon, radius=radius_nm)
+            return self._fetch_readsb_point(url, "adsb_fi", lat, lon, timeout)
         if source_key == "opensky":
             return self._fetch_opensky(device_config, lat, lon, radius_nm, timeout)
         if source_key == "flightaware":
@@ -2380,8 +2382,13 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
         aliases = {
             "adsb": "adsb_lol",
             "adsb.lol": "adsb_lol",
-            "airplanes": "airplanes_live",
-            "airplanes.live": "airplanes_live",
+            "adsb.fi": "adsb_fi",
+            "adsbfi": "adsb_fi",
+            # airplanes.live closed its keyless API (HTTP 403 since December 2026); a saved order
+            # that still names it gets adsb.fi, which took its place.
+            "airplanes": "adsb_fi",
+            "airplanes.live": "adsb_fi",
+            "airplanes_live": "adsb_fi",
             "open_sky": "opensky",
             "rapidapi": "rapidapi_custom",
             "flight_aware": "flightaware",
@@ -2392,7 +2399,7 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             key = aliases.get(key, key)
             if key and key not in order:
                 order.append(key)
-        return order or ["adsb_lol", "airplanes_live", "opensky"]
+        return order or ["adsb_lol", "adsb_fi", "opensky"]
 
     @staticmethod
     def _parse_key_value_lines(text):

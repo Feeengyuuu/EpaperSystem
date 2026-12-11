@@ -119,10 +119,11 @@ adsb_lol</textarea>
 <div class="form-group">
     <label for="sourceOrder" class="form-label">Source Order:</label>
     <textarea class="form-control" name="sourceOrder" id="sourceOrder" rows="6">adsb_lol
-airplanes_live
+adsb_fi
 opensky
 flightaware
 rapidapi_custom</textarea>
+    <small>Aircraft positions: <a href="https://adsb.lol" target="_blank" rel="noopener">ADSB.lol</a>, <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a> open data (personal, non-commercial use) and <a href="https://opensky-network.org" target="_blank" rel="noopener">OpenSky</a>, tried in this order; the page names the one it used.</small>
 </div>
 
 <div class="form-group">
@@ -171,7 +172,7 @@ rapidapi_custom</textarea>
             googleMapType: "terrain",
             googleMapTheme: "day",
             mapCacheHours: "24",
-            sourceOrder: "adsb_lol\nairplanes_live\nopensky\nflightaware\nrapidapi_custom",
+            sourceOrder: "adsb_lol\nadsb_fi\nopensky\nflightaware\nrapidapi_custom",
             flightawareQuery: "",
             rapidapiUrl: "",
             rapidapiHost: "",

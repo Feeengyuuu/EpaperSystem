@@ -364,11 +364,11 @@ def test_fetch_sources_tries_next_source_when_first_fails():
         -122.3790,
         160,
         90,
-        ["adsb_lol", "airplanes_live"],
+        ["adsb_lol", "adsb_fi"],
     )
 
-    assert calls == ["adsb_lol", "airplanes_live"]
-    assert source == "airplanes_live"
+    assert calls == ["adsb_lol", "adsb_fi"]
+    assert source == "adsb_fi"
     assert aircraft[0]["callsign"] == "TEST2"
     assert [status.state for status in statuses] == ["failed", "ok"]
 
@@ -1053,3 +1053,30 @@ def test_cancellation_leaves_the_aircraft_route_and_map_lookups(monkeypatch, tmp
     with pytest.raises(TaskCancelled):
         plugin._load_external_map({"mapMode": "image", "mapImageUrl": "https://example.test/map.png"},
                                   FakeDeviceConfig(), 37.6, -122.4, 60, (0, 0, 100, 100))
+
+
+def test_adsb_fi_is_the_second_aircraft_source_and_takes_over_a_saved_airplanes_live(monkeypatch):
+    plugin = _plugin()
+
+    assert plugin._source_order({})[:3] == ["adsb_lol", "adsb_fi", "opensky"]
+    assert plugin._source_order({"sourceOrder": "adsb_lol\nairplanes_live\nopensky"}) == ["adsb_lol", "adsb_fi", "opensky"]
+    assert plugin._source_order({"sourceOrder": "airplanes.live, adsb.fi, OpenSky"}) == ["adsb_fi", "opensky"]
+    assert flight_radar_module.SOURCE_LABELS["adsb_fi"] == "adsb.fi"
+    assert "airplanes_live" not in flight_radar_module.DEFAULT_SOURCE_ORDER
+    asked = []
+
+    class Client:
+        def request_json(self, _method, url, **_kwargs):
+            asked.append(url)
+            return type("Result", (), {"data": {"ac": [
+                {"hex": "a1b2c3", "flight": "UAL123  ", "lat": 37.7, "lon": -122.3, "alt_baro": 12000, "gs": 250,
+                 "track": 90, "t": "B738", "r": "N12345", "seen": 1.2, "desc": "BOEING 737-800", "ownOp": "UNITED"},
+            ], "msg": "No error", "total": 1}})()
+
+    monkeypatch.setattr(plugin, "_client", lambda: Client())
+    aircraft = plugin._fetch_source({}, FakeDeviceConfig(), "adsb_fi", 37.6213, -122.379, 160)
+
+    # The radius is in nautical miles, and the setting is already held within adsb.fi's 250.
+    assert asked == ["https://opendata.adsb.fi/api/v3/lat/37.6213/lon/-122.3790/dist/160"]
+    assert plugin._int_setting({"radiusNm": 400}, "radiusNm", 160, 25, 250) == 250
+    assert len(aircraft) == 1 and aircraft[0]["callsign"] == "UAL123" and aircraft[0]["source"] == "adsb_fi"
