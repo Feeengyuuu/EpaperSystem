@@ -5,6 +5,7 @@ from plugins.base_plugin.render_provenance import (
 )
 
 from PIL import Image, ImageDraw, ImageOps
+from runtime.refresh_contracts import TaskCancelled
 from utils.atomic_file import atomic_write_bytes
 from utils.cache_manager import CacheError, cache_namespace_for_directory
 from utils.content_fonts import content_font
@@ -474,13 +475,11 @@ class BambuCameraClient:
         return bytes(packet)
 
     def _read_jpeg(self, sock):
-        deadline = time.time() + self.timeout
+        deadline = time.monotonic() + self.timeout
         buffer = bytearray()
-        while time.time() < deadline:
-            try:
-                chunk = sock.recv(16384)
-            except socket.timeout:
-                break
+        while (remaining := deadline - time.monotonic()) > 0:
+            sock.settimeout(remaining)
+            chunk = sock.recv(16384)
             if not chunk:
                 break
             buffer += chunk
@@ -501,6 +500,8 @@ class BambuCameraClient:
                     del buffer[:start]
             if len(buffer) > 4 * 1024 * 1024:
                 del buffer[:-1024]
+        else:
+            raise TimeoutError("Bambu camera frame deadline exceeded")
         raise RuntimeError("No camera JPEG frame received")
 
 
@@ -524,6 +525,7 @@ class BambuMonitor(BasePlugin):
             return self._generate_image(settings, device_config)
         finally:
             _ACTIVE_COLORS.reset(token)
+            self._discard_captured_frame()
 
     def _generate_image(self, settings, device_config):
         dimensions = self.get_dimensions(device_config)
@@ -567,15 +569,24 @@ class BambuMonitor(BasePlugin):
         cache_file = self._cache_file(host, serial)
         # Before the read: where reads update a file's access time, the read itself would pass
         # for the use and leave the modification time the device's noatime disk goes by untouched.
-        self._mark_in_use(cache_file, self._camera_file(host, serial))
+        camera_file = self._camera_file(host, serial)
+        # For pre-upgrade frames only, keep the timestamp from before the LRU touch.
+        try:
+            prior_mtime = os.path.getmtime(camera_file) if camera_enabled else None
+        except OSError:
+            prior_mtime = None
+        self._mark_in_use(cache_file, camera_file)
         cached = self._read_cache(cache_file)
+        previous = (cached or {}).get("status") or {}
+        if prior_mtime is not None:
+            previous.setdefault("camera_captured_at", prior_mtime)
         now = time.time()
         force_refresh = any(
             self._bool_setting(settings, key, False)
             for key in ("forceRefresh", "force_refresh")
         )
         if not force_refresh and self._cache_entry_is_fresh(cached, cache_seconds, now):
-            status = dict(cached.get("status") or {})
+            status = dict(previous)
             self._apply_machine_identity(status, settings, host=host, serial=serial)
             status["source"] = "cache"
             if camera_enabled:
@@ -591,6 +602,9 @@ class BambuMonitor(BasePlugin):
             report = self._fetch_report(host, port, serial, access_code, timeout, settings, connect_timeout=probe)
             status = self._normalize_report(report, host, serial, settings)
             if camera_enabled:
+                for key in ("camera_captured_at", "camera_failure_count", "camera_timeout_count"):
+                    if key in previous:
+                        status[key] = previous[key]
                 self._attach_camera_frame(status, host, camera_port, access_code, camera_timeout)
             if (cached or {}).get("offline_since"):
                 logger.info("Bambu printer is back online")
@@ -599,6 +613,8 @@ class BambuMonitor(BasePlugin):
                 self._render_status(status, dimensions),
                 SourceProvenance.LIVE,
             )
+        except TaskCancelled:
+            raise
         except Exception as exc:
             if self._is_printer_switched_off(exc):
                 return self._render_switched_off(cached, cache_file, exc, settings, host, serial, dimensions, now)
@@ -711,37 +727,59 @@ class BambuMonitor(BasePlugin):
                 client.request_full_update()
             return client.wait_for_report()
 
+    def _discard_captured_frame(self):
+        captured, self._captured_frame = getattr(self, "_captured_frame", None), None
+        if captured:
+            captured[1].close()
+
     def _attach_camera_frame(self, status, host, camera_port, access_code, timeout):
-        self._captured_frame = None
+        self._discard_captured_frame()
+        decoded = None
         try:
             frame = BambuCameraClient(host, camera_port, access_code, timeout).capture_frame()
             path = self._camera_file(host, status.get("serial") or "printer")
             os.makedirs(os.path.dirname(path), exist_ok=True)
             decoded = safe_open_image(frame, limits=CAMERA_FRAME_LIMITS)
-            with open(path, "wb") as f:
-                f.write(frame)
+            atomic_write_bytes(path, frame)
             # The picture decoded to check the frame is the one this refresh draws.
             self._captured_frame = (path, decoded)
+            decoded = None
             status["camera_path"] = path
-            status["camera_updated_at"] = datetime.now().strftime("%H:%M")
+            status["camera_captured_at"] = time.time()
+            status["camera_updated_at"] = datetime.fromtimestamp(status["camera_captured_at"]).strftime("%H:%M")
             status["camera_stale"] = False
             status["camera_failure_count"] = 0
+            status["camera_timeout_count"] = 0
+            status["camera_error"] = None
             status["camera_waiting"] = False
+        except TaskCancelled:
+            raise
         except Exception as exc:
-            logger.warning(f"Bambu camera frame unavailable: {exc}")
-            status["camera_error"] = str(exc)
-            failures = int(self._num(status.get("camera_failure_count"), 0) or 0) + 1
+            status["camera_error"] = type(exc).__name__
+            failures = self._int_setting(status, "camera_failure_count", 0, 0, 1_000_000) + 1
             status["camera_failure_count"] = failures
+            timeouts = self._int_setting(status, "camera_timeout_count", 0, 0, 1_000_000)
+            status["camera_timeout_count"] = timeouts + int(isinstance(exc, TimeoutError))
+            logger.warning("Bambu camera unavailable type=%s failures=%d timeouts=%d",
+                           type(exc).__name__, failures, status["camera_timeout_count"])
             stale_path = self._camera_file(host, status.get("serial") or "printer")
+            try:
+                captured_at = status.get("camera_captured_at") or os.path.getmtime(stale_path)
+                status["camera_updated_at"] = datetime.fromtimestamp(captured_at).strftime("%H:%M")
+                status["camera_captured_at"] = captured_at
+            except (OSError, TypeError, ValueError, OverflowError):
+                status["camera_updated_at"] = None
             if os.path.exists(stale_path) and failures < CAMERA_WAITING_FAILURES:
                 # The cached frame keeps the time it was captured, so it never passes for a live one.
                 status["camera_path"] = stale_path
-                status["camera_updated_at"] = datetime.fromtimestamp(os.path.getmtime(stale_path)).strftime("%H:%M")
                 status["camera_stale"] = True
                 status["camera_waiting"] = False
             else:
                 status["camera_path"] = None
                 status["camera_waiting"] = True
+        finally:
+            if decoded is not None:
+                decoded.close()
 
     def _normalize_report(self, report, host, serial, settings=None):
         data = report.get("print") or {}
@@ -1734,13 +1772,18 @@ class BambuMonitor(BasePlugin):
         if image:
             return image
         path = status.get("camera_path")
-        captured, self._captured_frame = getattr(self, "_captured_frame", None), None
-        if path and captured and captured[0] == path:
-            return captured[1].convert("RGB")
+        captured = getattr(self, "_captured_frame", None)
+        if captured:
+            try:
+                if path and captured[0] == path:
+                    return captured[1].convert("RGB")
+            finally:
+                self._discard_captured_frame()
         if not path or not os.path.exists(path):
             return None
         try:
-            return safe_open_image(path, limits=CAMERA_FRAME_LIMITS).convert("RGB")
+            with safe_open_image(path, limits=CAMERA_FRAME_LIMITS) as frame:
+                return frame.convert("RGB")
         except Exception as exc:
             logger.warning(f"Failed to load Bambu camera image: {exc}")
             return None
@@ -1811,7 +1854,7 @@ class BambuMonitor(BasePlugin):
     def _int_setting(settings, key, default, minimum, maximum):
         try:
             value = int(float(settings.get(key, default)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             value = default
         return max(minimum, min(maximum, value))
 

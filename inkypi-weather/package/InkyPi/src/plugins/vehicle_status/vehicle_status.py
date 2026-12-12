@@ -995,7 +995,7 @@ class VehicleStatus(BasePlugin):
                     max_bytes=SUMMARY_MAX_BYTES,
                 )
                 summary = sanitize_summary(result.data)
-                if _same_cached_snapshot(cached, summary) and summary["snapshot"]["freshness"] == "stale_cache":
+                if _same_cached_snapshot(cached, summary):
                     # A newer bridge response cannot make the same vehicle values younger.
                     previous_age = _cached_content_age(cached, now)
                     if previous_age is not None:
@@ -1004,6 +1004,13 @@ class VehicleStatus(BasePlugin):
                         )
                 if not _summary_within_max_stale(summary):
                     raise SummaryContractError("bridge summary is too stale")
+                logger.info(
+                    "Vehicle bridge_success_at=%s sample_at=%s sample_age_s=%s resting=%s",
+                    datetime.fromtimestamp(time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    summary["snapshot"]["captured_at"] or "-",
+                    summary["snapshot"]["age_seconds"],
+                    _is_resting_vehicle_snapshot(summary),
+                )
             except TaskCancelled:
                 raise
             except Exception as exc:

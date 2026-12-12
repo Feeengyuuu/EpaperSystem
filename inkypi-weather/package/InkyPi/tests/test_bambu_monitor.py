@@ -79,6 +79,94 @@ def test_camera_frame_is_cached_as_original_jpeg_bytes(tmp_path, monkeypatch):
     assert status["camera_waiting"] is False
 
 
+def test_camera_time_survives_cache_touches_and_monitor_refreshes(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    settings = dict(_connected_settings(), cameraEnabled=True, cacheSeconds=900)
+    path = plugin._cache_file(settings["host"], settings["serialNumber"])
+    # The shared LRU uses its own wall clock, so the simulated frame must be recent.
+    clock = bambu_module.datetime.now().replace(hour=21, minute=21, second=0, microsecond=0).timestamp()
+    responses = iter([_jpeg_bytes(), None, None, None, _jpeg_bytes()])
+    reports = []
+
+    def capture(self):
+        frame = next(responses)
+        if frame is None:
+            raise TimeoutError("camera timeout")
+        return frame
+
+    def fetch(*_a, **_kw):
+        reports.append(clock)
+        return {"print": {"gcode_state": "RUNNING", "mc_percent": 42}}
+
+    monkeypatch.setattr(bambu_module.time, "time", lambda: clock)
+    monkeypatch.setattr(bambu_module.BambuCameraClient, "capture_frame", capture)
+    monkeypatch.setattr(plugin, "_fetch_report", fetch)
+    monkeypatch.setattr(plugin, "_render_status", lambda status, dimensions: Image.new("RGB", dimensions))
+    plugin.generate_image(settings, _BambuDeviceConfig()).close()
+    first = plugin._read_cache(path)
+    frame_path = first["status"]["camera_path"]
+    for attempt in range(1, 4):
+        clock += 120 if attempt < 3 else 900
+        os.utime(frame_path, (clock, clock))
+        plugin.generate_image(settings, _BambuDeviceConfig()).close()
+        cached = plugin._read_cache(path)
+        assert cached["fetched_at"] == reports[-1]
+        assert len(reports) == (1 if attempt < 3 else 2)
+        status = cached["status"]
+        assert status["progress"] == 42
+        assert status["camera_updated_at"] == "21:21"
+        assert status["camera_captured_at"] == first["fetched_at"]
+        assert status["camera_timeout_count"] == status["camera_failure_count"] == attempt
+        assert status["camera_waiting"] is (attempt == 3)
+    clock += 60
+    plugin.generate_image(settings, _BambuDeviceConfig()).close()
+    final = plugin._read_cache(path)
+    assert final["fetched_at"] == reports[-1] < clock
+    assert final["status"]["camera_captured_at"] == clock
+    assert final["status"]["camera_timeout_count"] == 0
+    assert not final["status"].get("camera_error")
+
+
+def test_camera_socket_timeout_is_not_an_invalid_jpeg():
+    class SlowCamera:
+        def settimeout(self, value):
+            assert 0 < value <= 2
+
+        def recv(self, _size):
+            raise TimeoutError("timeout")
+
+    with pytest.raises(TimeoutError):
+        bambu_module.BambuCameraClient("192.0.2.5", 6000, "secret", 2)._read_jpeg(SlowCamera())
+
+
+@pytest.mark.parametrize("cancel", (False, True))
+def test_failed_camera_publish_closes_decoder_and_keeps_previous_frame(tmp_path, monkeypatch, cancel):
+    plugin = _plugin(tmp_path)
+    old = Path(plugin._camera_file("192.0.2.10", "SERIAL"))
+    original = _jpeg_bytes()
+    old.write_bytes(original)
+    decoded = Image.new("RGB", (8, 8))
+    monkeypatch.setattr(bambu_module.BambuCameraClient, "capture_frame", lambda _self: b"candidate")
+    monkeypatch.setattr(bambu_module, "safe_open_image", lambda *_a, **_kw: decoded)
+
+    def fail(*_args, **_kw):
+        if cancel:
+            raise bambu_module.TaskCancelled("stop")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bambu_module, "atomic_write_bytes", fail)
+    status = {"serial": "SERIAL"}
+    if cancel:
+        with pytest.raises(bambu_module.TaskCancelled):
+            plugin._attach_camera_frame(status, "192.0.2.10", 6000, "secret", 3)
+    else:
+        plugin._attach_camera_frame(status, "192.0.2.10", 6000, "secret", 3)
+        assert status["camera_stale"] and status["camera_timeout_count"] == 0
+    assert old.read_bytes() == original
+    with pytest.raises(ValueError, match="closed"):
+        decoded.getpixel((0, 0))
+
+
 def _failing_camera(monkeypatch):
     class FailingCameraClient:
         def __init__(self, *args):

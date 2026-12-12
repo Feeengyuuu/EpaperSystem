@@ -212,6 +212,36 @@ def test_resting_cache_past_its_poll_window_redraws_as_stale(tmp_path, monkeypat
     assert image.info["inkypi_skip_cache"] is True
 
 
+def test_bridge_success_and_sample_time_are_distinct_and_logged_only_on_valid_responses(
+    tmp_path, monkeypatch, caplog
+):
+    now = NOW
+    plugin = _plugin(tmp_path)
+    client = FakeHttpClient(_summary(freshness="stale_cache", connectivity="asleep"))
+    monkeypatch.setattr(vehicle_module.time, "time", lambda: now)
+    monkeypatch.setattr(vehicle_module, "get_http_client", lambda: client)
+    rendered = _capture_rendered(monkeypatch, plugin)
+    with caplog.at_level("INFO", logger=vehicle_module.__name__):
+        plugin.generate_image({"cacheSeconds": 900}, DeviceConfig()).close()
+        now += 100
+        plugin.generate_image({"cacheSeconds": 900}, DeviceConfig()).close()
+        now += 900
+        client.error = OSError("not connected")
+        plugin.generate_image({"cacheSeconds": 900}, DeviceConfig()).close()
+        now += 20
+        client.error = None
+        client.payload = _summary()
+        client.payload["served_at"] = "2026-08-05T20:17:00Z"
+        client.payload["snapshot"]["captured_at"] = "2026-08-05T20:16:55Z"
+        plugin.generate_image({"cacheSeconds": 900}, DeviceConfig()).close()
+    assert len(client.calls) == 3
+    assert [s["snapshot"]["age_seconds"] for s in rendered] == [5, 105, 1005, 5]
+    assert caplog.text.count("bridge_success_at=") == 2
+    assert "bridge_success_at=2026-08-05T20:00:00Z sample_at=2026-08-05T19:59:55Z" in caplog.text
+    assert "bridge_success_at=2026-08-05T20:17:00Z sample_at=2026-08-05T20:16:55Z" in caplog.text
+    assert "bridge-token" not in caplog.text
+
+
 def test_resting_status_for_same_snapshot_renews_the_poll_deadline(tmp_path, monkeypatch):
     now = _epoch("2026-08-05T20:15:00+00:00")
     plugin = _plugin(tmp_path)

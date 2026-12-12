@@ -1854,7 +1854,8 @@ def test_new_usable_stale_snapshot_replaces_expired_local_cache(tmp_path, monkey
     assert cached["summary"]["vehicle"]["display_name"] == "Current vehicle"
 
 
-def test_same_expired_snapshot_cannot_be_revived_by_reset_bridge_age(tmp_path, monkeypatch):
+@pytest.mark.parametrize("freshness", ["stale_cache", "fresh_cache", "live"])
+def test_same_expired_snapshot_cannot_be_revived_by_reset_bridge_age(tmp_path, monkeypatch, freshness):
     now = datetime.fromisoformat("2026-08-06T20:00:00+00:00").timestamp()
     plugin = _plugin(tmp_path)
     original = _summary(freshness="stale_cache", connectivity="offline")
@@ -1862,6 +1863,7 @@ def test_same_expired_snapshot_cannot_be_revived_by_reset_bridge_age(tmp_path, m
     original_bytes = plugin._cache_file().read_bytes()
     replay = deepcopy(original)
     replay["served_at"] = "2026-08-06T20:00:00Z"
+    replay["snapshot"]["freshness"] = freshness
     replay["snapshot"]["vehicle_connectivity"] = "unavailable"
     client = FakeHttpClient(replay)
     monkeypatch.setattr(vehicle_module.time, "time", lambda: now)
