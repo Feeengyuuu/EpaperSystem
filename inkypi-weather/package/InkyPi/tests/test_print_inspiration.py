@@ -253,6 +253,56 @@ def test_the_plugin_keeps_its_lists_and_reads_them_back_offline(monkeypatch, tmp
     assert calls == [] and offline["week"][0]["summary"] and offline["classics"][0]["name"] == "Trend 0"
 
 
+def test_slow_details_leave_time_for_a_cover_and_the_page(monkeypatch, tmp_path):
+    from plugins.print_inspiration import print_inspiration as module
+
+    clock = [0.0]
+    asks = []
+    context = TaskContext.never_cancelled(deadline_monotonic=module.TASK_SECONDS, clock=lambda: clock[0])
+    pool = [sources.normalize_hit(hit(str(1000 + index), f"Trend {index}")) for index in range(8)]
+    monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_pool", lambda ctx: {"models": pool})
+    monkeypatch.setattr(sources, "fetch_classics", lambda ctx: {"models": pool[:3]})
+
+    def slow(model_id, child):
+        asks.append((model_id, child.remaining_seconds()))
+        clock[0] += child.remaining_seconds()
+        child.raise_if_cancelled()
+
+    monkeypatch.setattr(sources, "fetch_details", slow)
+    plugin = PrintInspiration({"id": "print_inspiration"})
+    result = plugin._payload({}, NOW, allow_network=True, context=context)
+    assert result["week"][0]["id"] == "1000" and result["classics"]
+    assert context.remaining_seconds() >= 11
+    assert [key for key, _ in asks] == ["1000", "1001", "1002", "1003"]
+    assert asks[-1][1] == 8
+
+
+def test_cancel_during_later_picture_closes_the_lead_and_avoids_duplicate_downloads(monkeypatch, tmp_path):
+    from plugins.print_inspiration import print_inspiration as module
+    from runtime.refresh_contracts import TaskCancelled
+
+    calls = []
+    lead = Image.new("RGB", (8, 8))
+    monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
+
+    def load(urls, *args, **kwargs):
+        calls.append((urls[0], kwargs.get("render_reserve_seconds")))
+        if len(calls) == 1:
+            return {urls[0]: lead}
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(module, "load_thumbnails", load)
+    plugin = PrintInspiration({"id": "print_inspiration"})
+    payload = {"week": [{"image": "one"}, {"image": "one"}], "makes": [{"image_small": "row"}], "classics": []}
+    with pytest.raises(TaskCancelled):
+        plugin._images(payload, allow_network=True, context=TaskContext.never_cancelled(
+            deadline_monotonic=time.monotonic() + 40))
+    with pytest.raises(ValueError, match="closed"):
+        lead.load()
+    assert calls == [("one", 4), ("row", 4)]
+
+
 def test_the_lists_the_previous_release_kept_still_show_before_the_first_refresh(monkeypatch, tmp_path):
     """The page's turn can come after an update and before its next refresh; the lists kept under
     the previous cache schema read the same, so it shows them instead of "MakerWorld 暂不可用"."""

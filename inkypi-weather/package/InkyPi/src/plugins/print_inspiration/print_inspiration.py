@@ -20,7 +20,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskContext
 from utils.app_utils import coerce_bool, get_available_font_names
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
-from utils.remote_thumbnails import load_thumbnails
+from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 
 from . import render, sources
 
@@ -33,6 +33,8 @@ CACHE_READS = (2,)
 CACHE_BUDGET = CacheBudget(14 * 86400, 32, 2 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 55
+RENDER_RESERVE_SECONDS = 4
+COVER_RESERVE_SECONDS = 7
 # MakerWorld's hot ranking moves through the day: a reading stands for three hours; the all-time
 # classics barely move and a lead's page changes little once it is read.
 FRESH_SECONDS = 3 * 3600
@@ -78,10 +80,11 @@ class PrintInspiration(BasePlugin):
     def _payload(self, settings, now, *, allow_network, context):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=256 * 1024,
-                          checkpoint=_checkpoint, also_reads=CACHE_READS)
+                          checkpoint=_checkpoint, also_reads=CACHE_READS,
+                          reserve_seconds=COVER_RESERVE_SECONDS + RENDER_RESERVE_SECONDS)
 
-        def load(source):
-            return book.load(source, now, allow_network=allow_network, context=context, force=force)
+        def load(source, *, group=None):
+            return book.load(source, now, allow_network=allow_network, context=context, force=force, group=group)
 
         pool = load(Source("makerworld-pool", {"order": sources.POOL[0], "limit": sources.POOL[1]},
                            sources.fetch_pool, fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
@@ -95,8 +98,9 @@ class PrintInspiration(BasePlugin):
             found = load(Source(f"makerworld-design-{model['id']}", {"id": model["id"]},
                                 lambda ctx, model_id=model["id"]: sources.fetch_details(model_id, ctx),
                                 fresh_seconds=DETAILS_FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
-                                validate=sources.valid_details, timeout_seconds=12))
+                                validate=sources.valid_details, timeout_seconds=12), group="details")
             details[model["id"]] = (found.get("data") or {}).get("details") or {}
+        book.log_summary(PLUGIN_ID, context)
         # The all-time list is long; the page shows this turn's three of it.
         shown = sources.classics_turn((classics.get("data") or {}).get("models") or [], now)
         lists = sources.lists(models, shown, details)
@@ -132,10 +136,12 @@ class PrintInspiration(BasePlugin):
         under its model's first picture URL though it may come from a later one (an old upload can have
         no thumbnail), and each shown model's maker's avatar."""
         common = {"cached_only": not allow_network, "http": get_http_client(), "context": context,
-                  "safe_url": sources.safe_image_url, "user_agent": sources.USER_AGENT}
-        images = {}
+                  "safe_url": sources.safe_image_url, "user_agent": sources.USER_AGENT,
+                  "render_reserve_seconds": RENDER_RESERVE_SECONDS}
 
         def first(model, urls_key, key, directory, pixels):
+            if model.get(key) in images:
+                return
             for url in model.get(urls_key) or [model.get(key)]:
                 if not url:
                     continue
@@ -146,17 +152,18 @@ class PrintInspiration(BasePlugin):
 
         week = payload["week"][:render.CARDS + 1]
         rows = payload["makes"][:render.MAKES_ROWS] + payload["classics"][:render.CLASSIC_ROWS]
-        for model in rows:
-            first(model, "pictures_small", "image_small", "small", SMALL_PICTURE_PIXELS)
-        for model in week:
-            first(model, "pictures", "image", "pictures", PICTURE_PIXELS)
-        # Every shown model's maker, by their avatar (64 px; one maker may stand on several rows).
-        avatars = list(dict.fromkeys(model["avatar"] for model in week + rows if model.get("avatar")))
-        images.update(load_thumbnails(avatars, self._cache_subdir("avatars"), size=AVATAR_PIXELS, **common))
-        # The lead's next pictures, small, in the column beside its cover.
-        gallery = [url for model in week[:1] for url in model.get("gallery") or []]
-        if gallery:
-            images.update(load_thumbnails(gallery, self._cache_subdir("small"), size=SMALL_PICTURE_PIXELS, **common))
+        with collect_thumbnails() as images:
+            # Make the lead the first use of the time left by the optional design details.
+            for model in week:
+                first(model, "pictures", "image", "pictures", PICTURE_PIXELS)
+            for model in rows:
+                first(model, "pictures_small", "image_small", "small", SMALL_PICTURE_PIXELS)
+            avatars = list(dict.fromkeys(model["avatar"] for model in week + rows
+                                         if model.get("avatar") and model["avatar"] not in images))
+            images.update(load_thumbnails(avatars, self._cache_subdir("avatars"), size=AVATAR_PIXELS, **common))
+            gallery = [url for model in week[:1] for url in model.get("gallery") or [] if url not in images]
+            if gallery:
+                images.update(load_thumbnails(gallery, self._cache_subdir("small"), size=SMALL_PICTURE_PIXELS, **common))
         return images
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):

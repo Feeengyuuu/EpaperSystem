@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from plugins.ai_papers import render, sources, translate  # noqa: E402
 from runtime.refresh_contracts import TaskContext  # noqa: E402
 
+
 def test_cancelled_translation_closes_every_thumbnail(monkeypatch):
     from plugins.ai_papers.ai_papers import AiPapers
     from runtime.refresh_contracts import TaskCancelled
@@ -480,6 +481,76 @@ def test_a_page_without_figures_is_logged_and_read_again_after_two_days(monkeypa
     assert len(asked) == 2 and found == ["https://arxiv.org/html/2610.00001v1/x1.png"]
     # A page's figures do not change: they are kept for thirty days.
     assert figures(NOW + timedelta(days=20)) == found and len(asked) == 2
+
+
+def test_slow_optional_figure_lookups_leave_the_ranked_papers_and_time_to_draw(monkeypatch, tmp_path):
+    from plugins.ai_papers import ai_papers
+
+    clock = [0.0]
+    context = TaskContext.never_cancelled(deadline_monotonic=55, clock=lambda: clock[0])
+    monkeypatch.setenv("AI_PAPERS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_day", lambda day, context: {
+        "day": day, "papers": [sources.normalize_paper(_raw(f"2610.0000{n}", f"P{n}", n), day)
+                               for n in range(1, 6)]})
+
+    def late(_paper_id, child):
+        clock[0] = child.deadline_monotonic
+        child.raise_if_cancelled()
+
+    monkeypatch.setattr(sources, "fetch_arxiv_figure", late)
+    monkeypatch.setattr(sources, "fetch_repos", late)
+    plugin = ai_papers.AiPapers({"id": "ai_papers"})
+    result = plugin._payload({}, NOW, allow_network=True, context=context)
+    assert len(result["papers"]) == 5
+    assert context.remaining_seconds() >= 11
+
+
+def test_cancelled_avatar_closes_the_previous_figure_even_when_two_papers_share_it(monkeypatch, tmp_path):
+    from plugins.ai_papers import ai_papers
+    from runtime.refresh_contracts import TaskCancelled
+
+    monkeypatch.setenv("AI_PAPERS_CACHE_DIR", str(tmp_path))
+    picture = Image.new("RGB", (8, 8))
+    calls = []
+
+    def download(urls, *args, **kwargs):
+        calls.append(urls)
+        if AVATAR in urls:
+            raise TaskCancelled("stop")
+        return {urls[0]: picture}
+
+    monkeypatch.setattr(ai_papers, "load_thumbnails", download)
+    papers = [{"image": "shared", "org_avatar": AVATAR}, {"image": "shared"}]
+    with pytest.raises(TaskCancelled):
+        ai_papers.AiPapers({"id": "ai_papers"})._images(
+            {"papers": papers}, allow_network=True, context=_context())
+    with pytest.raises(ValueError, match="closed"):
+        picture.load()
+    assert calls == [["shared"], [AVATAR]]
+
+
+def test_a_late_figure_leaves_render_time_and_is_not_blacklisted_as_a_bad_image(monkeypatch, tmp_path):
+    from plugins.ai_papers import ai_papers
+    from plugins.ai_papers.misses import Misses
+
+    monkeypatch.setenv("AI_PAPERS_CACHE_DIR", str(tmp_path))
+    plugin = ai_papers.AiPapers({"id": "ai_papers"})
+    clock = [0.0]
+    context = TaskContext.never_cancelled(deadline_monotonic=55, clock=lambda: clock[0])
+    url = "https://arxiv.org/html/2610.00001v1/x1.png"
+    payload = {"papers": [{"image": url}]}
+    content = BytesIO()
+    Image.new("RGB", (32, 32)).save(content, format="PNG")
+
+    def late(_method, _url, **kwargs):
+        clock[0] = kwargs["context"].deadline_monotonic
+        return SimpleNamespace(data=content.getvalue())
+
+    monkeypatch.setattr(ai_papers, "get_http_client", lambda: SimpleNamespace(request_bytes=late))
+    misses = Misses(tmp_path / "misses.json", NOW)
+    assert plugin._images(payload, allow_network=True, context=context, misses=misses) == {}
+    assert not misses.blocked(url)
+    assert context.remaining_seconds() == 4
 
 
 def test_a_picture_that_cannot_be_used_is_not_downloaded_again_for_a_day(monkeypatch, tmp_path):

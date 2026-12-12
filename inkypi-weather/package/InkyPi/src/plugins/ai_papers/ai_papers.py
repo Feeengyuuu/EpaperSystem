@@ -18,7 +18,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskContext
 from utils.app_utils import coerce_bool, get_available_font_names
 from utils.cache_manager import CacheBudget
 from utils.http_client import HttpStatusError, get_http_client
-from utils.remote_thumbnails import load_thumbnails
+from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 
 from . import render, sources, translate
 from .misses import Misses, WatchedDownloads, is_gone, page_key
@@ -30,6 +30,8 @@ CACHE_SCHEMA = 1
 CACHE_BUDGET = CacheBudget(14 * 86400, 64, 4 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 55
+RENDER_RESERVE_SECONDS = 4
+PICTURE_RESERVE_SECONDS = 7
 # A day's list fills through the day and its votes keep coming; a reading stands for an hour.
 FRESH_SECONDS = 60 * 60
 USABLE_SECONDS = 3 * 86400
@@ -108,7 +110,7 @@ class AiPapers(BasePlugin):
     def _payload(self, settings, now, *, allow_network, context, misses=None):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=512 * 1024,
-                          checkpoint=_checkpoint)
+                          checkpoint=_checkpoint, reserve_seconds=PICTURE_RESERVE_SECONDS + RENDER_RESERVE_SECONDS)
         # The latest days with papers, newest first: a weekend's empty lists are passed over.
         results, listed = [], []
         for day in sources.list_days(now):
@@ -139,6 +141,7 @@ class AiPapers(BasePlugin):
                                    validate=sources.valid_repos, timeout_seconds=10),
                             now, allow_network=allow_network, context=context)
             lead["hub"] = hub.get("data") or None
+        book.log_summary(PLUGIN_ID, context)
         return {"papers": papers, "days": [(result.get("data") or {}).get("day") for result in listed],
                 "states": [result.get("state") for result in results],
                 "provenance": combined_provenance(results)}
@@ -171,24 +174,31 @@ class AiPapers(BasePlugin):
         downloaded but could not be used, is not downloaded again for a day."""
         papers = payload["papers"]
         common = {"cached_only": not allow_network, "http": get_http_client(), "context": context,
-                  "safe_url": sources.safe_image_url, "user_agent": sources.USER_AGENT}
+                  "safe_url": sources.safe_image_url, "user_agent": sources.USER_AGENT,
+                  "render_reserve_seconds": RENDER_RESERVE_SECONDS}
         watched = WatchedDownloads(common["http"])
-        stills = {}
-        for paper in papers[:PICTURED]:
-            for url in render.picture_urls(paper):
-                if misses is not None and misses.blocked(url):
-                    continue
-                watched.downloaded = watched.refused = False
-                found = load_thumbnails([url], self._cache_subdir("stills"), size=STILL_PIXELS,
-                                        max_bytes=STILL_MAX_BYTES, **{**common, "http": watched})
-                if found:
-                    stills.update(found)
-                    break
-                if misses is not None and (watched.refused or watched.downloaded):
-                    misses.remember(url)
-        avatars = load_thumbnails([paper["org_avatar"] for paper in papers if paper.get("org_avatar")],
-                                  self._cache_subdir("avatars"), size=AVATAR_PIXELS, keep_alpha=True, **common)
-        return {**stills, **avatars}
+        with collect_thumbnails() as images:
+            for paper in papers[:PICTURED]:
+                for url in render.picture_urls(paper):
+                    if url in images:
+                        break
+                    if misses is not None and misses.blocked(url):
+                        continue
+                    watched.downloaded = watched.refused = False
+                    found = load_thumbnails([url], self._cache_subdir("stills"), size=STILL_PIXELS,
+                                            max_bytes=STILL_MAX_BYTES, **{**common, "http": watched})
+                    if found:
+                        images.update(found)
+                        break
+                    # A late response can miss the drawing deadline even if it was a good image.
+                    if (misses is not None and (watched.refused or watched.downloaded)
+                            and context.remaining_seconds() > RENDER_RESERVE_SECONDS):
+                        misses.remember(url)
+            avatars = [paper["org_avatar"] for paper in papers
+                       if paper.get("org_avatar") and paper["org_avatar"] not in images]
+            images.update(load_thumbnails(avatars, self._cache_subdir("avatars"), size=AVATAR_PIXELS,
+                                          keep_alpha=True, **common))
+        return images
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(settings, device_config, theme_render_only=True,
