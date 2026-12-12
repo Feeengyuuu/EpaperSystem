@@ -828,6 +828,32 @@ def _inked(page, box, paper):
     return area.width * area.height - difference.histogram()[0]
 
 
+def test_old_rows_keep_their_own_clocks_beside_live_feeds(monkeypatch, tmp_path, caplog):
+    _stub(monkeypatch, tmp_path)
+    plugin = OutsideNow({"id": "outside_now"})
+    with caplog.at_level("INFO"):
+        payload = plugin._payload({}, NOW, allow_network=True, context=_context())
+    for group in ("matches", "radio", "inspections"):
+        assert f"group={group} " in caplog.text
+    for result in (payload["matches"]["bwf"], payload["radio"]["kexp"]):
+        result.update(state="stale_cache", fetched_at=(NOW - timedelta(minutes=10)).isoformat())
+    payload["inspections"].update(state="stale_cache", fetched_at=(NOW - timedelta(days=1)).isoformat())
+    model = plugin._model(payload, NOW)
+    states = {(m["competition"], m["bucket"]): render.match_state(m, NOW) for m in model["matches"]}
+    assert states["bwf", "live"] == "缓存 16:25"
+    assert states["cba", "soon"] == "明天 03:35"
+    play = model["plays"]["kexp"]
+    assert not sources.on_air(play, NOW)
+    assert render.station_line(play).startswith("缓存 16:25")
+    assert not render.station_line(model["plays"]["bbc6"]).startswith("缓存")
+    assert "cache_label" not in payload["radio"]["kexp"]["data"]
+    assert render.inspection_line(model["inspections"], model["inspection_status"]).startswith("缓存 昨天 16:35")
+    payload["inspections"].update(state="unavailable", data={})
+    assert plugin._model(payload, NOW)["inspection_status"] == "暂无数据"
+    with render.render_page((800, 480), model, {"themeMode": "day"}, NOW, {}) as image:
+        assert image.size == (800, 480)
+
+
 def test_the_whole_page_draws_five_blocks_from_stubbed_sources(monkeypatch, tmp_path):
     feeds, pictures = _stub(monkeypatch, tmp_path)
     plugin = OutsideNow({"id": "outside_now"})
@@ -893,7 +919,8 @@ def test_one_failing_block_leaves_the_others_alone(monkeypatch, tmp_path):
     assert [result["state"] for result in drawn.payload["results"]] == ["unavailable", "live", "live", "live"]
 
 
-def test_a_cached_redraw_shows_the_same_page_without_the_network(monkeypatch, tmp_path):
+@pytest.mark.parametrize("minutes", (2, 5))
+def test_a_cached_redraw_shows_the_same_page_without_the_network(monkeypatch, tmp_path, minutes):
     feeds, pictures = _stub(monkeypatch, tmp_path)
     plugin = OutsideNow({"id": "outside_now"})
     first = _draw(plugin)
@@ -901,13 +928,41 @@ def test_a_cached_redraw_shows_the_same_page_without_the_network(monkeypatch, tm
     pictures.calls.clear()
     feeds.failing = pictures.failing = True
 
-    again = _draw(plugin, network=False, now=NOW + timedelta(minutes=5), slot=SLOT + 1)
+    again = _draw(plugin, network=False, now=NOW + timedelta(minutes=minutes), slot=SLOT + 1)
 
     assert feeds.calls == [] and pictures.calls == []
     assert [frame["view"]["id"] for frame in again.frames] == [frame["view"]["id"] for frame in first.frames]
-    assert set(again.images) == set(first.images)
+    # Once radio expires (3 minutes), its rows show the last reading without a live cover.
+    expired = {play.get("cover") for play in first.model["plays"].values()} if minutes == 5 else set()
+    assert set(again.images) == set(first.images) - expired
+    assert bool(again.model["plays"]["kexp"]["cache_label"]) == (minutes == 5)
     assert [row["id"] for row in again.model["matches"]] == [row["id"] for row in first.model["matches"]]
     assert _inked(again.page, render.WINDOW, (255, 255, 255)) > 20000
+
+
+@pytest.mark.parametrize("frames", (True, False))
+def test_cancel_during_second_batch_closes_the_first_picture(monkeypatch, tmp_path, frames):
+    _stub(monkeypatch, tmp_path)
+    plugin = OutsideNow({"id": "outside_now"})
+    first = Image.new("RGB", (10, 10))
+    results = iter([{"slot": SLOT, "taken": NOW.isoformat()} if frames else {"a": first}])
+
+    def fetch(*_a, **_kw):
+        item = next(results, None)
+        if item is None:
+            raise outside_now.TaskCancelled("stopped")
+        return item
+
+    monkeypatch.setattr(plugin, "_fetch_frame", fetch)
+    monkeypatch.setattr(plugin, "_open_frame", lambda *_a: first)
+    monkeypatch.setattr(outside_now, "load_thumbnails", fetch)
+    with pytest.raises(outside_now.TaskCancelled):
+        if frames:
+            plugin._frames(NOW, SLOT, allow_network=True, context=_context())
+        else:
+            plugin._images({"matches": []}, NOW, allow_network=True, context=_context())
+    with pytest.raises(ValueError, match="closed"):
+        first.getpixel((0, 0))
 
 
 def test_a_bad_frame_gives_way_to_the_next_view_and_the_last_good_one_stands_in(monkeypatch, tmp_path):

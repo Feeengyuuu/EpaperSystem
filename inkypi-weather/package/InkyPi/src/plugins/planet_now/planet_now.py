@@ -6,13 +6,14 @@ import logging
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import FRESH_CACHE, Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import FRESH_CACHE, LIVE, STALE_CACHE, UNAVAILABLE, Source, SourceBook
+from plugins.base_plugin.source_book import combined_provenance, parse_utc
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.app_utils import coerce_bool, get_available_font_names
-from utils.cache_manager import CacheBudget
+from utils.cache_manager import CacheBudget, CacheError
 from utils.http_client import get_http_client
 from utils.remote_thumbnails import load_thumbnails
 
@@ -51,6 +52,36 @@ def _checkpoint(context):
     validator = current_instance_identity_validator()
     if identity is not None and validator is not None and not validator(identity):
         raise TaskCancelled("Planet Now instance changed during refresh")
+
+
+def _record_photo_health(book, payload, now, context):
+    """Only provider attempts affect the streak. Redraws, skipped fetches and thumbnail hits do not."""
+    attempts = {name: payload[name] for name in ("earth_photo", "mars")
+                if payload[name].get("state") in (LIVE, STALE_CACHE, UNAVAILABLE)
+                and payload[name].get("error") not in ("deadline_budget", "no_cache")}
+    if not attempts:
+        return
+    spec = Source("photo_health", {"v": 1}, None, fresh_seconds=0, usable_seconds=30 * DAY)
+    status = (book.read(spec) or {}).get("data") or {}
+    for name, result in attempts.items():
+        old = status.get(name)
+        old = old if isinstance(old, dict) else {}
+        count = old.get("consecutive_failures")
+        count = count if type(count) is int and count >= 0 else 0
+        last = result.get("fetched_at") or old.get("last_success_at")
+        success = result["state"] == LIVE
+        status[name] = {"consecutive_failures": 0 if success else count + 1,
+                        "last_success_at": last if parse_utc(last) else None,
+                        "last_error": "" if success else result.get("error") or "unknown"}
+        logger.info("Planet Now feed=%s consecutive_failures=%d last_success_at=%s last_error=%s",
+                    name, status[name]["consecutive_failures"], status[name]["last_success_at"],
+                    status[name]["last_error"] or "-")
+    _checkpoint(context)
+    try:
+        book.write(spec, {"schema": book.schema, "identity": dict(spec.identity),
+                          "fetched_at": now.isoformat(), "data": status})
+    except (OSError, ValueError, CacheError) as exc:
+        logger.warning("Planet Now photo status unavailable (%s)", type(exc).__name__)
 
 
 def _earth_thumbnail(url, directory, *, allow_network, context):
@@ -156,10 +187,13 @@ class PlanetNow(BasePlugin):
         # Where the station is at this drawing, live or from the cache alike.
         payload["iss"] = {**payload["iss"], "data": sources.iss_position(elements, now) if elements else {}}
         old_mars = payload["mars"]["data"] or {}
-        if allow_network and old_mars.get("image") and not isinstance(old_mars.get("photos"), list):
+        if (allow_network and payload["mars"].get("state") == FRESH_CACHE
+                and old_mars.get("image") and not isinstance(old_mars.get("photos"), list)):
             # Upgrade an existing single-photo cache on the next real refresh,
             # keeping SourceBook's old-photo fallback if NASA is unavailable.
             payload["mars"] = load_mars(upgrade=True)
+        if allow_network:
+            _record_photo_health(book, payload, now, context)
         trends = (payload["trends"]["data"] or {}).get("items") or []
         wiki = (payload["wiki"]["data"] or {}).get("articles") or []
         small = [item.get("picture") for item in trends[:5]]
@@ -218,6 +252,8 @@ class PlanetNow(BasePlugin):
                                  else "epic")
         payload["provenance"] = combined_provenance([payload[name] for name in CORE_FEEDS])
         available = [photo for photo in photos[:3] if isinstance(photo, dict) and photo.get("image") in images]
+        if allow_network:
+            logger.info("Planet Now pictures available earth=%s mars=%d", earth_photo in images, len(available))
         # The Earth image of the day shares the photo slot with Mars, one turn in the rotation, once
         # its picture is at hand.
         turns = len(available) + (1 if earth_photo in images else 0)

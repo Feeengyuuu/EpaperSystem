@@ -789,6 +789,8 @@ def valid_play(data):
 def on_air(play, now):
     """True while ``play`` is what its station has on: a track for NOW_SECONDS after it began, a
     show until it ends."""
+    if play.get("cache_label"):
+        return False
     played = parse_time(play.get("played_at"))
     if played is None:
         return False

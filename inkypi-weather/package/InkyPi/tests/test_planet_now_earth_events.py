@@ -181,6 +181,38 @@ def test_a_failed_refresh_keeps_the_last_good_copy_and_never_fails_the_page(monk
     assert render.render_page((800, 480), gone, {}, NOW, {}).size == (800, 480)
 
 
+def test_optional_photo_failures_are_counted_per_attempt_and_reset_independently(monkeypatch, tmp_path):
+    failing = False
+
+    def earth(_ctx):
+        if failing:
+            raise TimeoutError("private URL must not enter status")
+        return sources.parse_earth_photo(EARTH_OBSERVATORY)
+
+    mars = {"image": "https://mars.nasa.gov/a.jpg"}
+    plugin = _plugin(monkeypatch, tmp_path, {"fetch_earth_photo": earth,
+                                             "fetch_mars": lambda ctx: {**mars, "photos": [mars]}})
+    original, _ = plugin._refresh({}, NOW, allow_network=True, context=_context())
+    path = next(plugin._book().directory.glob("photo_health-*.json"))
+    failing = True
+    for i in range(1, 4):
+        now = NOW + timedelta(hours=7 * i)
+        result, _ = plugin._refresh({}, now, allow_network=True, context=_context())
+        status = json.loads(path.read_text("utf-8"))["data"]
+        assert status["earth_photo"] == {"last_success_at": original["earth_photo"]["fetched_at"],
+                                         "consecutive_failures": i, "last_error": "TimeoutError"}
+        assert status["mars"]["consecutive_failures"] == 0
+        assert status["mars"]["last_success_at"] == result["mars"]["fetched_at"]
+        assert result["provenance"] == original["provenance"]
+    before = path.read_bytes()
+    plugin._refresh({"forceRefresh": True}, now, allow_network=False, context=_context())
+    assert before == path.read_bytes()
+    failing = False
+    recovered, _ = plugin._refresh({"forceRefresh": True}, now, allow_network=True, context=_context())
+    assert json.loads(path.read_text("utf-8"))["data"]["earth_photo"] == {
+        "last_success_at": recovered["earth_photo"]["fetched_at"], "consecutive_failures": 0, "last_error": ""}
+
+
 def test_a_theme_redraw_reads_the_caches_and_never_asks_a_provider(monkeypatch, tmp_path):
     calls = []
     fetchers = {"fetch_earth_photo": lambda *_args: calls.append("earth_photo") or {}}

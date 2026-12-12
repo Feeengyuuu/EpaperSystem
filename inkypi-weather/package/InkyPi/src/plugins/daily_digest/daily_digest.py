@@ -24,7 +24,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskContext
 from utils.app_utils import coerce_bool, get_available_font_names
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
-from utils.remote_thumbnails import load_thumbnails
+from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 
 from . import render, sources
 
@@ -189,37 +189,38 @@ class DailyDigest(BasePlugin):
         posters = [item.get("poster") for key in ("showing", "us_tv")
                    for item in ((payload[key].get("data") or {}).get("items") or [])[:render.MEDIA_ROWS]]
         directory = self._cache_subdir("art")
-        art = load_thumbnails([url for url in covers if url], directory, cached_only=not allow_network,
-                              size=COVER_PIXELS, budget=ART_BUDGET, safe_url=sources.safe_music_image, **options)
-        art.update(load_thumbnails([url for url in posters if url], directory, cached_only=not allow_network,
-                                   size=POSTER_PIXELS, budget=ART_BUDGET, safe_url=sources.safe_douban_image,
-                                   headers={"Referer": sources.DOUBAN_REFERER}, **options))
+        with collect_thumbnails() as art:
+            art.update(load_thumbnails([url for url in covers if url], directory, cached_only=not allow_network,
+                                       size=COVER_PIXELS, budget=ART_BUDGET, safe_url=sources.safe_music_image, **options))
+            art.update(load_thumbnails([url for url in posters if url], directory, cached_only=not allow_network,
+                                       size=POSTER_PIXELS, budget=ART_BUDGET, safe_url=sources.safe_douban_image,
+                                       headers={"Referer": sources.DOUBAN_REFERER}, **options))
         return art
 
     def _images(self, payload, now, now_epoch, *, allow_network, context):
         options = {"http": get_http_client(), "context": context, "user_agent": sources.USER_AGENT,
                    "render_reserve_seconds": 4}
         today = now.date()
-        images = {}
-        sun, stamp = self._sun(now_epoch, allow_network=allow_network, context=context, options=options)
-        if sun is not None:
-            images["sun"] = sun
-        payload["sun_slot"] = stamp
-        name, picture = sources.space_pick(payload["webb"].get("data"), payload["hubble"].get("data"), today)
-        if picture:
-            found = load_thumbnails([picture["image"]], self._cache_subdir("space"), cached_only=not allow_network,
-                                    size=SPACE_PIXELS, budget=SPACE_BUDGET, safe_url=sources.safe_space_image,
-                                    **options)
-            if picture["image"] in found:
-                images["space"] = found[picture["image"]]
-        payload["space"] = {"name": name, **(picture or {})} if picture else None
-        images.update(self._art(payload, now, allow_network=allow_network, options=options))
-        comic = ((payload.get("xkcd") or {}).get("data") or {}).get("image")
-        if comic:
-            found = load_thumbnails([comic], self._cache_subdir("art"), cached_only=not allow_network,
-                                    size=COMIC_PIXELS, budget=ART_BUDGET, safe_url=sources.safe_xkcd_image, **options)
-            if comic in found:
-                images["xkcd"] = found[comic]
+        with collect_thumbnails() as images:
+            sun, stamp = self._sun(now_epoch, allow_network=allow_network, context=context, options=options)
+            if sun is not None:
+                images["sun"] = sun
+            payload["sun_slot"] = stamp
+            name, picture = sources.space_pick(payload["webb"].get("data"), payload["hubble"].get("data"), today)
+            if picture:
+                found = load_thumbnails([picture["image"]], self._cache_subdir("space"), cached_only=not allow_network,
+                                        size=SPACE_PIXELS, budget=SPACE_BUDGET, safe_url=sources.safe_space_image,
+                                        **options)
+                if picture["image"] in found:
+                    images["space"] = found[picture["image"]]
+            payload["space"] = {"name": name, **(picture or {})} if picture else None
+            images.update(self._art(payload, now, allow_network=allow_network, options=options))
+            comic = ((payload.get("xkcd") or {}).get("data") or {}).get("image")
+            if comic:
+                found = load_thumbnails([comic], self._cache_subdir("art"), cached_only=not allow_network,
+                                        size=COMIC_PIXELS, budget=ART_BUDGET, safe_url=sources.safe_xkcd_image, **options)
+                if comic in found:
+                    images["xkcd"] = found[comic]
         return images
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):

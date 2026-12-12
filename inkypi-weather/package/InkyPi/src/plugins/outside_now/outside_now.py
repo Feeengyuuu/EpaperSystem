@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from contextlib import ExitStack, closing
 from datetime import timezone
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -32,7 +33,7 @@ from utils.app_utils import coerce_bool, get_available_font_names
 from utils.atomic_file import atomic_write_json
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
 from utils.http_client import HttpClientError, get_http_client
-from utils.remote_thumbnails import load_thumbnails
+from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 from utils.safe_image import ImageLimits, safe_open_image
 
 from . import render, sources
@@ -129,12 +130,12 @@ class OutsideNow(BasePlugin):
             fresh, usable = FRESHNESS[kind]
             return book.load(Source(name, identity, fetch, fresh_seconds=fresh, usable_seconds=usable,
                                     validate=validate, timeout_seconds=timeout, min_remaining_seconds=3),
-                             now, allow_network=allow_network, context=context, force=force)
+                             now, allow_network=allow_network, context=context, force=force, group=kind)
 
-        return load
+        return load, book
 
     def _payload(self, settings, now, *, allow_network, context):
-        load = self._loader(settings, now, allow_network=allow_network, context=context)
+        load, book = self._loader(settings, now, allow_network=allow_network, context=context)
         pacific = now.astimezone(sources.PACIFIC)
         today = pacific.date()
         payload = {
@@ -166,12 +167,13 @@ class OutsideNow(BasePlugin):
         payload["results"] = [healthiest_result(list(payload["matches"].values())),
                               healthiest_result(list(payload["radio"].values())),
                               payload["eater"], payload["danger"]]
+        book.log_summary(PLUGIN_ID, context)
         return payload
 
     def _match_extras(self, settings, model, now, *, allow_network, context):
         """What the picked rows of 赛场 can be filled in with, asked only for those rows: the club
         games' records and scorers, and the players' portraits. Either failing leaves the rows plain."""
-        load = self._loader(settings, now, allow_network=allow_network, context=context)
+        load, book = self._loader(settings, now, allow_network=allow_network, context=context)
         asked = sources.detail_requests(model["matches"])
         if asked:
             result = load("match-details", "details", {"matches": asked},
@@ -183,6 +185,7 @@ class OutsideNow(BasePlugin):
                           lambda ctx: sources.fetch_heads(wanted, ctx), sources.valid_heads)
             model["heads"] = {player: url for player, url in ((result.get("data") or {}).get("heads") or {}).items()
                               if sources.safe_head(url)}
+        book.log_summary(PLUGIN_ID, context)
 
     # --- 湾区之窗's frames --------------------------------------------------------------------------
 
@@ -213,19 +216,19 @@ class OutsideNow(BasePlugin):
             response = http.request_bytes("GET", view["url"], **request)
             if view["kind"] == "alert" and urlsplit(str(response.url)).hostname != sources.ALERT_HOST:
                 raise ValueError("camera frame came from another host")
-            with safe_open_image(response.data, limits=FRAME_LIMITS) as source:
-                window = sources.view_window(source.convert("RGB"), view)
-            window.thumbnail(FRAME_PIXELS, Image.Resampling.LANCZOS)
-            taken = sources.frame_taken(view, response.url, response.headers)
-            age = (now - taken).total_seconds() if taken else 0
-            entry["fault"] = "old" if age > sources.FRAME_FRESH_SECONDS else sources.frame_fault(window)
-            if not entry["fault"]:
-                output = BytesIO()
-                window.save(output, format="JPEG", quality=88)
-                context.raise_if_cancelled()
-                cache_namespace_for_directory(directory, FRAME_BUDGET).put_bytes(f"{view['id']}.jpg", output.getvalue())
-                entry["taken"] = (taken or now).astimezone(timezone.utc).isoformat()
-            window.close()
+            with safe_open_image(response.data, limits=FRAME_LIMITS) as source, closing(source.convert("RGB")) as rgb:
+                window = sources.view_window(rgb, view)
+            with closing(window):
+                window.thumbnail(FRAME_PIXELS, Image.Resampling.LANCZOS)
+                taken = sources.frame_taken(view, response.url, response.headers)
+                age = (now - taken).total_seconds() if taken else 0
+                entry["fault"] = "old" if age > sources.FRAME_FRESH_SECONDS else sources.frame_fault(window)
+                if not entry["fault"]:
+                    output = BytesIO()
+                    window.save(output, format="JPEG", quality=88)
+                    context.raise_if_cancelled()
+                    cache_namespace_for_directory(directory, FRAME_BUDGET).put_bytes(f"{view['id']}.jpg", output.getvalue())
+                    entry["taken"] = (taken or now).astimezone(timezone.utc).isoformat()
         except TaskCancelled:
             raise
         except (HttpClientError, OSError, ValueError, RuntimeError) as exc:
@@ -267,40 +270,44 @@ class OutsideNow(BasePlugin):
             order = [by_id[name] for name in index["shown"] if name in by_id]
         http = get_http_client()
         frames, asked, changed = [], 0, False
-        for view in order:
-            if len(frames) >= FRAMES_SHOWN:
-                break
-            entry = index["frames"].get(view["id"]) or {}
-            if (allow_network and entry.get("slot") != slot and asked < FRAME_FETCHES
-                    and context.remaining_seconds() >= MIN_SECONDS_PER_FRAME):
-                asked += 1
-                entry = self._fetch_frame(view, directory, index, now, slot, http=http, context=context)
-                changed = True
-            if allow_network and (entry.get("slot") != slot or entry.get("fault")):
-                continue
-            image = self._open_frame(view, directory, entry)
-            if image is not None:
-                frames.append({"view": view, "image": image, "taken": entry.get("taken")})
-        if not frames:
-            # Nothing to show from now: the newest good view kept, with the time it was taken.
-            kept = sorted(((entry.get("taken") or "", name) for name, entry in index["frames"].items()
-                           if name in by_id and entry.get("taken")), reverse=True)
-            for _taken, name in kept:
-                image = self._open_frame(by_id[name], directory, index["frames"][name])
-                if image is not None:
-                    frames.append({"view": by_id[name], "image": image, "taken": index["frames"][name]["taken"]})
+        with ExitStack() as cleanup:
+            for view in order:
+                if len(frames) >= FRAMES_SHOWN:
                     break
-        for frame in frames:
-            taken = sources.parse_time(frame["taken"])
-            frame["live"] = taken is not None and (now - taken).total_seconds() <= sources.FRAME_FRESH_SECONDS
-        shown = [frame["view"]["id"] for frame in frames]
-        if allow_network and (changed or shown != index["shown"]):
-            index["shown"] = shown
-            index["frames"] = {name: entry for name, entry in index["frames"].items() if name in by_id}
-            try:
-                atomic_write_json(directory / "frames.json", index)
-            except OSError as exc:
-                logger.warning("窗外此刻 frame index not saved: %s", exc)
+                entry = index["frames"].get(view["id"]) or {}
+                if (allow_network and entry.get("slot") != slot and asked < FRAME_FETCHES
+                        and context.remaining_seconds() >= MIN_SECONDS_PER_FRAME):
+                    asked += 1
+                    entry = self._fetch_frame(view, directory, index, now, slot, http=http, context=context)
+                    changed = True
+                if allow_network and (entry.get("slot") != slot or entry.get("fault")):
+                    continue
+                image = self._open_frame(view, directory, entry)
+                if image is not None:
+                    cleanup.callback(image.close)
+                    frames.append({"view": view, "image": image, "taken": entry.get("taken")})
+            if not frames:
+                # Nothing to show from now: the newest good view kept, with the time it was taken.
+                kept = sorted(((entry.get("taken") or "", name) for name, entry in index["frames"].items()
+                               if name in by_id and entry.get("taken")), reverse=True)
+                for _taken, name in kept:
+                    image = self._open_frame(by_id[name], directory, index["frames"][name])
+                    if image is not None:
+                        cleanup.callback(image.close)
+                        frames.append({"view": by_id[name], "image": image, "taken": index["frames"][name]["taken"]})
+                        break
+            for frame in frames:
+                taken = sources.parse_time(frame["taken"])
+                frame["live"] = taken is not None and (now - taken).total_seconds() <= sources.FRAME_FRESH_SECONDS
+            shown = [frame["view"]["id"] for frame in frames]
+            if allow_network and (changed or shown != index["shown"]):
+                index["shown"] = shown
+                index["frames"] = {name: entry for name, entry in index["frames"].items() if name in by_id}
+                try:
+                    atomic_write_json(directory / "frames.json", index)
+                except OSError as exc:
+                    logger.warning("窗外此刻 frame index not saved: %s", exc)
+            cleanup.pop_all()
         return frames
 
     # --- pictures ------------------------------------------------------------------------------------
@@ -312,28 +319,29 @@ class OutsideNow(BasePlugin):
                    "cached_only": not allow_network}
         art = self._cache_subdir("art")
         badges = [match.get(side) for match in model["matches"] for side in ("home_badge", "away_badge")]
-        images = load_thumbnails([url for url in badges if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
-                                 keep_alpha=True, safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options)
-        scorers = [scorer.get("icon") for detail in model.get("details", {}).values()
-                   for scorer in (detail.get("scorers") or {}).values()]
-        images.update(load_thumbnails([url for url in scorers if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
-                                      safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
-        images.update(load_thumbnails(list(model.get("heads", {}).values()), art, size=HEAD_PIXELS, budget=ART_BUDGET,
-                                      safe_url=sources.safe_head, max_bytes=256 * 1024, **options))
-        covers = [play.get("cover") for play in model["plays"].values() if sources.on_air(play, now)]
-        images.update(load_thumbnails([url for url in covers if url], art, size=COVER_PIXELS, budget=ART_BUDGET,
-                                      safe_url=sources.safe_cover, max_bytes=768 * 1024, **options))
-        photo = model["stories"][0].get("image") if model["stories"] else None
-        if photo:
-            images.update(load_thumbnails([photo], art, size=PHOTO_PIXELS, budget=ART_BUDGET,
-                                          safe_url=sources.safe_eater_image, max_bytes=512 * 1024, **options))
-        # The newest snow map that exists: today's is published some hours into the (UTC) day.
-        for url in sources.snow_map_urls(now):
-            found = load_thumbnails([url], self._cache_subdir("map"), size=MAP_PIXELS, budget=MAP_BUDGET,
-                                    safe_url=sources.safe_snow_map, max_bytes=256 * 1024, **options)
-            if found:
-                images["snow_map"] = found[url]
-                break
+        with collect_thumbnails() as images:
+            images.update(load_thumbnails([url for url in badges if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
+                                          keep_alpha=True, safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
+            scorers = [scorer.get("icon") for detail in model.get("details", {}).values()
+                       for scorer in (detail.get("scorers") or {}).values()]
+            images.update(load_thumbnails([url for url in scorers if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
+                                          safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
+            images.update(load_thumbnails(list(model.get("heads", {}).values()), art, size=HEAD_PIXELS, budget=ART_BUDGET,
+                                          safe_url=sources.safe_head, max_bytes=256 * 1024, **options))
+            covers = [play.get("cover") for play in model["plays"].values() if sources.on_air(play, now)]
+            images.update(load_thumbnails([url for url in covers if url], art, size=COVER_PIXELS, budget=ART_BUDGET,
+                                          safe_url=sources.safe_cover, max_bytes=768 * 1024, **options))
+            photo = model["stories"][0].get("image") if model["stories"] else None
+            if photo:
+                images.update(load_thumbnails([photo], art, size=PHOTO_PIXELS, budget=ART_BUDGET,
+                                              safe_url=sources.safe_eater_image, max_bytes=512 * 1024, **options))
+            # The newest snow map that exists: today's is published some hours into the (UTC) day.
+            for url in sources.snow_map_urls(now):
+                found = load_thumbnails([url], self._cache_subdir("map"), size=MAP_PIXELS, budget=MAP_BUDGET,
+                                        safe_url=sources.safe_snow_map, max_bytes=256 * 1024, **options)
+                if found:
+                    images["snow_map"] = found[url]
+                    break
         return images
 
     @staticmethod
@@ -342,13 +350,23 @@ class OutsideNow(BasePlugin):
         def data(result):
             return result.get("data") or {}
 
+        def cache_label(result):
+            if result.get("state") != STALE_CACHE:
+                return ""
+            taken = sources.parse_time(result.get("fetched_at"))
+            return "缓存 " + render.clock_label(taken.astimezone(now.tzinfo), now) if taken else "缓存"
+
         matches = sources.pick_matches({key: data(result).get("matches") or []
                                         for key, result in payload["matches"].items()}, now)
-        plays = {station: data(result) for station, result in payload["radio"].items()
+        for match in matches:
+            match["cache_label"] = cache_label(payload["matches"][match["competition"]])
+        plays = {station: {**data(result), "cache_label": cache_label(result)} for station, result in payload["radio"].items()
                  if sources.valid_play(data(result))}
+        inspections = payload["inspections"]
         return {"matches": matches, "plays": plays, "stories": data(payload["eater"]).get("items") or [],
                 "trucks": data(payload["trucks"]) if payload["trucks"].get("state") != UNAVAILABLE else None,
-                "inspections": data(payload["inspections"]).get("items") or [],
+                "inspections": data(inspections).get("items") or [],
+                "inspection_status": "暂无数据" if inspections.get("state") == UNAVAILABLE else cache_label(inspections),
                 "danger": data(payload["danger"]) if payload["danger"].get("state") != UNAVAILABLE else None,
                 "forecast": data(payload["forecast"]), "snow": data(payload["snotel"]).get("stations") or [],
                 "snowfall": data(payload["snowfall"]) if sources.valid_snowfall(data(payload["snowfall"])) else None,

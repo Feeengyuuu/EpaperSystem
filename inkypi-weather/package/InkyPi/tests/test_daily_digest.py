@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from plugins.daily_digest import daily_digest, render, sources  # noqa: E402
 from plugins.daily_digest.daily_digest import DailyDigest  # noqa: E402
-from runtime.refresh_contracts import TaskContext  # noqa: E402
+from runtime.refresh_contracts import TaskCancelled, TaskContext  # noqa: E402
 
 NOW = datetime(2026, 11, 2, 16, 30, tzinfo=sources.PACIFIC)
 LRM = chr(0x200E)
@@ -440,6 +440,27 @@ def test_the_foot_fetches_covers_and_posters_douban_with_its_referer(monkeypatch
     # A redraw without the network finds them cached.
     assert set(plugin._art(payload, NOW, allow_network=False, options=options)) == {cover, poster}
     assert len(client.urls) == 2
+
+
+def test_posters_cancel_closes_sun_and_covers_already_collected(monkeypatch, tmp_path):
+    monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
+    plugin = DailyDigest({"id": "daily_digest"})
+    sun, cover = Image.new("RGB", (8, 8)), Image.new("RGB", (8, 8))
+    monkeypatch.setattr(plugin, "_sun", lambda *_a, **_kw: (sun, NOW.timestamp()))
+    monkeypatch.setattr(sources, "space_pick", lambda *_a: ("", None))
+
+    def fetch(*_a, **kw):
+        if kw.get("headers"):
+            raise TaskCancelled("stop after covers")
+        return {"cover": cover}
+
+    monkeypatch.setattr(daily_digest, "load_thumbnails", fetch)
+    with pytest.raises(TaskCancelled):
+        plugin._images(dict(_full_payload(), webb={}, hubble={}), NOW, NOW.timestamp(),
+                       allow_network=True, context=_context())
+    for picture in (sun, cover):
+        with pytest.raises(ValueError, match="closed"):
+            picture.getpixel((0, 0))
 
 
 def _full_payload():

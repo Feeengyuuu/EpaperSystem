@@ -300,6 +300,8 @@ def _window(canvas, night, model, now):
 
 def match_state(match, now):
     """The row's right-hand word: the period and clock of a live match, "已结束", or when it starts."""
+    if match.get("cache_label"):
+        return match["cache_label"]
     if match["bucket"] == "live":
         return " ".join(part for part in (match.get("period"), match.get("clock")) if part) or "进行中"
     if match["bucket"] == "result":
@@ -438,7 +440,7 @@ def _match_row(canvas, match, box, now, images, model, night=False):
     x = left + _row_icon(canvas, night, f"sport-{key}", left, line)
     x += canvas.text((x, line), TAGS.get(key, ""), 12, f"tag-{key}", anchor="lm") + 6
     state = match_state(match, now)
-    live = match["bucket"] == "live"
+    live = match["bucket"] == "live" and not match.get("cache_label")
     state_w = canvas.text((right, line), state, 12, anchor="rm", bold=live or match["bucket"] in ("soon", "next"))
     if live:
         dot = right - state_w - 9
@@ -498,6 +500,8 @@ def _arena(canvas, night, model, now, images):
 
 def station_line(play):
     """A station's one line: "曲名 — 艺人" while a track is on, else "节目中" and its show's name."""
+    if play.get("cache_label"):
+        return " · ".join(filter(None, (play["cache_label"], play.get("title") or play.get("show"))))
     if play.get("now") and play.get("kind") != "show" and play.get("title"):
         return f"{play['title']} — {play['artist']}" if play.get("artist") else play["title"]
     return f"节目中 · {play['show']}" if play.get("show") else "节目中"
@@ -555,11 +559,13 @@ def truck_line(trucks, now):
     return "今天已收摊"
 
 
-def inspection_line(items):
+def inspection_line(items, status=""):
     """The newest inspection that was not a plain pass: "12/8 · Poke Life 有条件通过"."""
     if not items:
-        return ""
+        return status
     item = items[0]
+    if status:
+        return f"{status} · {item['name']} {item['rating']}"
     return f"{int(item['day'][5:7])}/{int(item['day'][8:10])} · {item['name']} {item['rating']}"
 
 
@@ -601,7 +607,7 @@ def _food(canvas, night, model, now, images):
     if trucks is not None:
         _labelled(canvas, left, lines_top + 11, "餐车", truck_line(trucks, now), right, "truck", night)
     canvas.rule((left, lines_top + 20, right, lines_top + 20))
-    inspection = inspection_line(model.get("inspections"))
+    inspection = inspection_line(model.get("inspections"), model.get("inspection_status", ""))
     if inspection:
         _labelled(canvas, left, lines_top + 31, "检查", inspection, right, "inspection", night)
     elif len(stories) > 1:

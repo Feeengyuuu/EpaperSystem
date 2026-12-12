@@ -6,6 +6,7 @@ happen during a data refresh and stop when the task is short on time.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 from io import BytesIO
@@ -24,6 +25,18 @@ BUDGET = CacheBudget(max_bytes=6 * 1024 * 1024, max_files=64, max_age_seconds=21
 MIN_SECONDS_PER_IMAGE = 4.0
 # An SVG names itself near its start; an error page served under a logo's address does not.
 SVG_SNIFF_BYTES = 4096
+
+
+@contextmanager
+def collect_thumbnails():
+    """Transfer the finished batch to the caller, closing partial results on any interruption."""
+    images = {}
+    try:
+        yield images
+    except BaseException:
+        for picture in images.values():
+            picture.close()
+        raise
 
 
 def _key(url, keep_alpha=False):
