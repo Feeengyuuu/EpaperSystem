@@ -472,6 +472,13 @@ class PixivR18Ranking(BasePlugin):
         )
         self._cleanup_legacy_image_days(date_key)
         ready = bank.ready_records(profile, prune=True)
+        refill = {
+            "provider": provider_status or "not_requested",
+            "ready": len(ready),
+            "below_threshold": len(ready) < REFILL_THRESHOLD,
+            "added": len(live_record_keys),
+        }
+        logger.info("Pixiv inventory and refill: %s", refill)
         if not ready:
             raise RuntimeError("Pixiv presentation bank is unavailable") from provider_error
         current = profile.get("current_selection")
@@ -480,15 +487,22 @@ class PixivR18Ranking(BasePlugin):
         else:
             bank.checked_selection_records(profile, current)
         image = self._render_bank_selection(bank, profile, current, dimensions, settings)
-        if requested_r18 and str(provenance.get("content_rating") or "").lower() != "r18":
+        image.info["inkypi_pixiv_refill"] = refill
+        selected_keys = set(current.get("record_keys") or [])
+        selected_stale = any(
+            record.get("source_status") == "stale" and record["record_key"] in selected_keys
+            for record in ready
+        )
+        # A successful refill can leave an older selection on screen until display commit.
+        if provider_error is not None or provider_status == "empty" or selected_stale:
+            source_provenance = SourceProvenance.STALE_CACHE
+            image.info["inkypi_skip_cache"] = True
+        elif requested_r18 and str(provenance.get("content_rating") or "").lower() != "r18":
             source_provenance = SourceProvenance.LOCAL_FALLBACK
-        elif set(current.get("record_keys") or []).intersection(live_record_keys):
+        elif selected_keys.intersection(live_record_keys):
             source_provenance = SourceProvenance.LIVE
         else:
             source_provenance = SourceProvenance.FRESH_CACHE
-        if force_refresh and provider_status == "error":
-            source_provenance = SourceProvenance.STALE_CACHE
-            image.info["inkypi_skip_cache"] = True
         return attach_source_provenance(image, source_provenance)
 
     def _recover_protected_media(
@@ -505,6 +519,7 @@ class PixivR18Ranking(BasePlugin):
             try:
                 bank.check_media(record, allow_stale=True)
             except RuntimeError as media_error:
+                recovered = None
                 try:
                     self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
                     recovered = self._download_ranking_item_source_image(
@@ -532,6 +547,9 @@ class PixivR18Ranking(BasePlugin):
                     raise
                 except Exception as recovery_error:
                     raise RuntimeError("Pixiv protected media recovery failed") from recovery_error
+                finally:
+                    if recovered is not None:
+                        recovered.close()
                 logger.info(
                     "Recovered exact protected Pixiv media for %s after: %s",
                     record.get("illust_id"),
@@ -584,6 +602,7 @@ class PixivR18Ranking(BasePlugin):
                 if item["illust_id"] in existing_ids or item["image_url"] in existing_urls:
                     continue
                 attempts += 1
+                source = None
                 try:
                     self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
                     source = self._download_ranking_item_source_image(
@@ -611,13 +630,16 @@ class PixivR18Ranking(BasePlugin):
                 except Exception as exc:
                     logger.warning("Pixiv bank candidate failed for %s: %s", item["illust_id"], exc)
                     continue
+                finally:
+                    if source is not None:
+                        source.close()
                 existing_ids.add(record["illust_id"])
                 existing_urls.add(record["image_url"])
                 ready_count += 1
                 downloaded += 1
                 ingested_keys.add(record["record_key"])
             page += 1
-            if page > MAX_RANKING_PAGES:
+            if page > MAX_RANKING_PAGES or (deadline is not None and self._monotonic() >= deadline):
                 break
             try:
                 items = self._fetch_ranking_page_with_deadline(
@@ -1226,13 +1248,13 @@ class PixivR18Ranking(BasePlugin):
     def _download_ranking_item_source_image(self, item, dimensions, *, deadline=None):
         tmp_path = None
         resized_path = None
+        image = None
         try:
             tmp_path = (
                 self._download_to_temp(item["image_url"])
                 if deadline is None
                 else self._download_to_temp(item["image_url"], deadline=deadline)
             )
-            self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
             self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
             info = self._source_image_info(tmp_path)
             self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
@@ -1250,13 +1272,20 @@ class PixivR18Ranking(BasePlugin):
                 load_path,
                 limits=ImageLimits(max_bytes=12 * 1024 * 1024),
                 draft_size=(dimensions[0] * 3, dimensions[1] * 3),
-            ).convert("RGB")
+            )
             self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
-            self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
+            if image.mode != "RGB":
+                original = image
+                image = original.convert("RGB")
+                original.close()
+                self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
             image.thumbnail((dimensions[0] * 3, dimensions[1] * 3), RESAMPLING_FILTER)
             self._remaining_data_timeout(deadline, MAX_DATA_SECONDS)
-            return image
+            result, image = image, None
+            return result
         finally:
+            if image is not None:
+                image.close()
             for path in (tmp_path, resized_path):
                 if path:
                     try:

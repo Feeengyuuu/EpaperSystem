@@ -767,7 +767,6 @@ def warm_bank(tmp_path, *, count=24, instance_uuid="pixiv-instance", date_key="2
             profile,
             bank_candidate(index),
             Image.new("RGB", (240, 420), (index % 255, 40, 90)),
-            downloaded_at="2026-07-12T08:00:00+00:00",
         )
     ready = bank.ready_records(profile, prune=True)
     current = bank.ensure_current(document, profile, ready, "auto_layout")
@@ -2181,6 +2180,80 @@ def test_pixiv_force_refresh_attempts_r18_provider_for_full_bank_without_consumi
     assert profile["pending_selection"] is None
     assert any(record["illust_id"] == "99" for record in profile["records"])
     assert read_source_provenance(image) is SourceProvenance.FRESH_CACHE
+    assert image.info["inkypi_pixiv_refill"]["provider"] == "success"
+    assert image.info["inkypi_pixiv_refill"]["added"] == 1
+
+
+@pytest.mark.parametrize("count", [0, 7, 8, 24])
+def test_pixiv_automatic_refill_separates_provider_failure_from_inventory(
+    tmp_path, monkeypatch, count,
+):
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
+    monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc))
+    if count:
+        bank, _, before, current = warm_bank(tmp_path, count=count)
+    else:
+        bank = make_presentation_bank(tmp_path)
+        document, before = bank.load_for_data()
+        before["source_provenance"] = pixiv_mod._resolution_provenance(bank_candidate(1))
+        bank.save(document)
+        current = None
+    calls = []
+    save = type(bank).save
+
+    def count_save(self, *args, **kwargs):
+        calls.append("save")
+        return save(self, *args, **kwargs)
+
+    def offline(*args, **kwargs):
+        calls.append("provider")
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(type(bank), "save", count_save)
+    monkeypatch.setattr(plugin, "_resolve_ranking_with_provenance", offline)
+    low = count < pixiv_mod.REFILL_THRESHOLD
+    if not count:
+        with pytest.raises(RuntimeError, match="ranking source is unavailable"):
+            plugin.generate_image(bound_settings(), DummyDeviceConfig())
+    else:
+        with plugin.generate_image(bound_settings(), DummyDeviceConfig()) as image:
+            assert read_source_provenance(image) is (
+                SourceProvenance.STALE_CACHE if low else SourceProvenance.FRESH_CACHE
+            )
+            assert bool(image.info.get("inkypi_skip_cache")) is low
+            assert image.info["inkypi_pixiv_refill"] == {
+                "provider": "error" if low else "not_requested",
+                "ready": count, "below_threshold": low, "added": 0,
+            }
+    assert calls == (["provider", "save"] if low else ["save"])
+    profile = profile_for_instance(json.loads(bank.state_path.read_text(encoding="utf-8")))
+    assert profile["current_selection"] == current
+    assert profile["pending_selection"] is None
+    assert profile["last_provider_status"] == ("error" if low else None)
+    assert profile["records"] == before["records"]
+
+
+def test_pixiv_expired_selected_media_remains_stale_when_ranking_succeeds(tmp_path, monkeypatch):
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
+    monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc))
+    bank, document, profile, current = warm_bank(tmp_path, count=7)
+    for record in profile["records"]:
+        if record["record_key"] in current["record_keys"]:
+            record["downloaded_at"] = (datetime.now(timezone.utc) - timedelta(hours=49)).isoformat()
+    bank.save(document)
+    ranking = {**pixiv_mod._resolution_provenance(bank_candidate(1)),
+               "healthy_r18": True, "items": [make_ranking_item(99)]}
+    monkeypatch.setattr(plugin, "_resolve_ranking_with_provenance", lambda *a, **kw: ranking)
+    monkeypatch.setattr(plugin, "_fetch_ranking_page", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        plugin, "_download_ranking_item_source_image", lambda *a, **kw: Image.new("RGB", (240, 420))
+    )
+    with plugin.generate_image(bound_settings(), DummyDeviceConfig()) as image:
+        assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+        assert image.info["inkypi_skip_cache"] is True
+        assert image.info["inkypi_pixiv_refill"]["added"] == 1
 
 
 def test_pixiv_force_refresh_provider_exception_marks_warm_bank_stale_and_skips_cache(
@@ -3047,19 +3120,23 @@ def test_media_cpu_stage_overrun_fails_closed_and_cleans_temporary_files(
     monkeypatch.setattr(plugin, "_downsample_to_pi_safe_image", downsample)
     real_safe_open = pixiv_mod.safe_open_image
 
-    class ThumbnailImage:
-        def convert(self, _mode):
-            return self
+    decoded = []
+    thumbnail = Image.Image.thumbnail
 
-        def thumbnail(self, _size, _filter):
-            clock["value"] = 31.0
+    def slow_thumbnail(image, *args, **kwargs):
+        decoded.append(image)
+        thumbnail(image, *args, **kwargs)
+        clock["value"] = 31.0
+
+    if stage == "thumbnail":
+        monkeypatch.setattr(Image.Image, "thumbnail", slow_thumbnail)
 
     def open_image(path, **kwargs):
         if stage == "decode":
             clock["value"] = 31.0
-        if stage == "thumbnail":
-            return ThumbnailImage()
-        return real_safe_open(path, **kwargs)
+        result = real_safe_open(path, **kwargs)
+        decoded.append(result)
+        return result
 
     monkeypatch.setattr(pixiv_mod, "safe_open_image", open_image)
 
@@ -3071,6 +3148,9 @@ def test_media_cpu_stage_overrun_fails_closed_and_cleans_temporary_files(
         )
 
     assert not source_path.exists()
+    for image in decoded:
+        with pytest.raises(ValueError, match="closed image"):
+            image.getpixel((0, 0))
     if stage == "downsample":
         assert not resized_path.exists()
     else:
@@ -3121,9 +3201,12 @@ def test_post_network_deadline_prevents_recover_ingest_and_save_transactions(
     state_before = bank.state_path.read_bytes()
     transactions = []
 
+    acquired = []
+
     def late_image(*_args, **_kwargs):
         clock["value"] = 31.0
-        return Image.new("RGB", (240, 420), "purple")
+        acquired.append(Image.new("RGB", (240, 420), "purple"))
+        return acquired[-1]
 
     monkeypatch.setattr(plugin, "_download_ranking_item_source_image", late_image)
     monkeypatch.setattr(
@@ -3175,6 +3258,10 @@ def test_post_network_deadline_prevents_recover_ingest_and_save_transactions(
         deadline=30.0,
     )
     assert ingested == []
+    assert len(acquired) == 2
+    for image in acquired:
+        with pytest.raises(ValueError, match="closed image"):
+            image.getpixel((0, 0))
 
 
 def test_deadline_crossing_inside_recovery_blocks_followup_state_save(
