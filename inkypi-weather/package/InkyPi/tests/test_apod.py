@@ -5068,6 +5068,64 @@ def test_apod_unfittable_translation_falls_back_and_removes_poisoned_cache(
     assert len(http.calls) == (0 if preseed_cache else 1)
 
 
+def test_combined_layout_fallback_keeps_good_translation_and_admitted_standard_photo(
+    monkeypatch, apod_storage, caplog
+):
+    paths = apod_module._instance_paths(apod_storage, preview_namespace="translation-layout")
+    config = _TranslationConfig({"OPEN_AI_SECRET": "translation-secret"})
+    record = _task5_record(copyright="Long credit")
+    record = replace(record, image_url=record.hdurl,
+                     image_cache_key=hashlib.sha256(record.hdurl.encode("utf-8")).hexdigest())
+    translation = _TranslationHttp(["冕状极光", "下一个星系"])
+    media = _MediaHttp({record.hdurl: TimeoutError(), record.url: _image_bytes()})
+    translation.stream_to_file = media.stream_to_file
+    monkeypatch.setattr(apod_module, "get_http_client", lambda: translation)
+    measure = apod_module.measure_apod_page
+
+    def limited_caption(**kwargs):
+        if kwargs["title_zh"] and kwargs["apod"].copyright == "Long credit":
+            raise apod_module.ApodPageLayoutError("complete bilingual metadata exceeds the 180px caption limit")
+        return measure(**kwargs)
+
+    monkeypatch.setattr(apod_module, "measure_apod_page", limited_caption)
+    options = {"paths": paths, "device_config": config, "context": None}
+    with caplog.at_level("INFO"):
+        prepared, unavailable, layout = apod_storage._prepare_record(record, **options)
+        assert unavailable and prepared.title_zh is None and prepared.title_en == record.title_en
+        admitted, image = apod_storage._resolve_record_media(prepared, paths=paths,
+                                                            photo_size=layout.photo_size, context=None)
+        image.close()
+        assert admitted.image_url == record.url
+        prepared, unavailable, layout = apod_storage._prepare_record(replace(admitted, copyright="NASA"), **options)
+        assert not unavailable and prepared.title_zh == "冕状极光" and prepared.translation_state == "fresh_cache"
+        _, image = apod_storage._resolve_record_media(prepared, paths=paths, photo_size=layout.photo_size, context=None)
+        image.close()
+        following, _, _ = apod_storage._prepare_record(_task5_record(apod_date="2026-07-23", title="Galaxy"), **options)
+        assert following.title_zh == "下一个星系"
+    assert len(translation.calls) == 2
+    assert [call["url"] for call in media.downloads] == [record.hdurl, record.url]
+    assert "translation_retained=True" in caplog.text and "media=hd" in caplog.text
+    assert "translation-secret" not in caplog.text
+
+
+def test_apod_cancel_after_decode_closes_the_source(monkeypatch, apod_storage):
+    paths = apod_module._instance_paths(apod_storage, preview_namespace="cancel-after-decode")
+    decoded = Image.new("RGB", (800, 480))
+    monkeypatch.setattr(apod_module, "_resolve_media_url_blob", lambda **_kw: paths.media / "unused")
+
+    def decode(**_kwargs):
+        def stop(_context):
+            raise TaskCancelled("after decode")
+        monkeypatch.setattr(apod_module, "_task_checkpoint", stop)
+        return decoded
+
+    monkeypatch.setattr(apod_module, "_decode_media_blob", decode)
+    with pytest.raises(TaskCancelled):
+        apod_storage._resolve_record_media(_task5_record(), paths=paths, photo_size=(580, 415), context=None)
+    with pytest.raises(ValueError, match="closed"):
+        decoded.getpixel((0, 0))
+
+
 class _Task5DeviceConfig(_TranslationConfig):
     def get_config(self, key=None, default=None):
         values = {

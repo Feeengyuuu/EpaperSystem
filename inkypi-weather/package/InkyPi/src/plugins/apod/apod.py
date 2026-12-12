@@ -4,6 +4,8 @@ This plugin fetches the Astronomy Picture of the Day (APOD) from NASA's API
 and displays it on the InkyPi device. It supports optional manual date selection or random dates.
 For the API key, set `NASA_SECRET={API_KEY}` in your .env file.
 """
+from contextlib import contextmanager
+
 from utils.resource_cache import record_resource_event
 
 from plugins.base_plugin.base_plugin import BasePlugin
@@ -14,6 +16,7 @@ from plugins.base_plugin.render_provenance import (
 from plugins.context_cache import write_context
 from plugins.apod.apod_page import (
     ApodPageLayoutError,
+    ApodTranslationLayoutError,
     measure_apod_page,
     render_apod_page,
 )
@@ -2056,6 +2059,16 @@ def _load_or_fetch_apod_state(
     return state, selection
 
 
+@contextmanager
+def _close_on_error(image):
+    """Keep ownership until the next stage accepts the decoded image."""
+    try:
+        yield
+    except BaseException:
+        image.close()
+        raise
+
+
 class Apod(BasePlugin):
     NASA_LOGO_FILE = "nasa_logo.png"
 
@@ -2215,49 +2228,53 @@ class Apod(BasePlugin):
                         context=context,
                     )
 
-        _task_checkpoint(context)
-        image = render_apod_page(
-            apod=displayed,
-            title_zh=displayed.title_zh,
-            translation_unavailable=unavailable,
-            weather=weather,
-            source_image=source_image,
-            rendered_at_utc=rendered_at,
-            dimensions=dimensions,
-            measurement=measurement,
-            sky=sky,
-        )
-        _task_checkpoint(context)
-        provenance = weather.aggregate_state
-        if provenance in {SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE}:
-            provenance = SourceProvenance.LIVE
-        image = attach_source_provenance(image, provenance)
-        if provenance in {
-            SourceProvenance.STALE_CACHE,
-            SourceProvenance.LOCAL_FALLBACK,
-        }:
-            image.info["inkypi_skip_cache"] = True
-        _task_checkpoint(context)
-        _persist_apod_state(paths, state, context=context)
-        _task_checkpoint(context)
-        self._write_apod_context(
-            displayed,
-            weather,
-            provenance,
-            rendered_at,
-            context=context,
-        )
-        logger.info("APOD data refresh completed")
-        return image
+        try:
+            _task_checkpoint(context)
+            image = render_apod_page(
+                apod=displayed,
+                title_zh=displayed.title_zh,
+                translation_unavailable=unavailable,
+                weather=weather,
+                source_image=source_image,
+                rendered_at_utc=rendered_at,
+                dimensions=dimensions,
+                measurement=measurement,
+                sky=sky,
+            )
+        finally:
+            source_image.close()
+        with _close_on_error(image):
+            _task_checkpoint(context)
+            provenance = weather.aggregate_state
+            if provenance in {SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE}:
+                provenance = SourceProvenance.LIVE
+            image = attach_source_provenance(image, provenance)
+            if provenance in {
+                SourceProvenance.STALE_CACHE,
+                SourceProvenance.LOCAL_FALLBACK,
+            }:
+                image.info["inkypi_skip_cache"] = True
+            _task_checkpoint(context)
+            _persist_apod_state(paths, state, context=context)
+            _task_checkpoint(context)
+            self._write_apod_context(
+                displayed,
+                weather,
+                provenance,
+                rendered_at,
+                context=context,
+            )
+            logger.info("APOD data refresh completed")
+            return image
 
     def _prepare_record(self, record, *, paths, device_config, context):
         _task_checkpoint(context)
-        had_cached_translation = _read_translation_cache(
+        cached = _read_translation_cache(
             paths=paths,
             apod_date=record.date,
             title=record.title_en,
-        ) is not None
-        title_zh, unavailable = _translate_title(
+        )
+        title_zh, unavailable = (cached, False) if cached is not None else _translate_title(
             title=record.title_en,
             apod_date=record.date,
             paths=paths,
@@ -2267,7 +2284,7 @@ class Apod(BasePlugin):
         translation_state = (
             "unavailable"
             if unavailable
-            else ("fresh_cache" if had_cached_translation else "live")
+            else ("fresh_cache" if cached is not None else "live")
         )
         prepared = replace(
             record,
@@ -2281,16 +2298,18 @@ class Apod(BasePlugin):
                 title_zh=title_zh,
                 translation_unavailable=unavailable,
             )
-        except ApodPageLayoutError:
+        except ApodPageLayoutError as exc:
             if title_zh is None:
                 raise
             _task_checkpoint(context)
-            try:
-                _translation_cache_path(
-                    paths, record.date, record.title_en
-                ).unlink(missing_ok=True)
-            except OSError:
-                pass
+            # Long credits or a warning can crowd out an otherwise usable translation.
+            retained = not isinstance(exc, ApodTranslationLayoutError)
+            if not retained:
+                try:
+                    _translation_cache_path(paths, record.date, record.title_en).unlink(missing_ok=True)
+                except OSError:
+                    retained = True
+            logger.info("APOD caption fallback translation=%s translation_retained=%s", translation_state, retained)
             unavailable = True
             prepared = replace(
                 record,
@@ -2327,18 +2346,13 @@ class Apod(BasePlugin):
                     blob_path=blob_path,
                     photo_size=photo_size,
                 )
-                _task_checkpoint(context)
-                return (
-                    replace(
-                        record,
-                        image_url=media_url,
-                        image_cache_key=digest,
-                    ),
-                    source_image,
-                )
+                with _close_on_error(source_image):
+                    _task_checkpoint(context)
+                    return replace(record, image_url=media_url, image_cache_key=digest), source_image
             except _ABORT_EXCEPTIONS:
                 raise
             except ApodMediaUnavailable:
+                logger.info("APOD candidate unavailable media=%s", "hd" if media_url == record.hdurl else "standard")
                 _remove_media_blob(namespace, digest)
                 continue
         raise ApodMediaUnavailable("No decodable APOD image media is available")
@@ -2402,31 +2416,32 @@ class Apod(BasePlugin):
             except (ApodMediaUnavailable, ApodPageLayoutError):
                 continue
 
-            _task_checkpoint(context)
-            selection = _resolved_selection(
-                paths,
-                selection,
-                displayed.date,
-                context=context,
-            )
-            _task_checkpoint(context)
-            state = ApodDisplayState(
-                selection_fingerprint=selection.fingerprint,
-                device_day=selection.device_day,
-                requested_date=displayed.date,
-                requested_record=displayed,
-                display_record=displayed,
-                fallback_reason=None,
-                provisional_media=False,
-            )
-            return (
-                displayed,
-                source_image,
-                unavailable,
-                measurement,
-                state,
-                selection,
-            )
+            with _close_on_error(source_image):
+                _task_checkpoint(context)
+                selection = _resolved_selection(
+                    paths,
+                    selection,
+                    displayed.date,
+                    context=context,
+                )
+                _task_checkpoint(context)
+                state = ApodDisplayState(
+                    selection_fingerprint=selection.fingerprint,
+                    device_day=selection.device_day,
+                    requested_date=displayed.date,
+                    requested_record=displayed,
+                    display_record=displayed,
+                    fallback_reason=None,
+                    provisional_media=False,
+                )
+                return (
+                    displayed,
+                    source_image,
+                    unavailable,
+                    measurement,
+                    state,
+                    selection,
+                )
 
         raise RuntimeError("No usable APOD image found after five random dates")
 
@@ -2484,17 +2499,18 @@ class Apod(BasePlugin):
                     raise
                 except (ApodMediaUnavailable, ApodPageLayoutError):
                     continue
-                new_state = replace(
-                    state,
-                    requested_record=requested,
-                    display_record=displayed,
-                    fallback_reason=fallback_reason,
-                    provisional_media=(
-                        fallback_reason == "current_media_unavailable"
-                    ),
-                )
-                _task_checkpoint(context)
-                return displayed, source_image, unavailable, measurement, new_state
+                with _close_on_error(source_image):
+                    new_state = replace(
+                        state,
+                        requested_record=requested,
+                        display_record=displayed,
+                        fallback_reason=fallback_reason,
+                        provisional_media=(
+                            fallback_reason == "current_media_unavailable"
+                        ),
+                    )
+                    _task_checkpoint(context)
+                    return displayed, source_image, unavailable, measurement, new_state
             return None
 
         if unpublished:
@@ -2551,17 +2567,18 @@ class Apod(BasePlugin):
                 raise
             except (ApodMediaUnavailable, ApodPageLayoutError):
                 continue
-            new_state = replace(
-                state,
-                requested_record=requested,
-                display_record=displayed,
-                fallback_reason=fallback_reason,
-                provisional_media=(
-                    fallback_reason == "current_media_unavailable"
-                ),
-            )
-            _task_checkpoint(context)
-            return displayed, source_image, unavailable, measurement, new_state
+            with _close_on_error(source_image):
+                new_state = replace(
+                    state,
+                    requested_record=requested,
+                    display_record=displayed,
+                    fallback_reason=fallback_reason,
+                    provisional_media=(
+                        fallback_reason == "current_media_unavailable"
+                    ),
+                )
+                _task_checkpoint(context)
+                return displayed, source_image, unavailable, measurement, new_state
 
         shown = None if unpublished else stand_in()
         if shown is not None:

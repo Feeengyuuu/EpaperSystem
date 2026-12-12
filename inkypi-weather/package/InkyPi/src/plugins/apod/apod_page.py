@@ -159,6 +159,10 @@ class ApodPageLayoutError(ValueError):
     """Raised when complete bilingual metadata cannot fit the approved page."""
 
 
+class ApodTranslationLayoutError(ApodPageLayoutError):
+    """The translated title alone exceeds the caption's own limits."""
+
+
 @dataclass(frozen=True)
 class CaptionLayout:
     caption_top: int
@@ -390,14 +394,17 @@ def _layout_caption(
     if not chinese and translation_unavailable:
         chinese = "中文翻译暂不可用"
     if chinese:
-        zh_candidates = _complete_line_candidates(
-            draw=draw,
-            text=chinese,
-            sizes=(20, 19, 18, 17, 16),
-            max_width=RIGHT_TEXT_RECT[2] - RIGHT_TEXT_RECT[0],
-            max_lines=3,
-            bold=True,
-        )
+        try:
+            zh_candidates = _complete_line_candidates(
+                draw=draw,
+                text=chinese,
+                sizes=(20, 19, 18, 17, 16),
+                max_width=RIGHT_TEXT_RECT[2] - RIGHT_TEXT_RECT[0],
+                max_lines=3,
+                bold=True,
+            )
+        except ApodPageLayoutError as exc:
+            raise ApodTranslationLayoutError(str(exc)) from exc
     else:
         zh_candidates = (((), None),)
 
