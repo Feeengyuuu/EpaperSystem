@@ -252,11 +252,11 @@ class DailyArt(BasePlugin):
             and cache.get("cache_key") == cache_key
             and not force_refresh
         ):
-            image_path = cache.get("image_path")
-            if image_path and Path(image_path).is_file():
-                logger.info("Using cached DailyArt image for %s: %s", rotation_key, image_path)
+            image = self._cached_art_image(cache)
+            if image is not None:
+                logger.info("Using cached DailyArt image for %s", rotation_key)
                 self._write_art_context(cache.get("artworks") or cache.get("artwork") or {}, now, settings)
-                return safe_open_image(image_path).convert("RGB")
+                return attach_source_provenance(image, SourceProvenance.FRESH_CACHE)
 
         self._prune_cache_files()
         state = self._read_state()
@@ -338,13 +338,25 @@ class DailyArt(BasePlugin):
                 now,
             )
 
-        stale_image = cache.get("image_path")
-        if stale_image and Path(stale_image).is_file():
-            logger.warning("DailyArt using stale cached image after candidate failures: %s", "; ".join(errors[-4:]))
-            self._write_art_context(cache.get("artworks") or cache.get("artwork") or {}, now, settings)
-            return safe_open_image(stale_image).convert("RGB")
+        logger.warning("DailyArt exhausted candidates: %s", "; ".join(errors[-4:]))
+        return self._recovery_image(cache, dimensions)
 
-        logger.warning("DailyArt failed without usable stale cache: %s", "; ".join(errors[-4:]))
+    @staticmethod
+    def _cached_art_image(cache):
+        path = cache.get("image_path")
+        if isinstance(path, (str, Path)) and path:
+            try:
+                with safe_open_image(path) as source:
+                    return source.convert("RGB")
+            except (OSError, ValueError, SyntaxError) as exc:
+                logger.warning("Unreadable DailyArt image (%s)", type(exc).__name__)
+        return None
+
+    def _recovery_image(self, cache, dimensions):
+        image = self._cached_art_image(cache)
+        if image is not None:
+            image.info["inkypi_skip_cache"] = True
+            return attach_source_provenance(image, SourceProvenance.STALE_CACHE)
         return self._fallback_image(dimensions, "Daily Art", "No museum scan available")
 
     def _generate_stateless_preview(self, settings, device_config):
@@ -476,17 +488,7 @@ class DailyArt(BasePlugin):
         bank.save(document)
         ready = bank.ready_records(profile, prune=True)
         if not ready:
-            cache = self._read_daily_cache()
-            stale_path = cache.get("image_path")
-            if stale_path and Path(stale_path).is_file():
-                return attach_source_provenance(
-                    safe_open_image(stale_path).convert("RGB"),
-                    SourceProvenance.STALE_CACHE,
-                )
-            return attach_source_provenance(
-                self._fallback_image(dimensions, "Daily Art", "No museum scan available"),
-                SourceProvenance.LOCAL_FALLBACK,
-            )
+            return self._recovery_image(self._read_daily_cache(), dimensions)
 
         current = bank.ensure_current(
             document,
@@ -1923,7 +1925,8 @@ class DailyArt(BasePlugin):
         draw.rectangle((24, 24, width - 24, height - 24), outline=(50, 45, 38), width=3)
         self._draw_centered(draw, title, width // 2, height // 2 - 34, title_font, (26, 25, 23))
         self._draw_centered(draw, subtitle, width // 2, height // 2 + 28, body_font, (82, 75, 66))
-        return image
+        image.info["inkypi_skip_cache"] = True
+        return attach_source_provenance(image, SourceProvenance.LOCAL_FALLBACK)
 
     def _write_art_context(self, artwork, now, settings):
         if isinstance(artwork, list):

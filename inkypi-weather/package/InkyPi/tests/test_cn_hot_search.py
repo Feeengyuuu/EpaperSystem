@@ -1,4 +1,5 @@
 import sys
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from plugins.cn_hot_search import sources  # noqa: E402
-from plugins.cn_hot_search.cn_hot_search import list_moves  # noqa: E402
+from plugins.cn_hot_search.cn_hot_search import CnHotSearch, list_moves  # noqa: E402
 from plugins.cn_hot_search.render import (  # noqa: E402
     _slots, ago_text, heat_text, lead_facts, lead_moves, render_page, row_count, row_note, span_text, story_since,
 )
@@ -15,6 +16,23 @@ from plugins.cn_hot_search.render import (  # noqa: E402
 NOW = datetime(2026, 10, 28, 21, 30, tzinfo=sources.PACIFIC)
 # A ten-minute boundary at the start of all two-/three-/four-/five-card cycles.
 TURN_START = datetime(2026, 10, 28, 17, 0, tzinfo=sources.PACIFIC)
+
+
+@pytest.mark.parametrize("bad", [7, "oops", {"current": [None]}, {"previous": [{"rank": "?", "title": "A"}]}])
+def test_broken_history_does_not_erase_another_platform_or_stop_refresh(tmp_path, monkeypatch, bad):
+    from plugins.base_plugin.source_book import SourceBook
+
+    monkeypatch.setenv("CN_HOT_SEARCH_CACHE_DIR", str(tmp_path))
+    plugin = CnHotSearch({"id": "cn_hot_search"})
+    good = {"previous": [{"rank": 3, "title": "B"}]}
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps({"baidu": bad, "zhihu": good}), encoding="utf-8")
+    monkeypatch.setattr(SourceBook, "load", lambda *args, **kw: {"state": "unavailable", "data": {}})
+    for network in (False, True):
+        history = plugin._payload({}, NOW, allow_network=network, context=None)["history"]
+        assert not history.get("baidu")
+        assert history["zhihu"] == good
+    assert json.loads(path.read_text(encoding="utf-8"))["baidu"] == bad
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])

@@ -24,7 +24,6 @@ logger = logging.getLogger(__name__)
 PLUGIN_ID = "bay_commute"
 CACHE_SCHEMA = 2
 MAX_CACHE_BYTES = 512 * 1024
-CACHE_BUDGET = CacheBudget(7 * 86400, 16, 3 * 1024 * 1024)
 # The extras that never decide whether the page counts as live: (fresh, usable) seconds. BART's
 # advisories change within the hour, the signs' travel times every few minutes (a 220 KB reading,
 # so ten minutes apart at most), NOAA's observed level every six minutes.
@@ -34,6 +33,7 @@ EXTRA_FRESH = {"bart_status": (600, 2 * 3600), "signs": (600, 45 * 60), "water":
                # The Sierra's three readings: fresh for their shortest rest (the page lets one be
                # read per refresh, see _sierra), shown for as long as sierra.KEEP allows.
                **{name: (rests[0], sierra.KEEP[name]) for name, rests in sierra.REST.items()}}
+CACHE_BUDGET = CacheBudget(max(window[1] for window in EXTRA_FRESH.values()), 16, 3 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 # The cache entry that keeps when each Sierra source was last tried without success.
 SIERRA_ATTEMPTS = {"sierra": "attempts"}
@@ -158,6 +158,8 @@ class BayCommute(BasePlugin):
     @staticmethod
     def _usable(name, cache, now):
         fetched = sources.parse_time(cache.get("fetched_at"))
+        if name in EXTRA_FRESH:
+            return fetched is not None and -300 <= (now - fetched).total_seconds() <= EXTRA_FRESH[name][1]
         if not fetched or not -300 <= (now - fetched).total_seconds() <= 48 * 3600:
             return False
         if name == "tides":
@@ -166,8 +168,6 @@ class BayCommute(BasePlugin):
             return (now - fetched).total_seconds() <= 6 * 3600
         if name == "bart":
             return (now - fetched).total_seconds() <= 2 * 3600
-        if name in EXTRA_FRESH:
-            return (now - fetched).total_seconds() <= EXTRA_FRESH[name][1]
         return True
 
     def _source(self, name, identity, now, *, allow_network, force, context, fetcher):

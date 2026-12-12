@@ -971,6 +971,21 @@ BIKE_STATUS = {"data": {"stations": [
     {"station_id": "x", "num_bikes_available": 5, "num_ebikes_available": 5, "num_docks_available": 2}]}}
 
 
+@pytest.mark.parametrize("days,state", [(6, "fresh_cache"), (7, "stale_cache"), (15, "stale_cache"),
+                                         (30, "stale_cache"), (31, "unavailable")])
+def test_bike_directory_has_its_own_offline_window_without_renewing_counts(plugin, days, state):
+    from plugins.bay_commute.bay_commute import CACHE_SCHEMA
+
+    then = NOW - timedelta(days=days)
+    stations = sources.parse_bike_stations(BIKE_INFO)
+    plugin._write_cache("bike_stations", {}, {"schema": CACHE_SCHEMA, "identity": {}, "fetched_at": then.isoformat(),
+                                             "data": stations})
+    reading = plugin._source("bike_stations", {}, NOW, allow_network=False, force=False,
+                             context=context(), fetcher=None)
+    assert reading["state"] == state
+    assert not plugin._usable("bike_status", {"fetched_at": then.isoformat()}, NOW)
+
+
 def test_bay_wheels_docks_beside_a_bart_station_are_found_by_name_and_counted():
     stations = sources.parse_bike_stations(BIKE_INFO)
     assert [station["name"] for station in stations["stations"]] == [

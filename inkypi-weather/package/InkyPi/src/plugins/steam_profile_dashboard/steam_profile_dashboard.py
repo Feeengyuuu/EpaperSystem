@@ -10,7 +10,7 @@ from plugins.base_plugin.render_provenance import (
     attach_source_provenance,
 )
 from plugins.context_cache import write_context
-from utils.atomic_file import atomic_write_bytes
+from utils.atomic_file import atomic_write_bytes, atomic_write_image
 from utils.http_client import get_http_client, get_http_session
 from utils.safe_image import safe_open_image
 from utils.secret_redaction import redact_sensitive_text
@@ -156,14 +156,19 @@ class SteamProfileDashboard(BasePlugin):
                 full_cache_minutes,
             )
         ):
-            image_path = cache_entry.get("image_path")
-            if image_path and os.path.exists(image_path):
+            image = self._cached_picture(cache_entry)
+            if image is not None:
                 logger.info("Using cached Steam profile dashboard.")
-                self._write_steam_profile_context(cache_entry.get("data") or {}, now)
-                return attach_source_provenance(
-                    safe_open_image(image_path).convert("RGB"),
-                    SourceProvenance.FRESH_CACHE,
-                )
+                self._write_steam_profile_context(cache_entry.get("data") or {}, cache_entry["status_updated_at"])
+                return attach_source_provenance(image, SourceProvenance.FRESH_CACHE)
+            if cache_entry.get("data"):
+                # Keep the exact source snapshot and use only already-downloaded media.
+                image = self._render_saved_data(cache_entry, settings, dimensions, theme_context, fresh=True)
+                try:
+                    atomic_write_image(self._cache_image_path(cache_key), image)
+                except OSError as exc:
+                    logger.warning("Steam picture repair not saved (%s)", type(exc).__name__)
+                return image
 
         try:
             data = self._get_dashboard_data(
@@ -180,7 +185,7 @@ class SteamProfileDashboard(BasePlugin):
             image = self._render_dashboard(data, dimensions, theme_context)
             image_path = self._cache_image_path(cache_key)
             os.makedirs(os.path.dirname(image_path), exist_ok=True)
-            image.save(image_path)
+            atomic_write_image(image_path, image)
             self._write_cache(cache_key, {
                 "status_updated_at": data.get("_status_updated_at", now),
                 "full_updated_at": data.get("_full_updated_at", now),
@@ -202,9 +207,9 @@ class SteamProfileDashboard(BasePlugin):
         except Exception as e:
             safe_error = redact_sensitive_text(e)
             logger.error("Steam Profile Dashboard failed: %s", safe_error)
-            if cache_entry and cache_entry.get("image_path") and os.path.exists(cache_entry["image_path"]):
+            image = self._cached_picture(cache_entry)
+            if image is not None:
                 logger.warning("Using stale Steam profile dashboard cache.")
-                image = safe_open_image(cache_entry["image_path"]).convert("RGB")
                 image.info["inkypi_skip_cache"] = True
                 return attach_source_provenance(
                     image,
@@ -216,6 +221,17 @@ class SteamProfileDashboard(BasePlugin):
         # Raise after leaving the handler so the private requests exception is
         # not retained in __context__ for callers that inspect exception objects.
         raise public_error
+
+    @staticmethod
+    def _cached_picture(entry):
+        path = (entry or {}).get("image_path")
+        if isinstance(path, (str, Path)) and path:
+            try:
+                with safe_open_image(path) as source:
+                    return source.convert("RGB")
+            except (OSError, ValueError, SyntaxError) as exc:
+                logger.warning("Unreadable Steam profile picture (%s)", type(exc).__name__)
+        return None
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(
@@ -274,6 +290,9 @@ class SteamProfileDashboard(BasePlugin):
             settings, "fullCacheMinutes", self._int_setting(settings, "cacheMinutes", 30, 5, 1440), 5, 1440,
         )
         fresh = self._cache_is_fresh(entry, time.time(), status_seconds, full_minutes)
+        return self._render_saved_data(entry, settings, dimensions, theme, fresh=fresh)
+
+    def _render_saved_data(self, entry, settings, dimensions, theme, *, fresh):
         data = self._clone_data(entry["data"])
         data.update(_status_updated_at=entry["status_updated_at"], _full_updated_at=entry["full_updated_at"],
                     _cached_source_stale=not fresh, refresh_mode="cache", api_calls=0)
@@ -382,7 +401,6 @@ class SteamProfileDashboard(BasePlugin):
         if status_is_fresh:
             data["api_calls"] = 0
             data["refresh_mode"] = "cache"
-            data["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
             data["_status_updated_at"] = cache_entry.get("status_updated_at", now)
             data["_full_updated_at"] = cache_entry.get("full_updated_at", now)
             return data

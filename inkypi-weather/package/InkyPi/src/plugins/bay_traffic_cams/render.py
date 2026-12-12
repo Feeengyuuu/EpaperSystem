@@ -74,9 +74,9 @@ def age_label(frame, now):
     stamp = (frame or {}).get("taken") or (frame or {}).get("fetched")
     try:
         taken = datetime.fromisoformat(str(stamp))
+        minutes = max(0, int((now - taken).total_seconds() // 60))
     except (TypeError, ValueError):
-        return "", False
-    minutes = max(0, int((now - taken).total_seconds() // 60))
+        return ("时间未知", True) if frame else ("", False)
     text = "刚刚" if minutes < 1 else f"{minutes}分钟前" if minutes < 60 else f"{minutes // 60}小时前"
     return text, minutes >= STALE_MINUTES
 
@@ -181,8 +181,9 @@ def _crt_osd(canvas, screen, number, camera, frame, now, *, size):
     if frame is None:
         return
     age, stale = age_label(frame, now)
-    if stale:
-        canvas.text((sx1 - pad, sy0 + pad + size / 2), f"画面停更 {age}", max(9, size - 4), crt.PALETTE["stale"],
+    if stale or frame.get("live") is False:
+        status = "画面停更" if stale else "缓存"
+        canvas.text((sx1 - pad, sy0 + pad + size / 2), f"{status} {age}", max(9, size - 4), crt.PALETTE["stale"],
                     anchor="rm", stroke=(0, 0, 0))
     else:
         rec_w = crt.osd_text(canvas.draw, (sx1 - pad, sy0 + pad), "REC", size, crt.REC, anchor="ra")
@@ -301,7 +302,9 @@ def _main(canvas, payload, now):
     if getattr(canvas, "crt", False):
         _crt_osd(canvas, screen, 1, camera, frame, now, size=13)
     elif frame is not None and not stale:
-        _badge(canvas, (x0 + 10, y0 + 10), "● LIVE", canvas.color("live"), 11)
+        cached = frame.get("live") is False
+        _badge(canvas, (x0 + 10, y0 + 10), "缓存" if cached else "● LIVE",
+               canvas.color("stale" if cached else "live"), 11)
     if getattr(canvas, "crt", False):
         pass
     elif stale:

@@ -92,6 +92,24 @@ def seed(plugin, *, settings=None, style=OLD_STYLE, mode="day", age=5, owner=OWN
     return root, entry
 
 
+def test_broken_png_repaired_from_fresh_data_without_refreshing_the_sample(tmp_path, monkeypatch):
+    plugin = subject(tmp_path, monkeypatch)
+    root, entry = seed(plugin, style=steam_module.STEAM_DASHBOARD_STYLE_VERSION)
+    picture = Path(entry["image_path"])
+    picture.write_bytes(b"broken")
+    original = picture.with_suffix(".json").read_bytes()
+    device = Device()
+    monkeypatch.setattr(device, "load_env_key", lambda _: "test")
+    monkeypatch.setattr(steam_module, "get_theme_context", lambda _: theme())
+    with plugin.generate_image(SETTINGS, device) as image:
+        assert read_source_provenance(image) is SourceProvenance.FRESH_CACHE
+        assert image.info["steam_profile_status_updated_at"] == entry["status_updated_at"]
+    assert picture.with_suffix(".json").read_bytes() == original
+    with Image.open(picture) as repaired:
+        assert repaired.size == (800, 480)
+        repaired.verify()
+
+
 def tree_snapshot(root):
     return {str(path.relative_to(root)): (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
             for path in root.rglob("*") if path.is_file()}

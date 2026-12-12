@@ -116,7 +116,7 @@ class BayTrafficCams(BasePlugin):
         fetched when nearer ones are down.
         """
         directory = self._frames_dir()
-        meta = self._read_meta(directory)
+        meta = self._recent_meta(self._read_meta(directory), now)
         namespace = None
         frames, changed = {}, False
         http = get_http_client()
@@ -125,41 +125,52 @@ class BayTrafficCams(BasePlugin):
                 break
             name = self._frame_name(url)
             path = directory / f"{name}.jpg"
-            live = False
             if allow_network and context.remaining_seconds() >= MIN_SECONDS_PER_FRAME:
                 try:
                     response = http.request_bytes("GET", url, timeout=6, max_bytes=FRAME_LIMITS.max_bytes,
                                                   context=context, headers={"User-Agent": sources.USER_AGENT},
                                                   allow_redirects=False)
-                    with safe_open_image(response.data, limits=FRAME_LIMITS):
-                        pass
-                    namespace = namespace or cache_namespace_for_directory(directory, FRAME_BUDGET)
-                    namespace.put_bytes(path.name, response.data)
-                    taken = sources.frame_time(response.headers)
-                    meta[name] = {"taken": taken.isoformat() if taken else None, "fetched": now.isoformat()}
-                    changed = live = True
+                    with safe_open_image(response.data, limits=FRAME_LIMITS) as source:
+                        if not sources.is_placeholder(source):
+                            taken = sources.frame_time(response.headers)
+                            _checkpoint(context)
+                            namespace = namespace or cache_namespace_for_directory(directory, FRAME_BUDGET)
+                            namespace.put_bytes(path.name, response.data)
+                            meta[name] = {"taken": taken.isoformat() if taken else None, "fetched": now.isoformat()}
+                            frames[url] = {**meta[name], "image": source.convert("RGB"), "live": True}
+                            changed = True
+                            continue
                 except TaskCancelled:
+                    for frame in frames.values():
+                        frame["image"].close()
                     raise
                 except Exception as exc:  # one camera down never blanks the wall
                     logger.warning("Traffic camera still unavailable (%s)", type(exc).__name__)
             try:
-                if path.is_file() and not path.is_symlink():
+                if name in meta and path.is_file() and not path.is_symlink():
                     with safe_open_image(path, limits=FRAME_LIMITS) as source:
-                        image = source.convert("RGB")
-                    if sources.is_placeholder(image):
-                        image.close()
-                    else:
-                        frames[url] = {"image": image, "live": live, **(meta.get(name) or {})}
+                        if not sources.is_placeholder(source):
+                            frames[url] = {**meta[name], "image": source.convert("RGB"), "live": False}
             except Exception as exc:
                 logger.debug("Stored traffic still unreadable: %s", exc)
         if changed:
             try:
-                atomic_write_json(directory / "frames.json", self._recent_meta(meta, now))
+                atomic_write_json(directory / "frames.json", meta)
             except OSError as exc:
                 logger.warning("Traffic still index not saved: %s", exc)
         return frames
 
     def _payload(self, settings, now, *, allow_network, context):
+        frames = {}
+        try:
+            return self._collect(settings, now, frames, allow_network=allow_network, context=context)
+        except BaseException:
+            # Completed batches still belong to us until the renderer gets the payload.
+            for frame in frames.values():
+                frame["image"].close()
+            raise
+
+    def _collect(self, settings, now, frames, *, allow_network, context):
         home = self._home(settings)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=512 * 1024, checkpoint=_checkpoint)
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
@@ -178,24 +189,24 @@ class BayTrafficCams(BasePlugin):
             # The main view patrols the whole Bay Area; the wall stays the nearest to home.
             leads = [dict(camera, patrol=True) for camera in sources.patrol(
                 data.get("patrol"), now, {camera["id"] for camera in nearby[:SIDE_COUNT]}, PATROL_CANDIDATES)]
-        frames = self._load_frames([camera["image"] for camera in leads], now, allow_network=allow_network,
-                                   context=context, want=1)
+        def collect(urls, want=None):
+            pending = [url for url in urls if url not in frames]
+            frames.update(self._load_frames(pending, now, allow_network=allow_network, context=context, want=want))
+
+        collect([camera["image"] for camera in leads], want=1)
         lead = next((camera for camera in leads if camera["image"] in frames), None)
         # Spare cameras stand by in order for any of the nearest that are down.
         nearby = [camera for camera in nearby if lead is None or camera["id"] != lead["id"]]
-        frames.update(self._load_frames([camera["image"] for camera in nearby], now, allow_network=allow_network,
-                                        context=context, want=SIDE_COUNT + (0 if lead else 1)))
+        collect([camera["image"] for camera in nearby], want=SIDE_COUNT + (0 if lead else 1))
         chosen = ([lead] if lead else []) + [camera for camera in nearby if camera["image"] in frames]
         chosen = chosen[:CAMERA_COUNT]
         extras = []
         if chosen:
-            frames.update(self._load_frames(chosen[0].get("history") or [], now, allow_network=allow_network,
-                                            context=context))
+            collect(chosen[0].get("history") or [])
             if chosen[0].get("patrol") and not sources.history_is_fresh(chosen[0], frames, now):
                 # Old reference stills would mislead: the strip patrols more of the Bay Area instead.
                 others = [camera for camera in leads if camera["image"] != chosen[0]["image"]]
-                frames.update(self._load_frames([camera["image"] for camera in others], now,
-                                                allow_network=allow_network, context=context, want=EXTRA_PATROL))
+                collect([camera["image"] for camera in others], want=EXTRA_PATROL)
                 extras = [camera for camera in others if camera["image"] in frames][:EXTRA_PATROL]
         # What the district's message signs report, for the header's board: an extra, asked last so
         # it never takes a still's time, and never part of the page's health.

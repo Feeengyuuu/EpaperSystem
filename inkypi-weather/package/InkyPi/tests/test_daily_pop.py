@@ -1,4 +1,5 @@
 import sys
+import json
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -8,10 +9,27 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from plugins.daily_pop import sources  # noqa: E402
-from plugins.daily_pop.daily_pop import chart_moves  # noqa: E402
+from plugins.daily_pop.daily_pop import DailyPop, chart_moves  # noqa: E402
 from plugins.daily_pop.render import earth_disc, render_page  # noqa: E402
 
 NOW = datetime(2026, 10, 24, 10, 30, tzinfo=sources.PACIFIC)
+
+
+@pytest.mark.parametrize("bad", [7, {"current": [None]}, {"previous": [{"name": []}]}])
+def test_invalid_chart_and_puzzle_history_are_isolated(tmp_path, monkeypatch, bad):
+    from plugins.base_plugin.source_book import SourceBook
+
+    monkeypatch.setenv("DAILY_POP_CACHE_DIR", str(tmp_path))
+    plugin = DailyPop({"id": "daily_pop"})
+    good = {"previous": [{"title": "B", "views": 100}]}
+    path = tmp_path / "history.json"
+    path.write_text(json.dumps({"songs": bad, "bilibili": good, "puzzle": {"current": "?", "previous": 2}}))
+    monkeypatch.setattr(SourceBook, "load", lambda *args, **kw: {"state": "unavailable", "data": {}})
+    for network in (False, True):
+        history = plugin._payload({}, NOW, allow_network=network, context=None)["history"]
+        assert not history.get("songs") and not history.get("puzzle")
+        assert history["bilibili"] == good
+    assert json.loads(path.read_text())["songs"] == bad
 
 
 def test_bilibili_keeps_titles_counts_and_https_covers():

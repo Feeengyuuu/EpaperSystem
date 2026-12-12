@@ -24,6 +24,7 @@ from utils.app_utils import coerce_bool, get_available_font_names
 from utils.atomic_file import atomic_write_json
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
+from utils.plugin_cache import validated_history
 from utils.remote_thumbnails import load_thumbnails
 
 from . import sources
@@ -69,6 +70,12 @@ def _checkpoint(context):
     validator = current_instance_identity_validator()
     if identity is not None and validator is not None and not validator(identity):
         raise TaskCancelled("全网热搜 instance changed during refresh")
+
+
+def _valid_sample(_platform, sample):
+    return isinstance(sample, list) and all(
+        isinstance(row, dict) and isinstance(row.get("title"), str) and row["title"].strip()
+        and type(row.get("rank")) is int and row["rank"] > 0 for row in sample)
 
 
 def list_moves(current, previous):
@@ -150,7 +157,7 @@ class CnHotSearch(BasePlugin):
             spec = Source(platform, {"board": "realtime"}, fetch, fresh_seconds=FRESH_SECONDS,
                           usable_seconds=USABLE_SECONDS, validate=sources.valid_rows, timeout_seconds=9)
             results[platform] = book.load(spec, now, allow_network=allow_network, context=context, force=force)
-        history = self._read_history()
+        history = validated_history(self._read_history(), _valid_sample)
         if allow_network and any([self._roll(history, platform, result) for platform, result in results.items()]):
             try:
                 atomic_write_json(self._history_path(), history)

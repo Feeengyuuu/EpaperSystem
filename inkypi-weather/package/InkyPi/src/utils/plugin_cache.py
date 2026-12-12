@@ -58,6 +58,22 @@ def parse_datetime(value):
     return parsed.astimezone(timezone.utc)
 
 
+def validated_history(history, valid_sample):
+    """Keep independent readings intact. Dropping individual rows would shift every later rank."""
+    clean = {}
+    for name, entry in history.items():
+        if not isinstance(entry, dict):
+            continue
+        kept = dict(entry)
+        for key in ("current", "previous"):
+            if key in entry and not valid_sample(name, entry[key]):
+                kept.pop(key)
+                kept.pop(f"{key}_at", None)
+        if "current" in kept or "previous" in kept:
+            clean[name] = kept
+    return clean
+
+
 def unix_sample_time(value, now):
     """Return a usable source timestamp, never a new timestamp for an unknown reading."""
     if isinstance(value, bool):

@@ -670,6 +670,25 @@ def test_daily_art_manifest_declares_presentation_capability():
 
 
 @pytest.mark.parametrize("cadence", ["daily", "hourly"])
+@pytest.mark.parametrize("cached", ["missing", "broken", "old"])
+def test_bucketed_failure_does_not_renew_the_last_artwork(tmp_path, monkeypatch, cadence, cached):
+    plugin = make_plugin(tmp_path)
+    path = tmp_path / "last.png"
+    if cached == "old":
+        with Image.new("RGB", (32, 32), "red") as old:
+            old.save(path)
+    elif cached == "broken":
+        path.write_bytes(b"broken")
+    monkeypatch.setattr(plugin, "_read_daily_cache", lambda: {"image_path": str(path)})
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda *_: [])
+    monkeypatch.setattr(plugin, "_write_art_context", lambda *_: pytest.fail("renewed old context"))
+    with plugin.generate_image(bound_settings(cadence=cadence), FakeDeviceConfig()) as image:
+        expected = SourceProvenance.STALE_CACHE if cached == "old" else SourceProvenance.LOCAL_FALLBACK
+        assert read_source_provenance(image) is expected
+        assert image.info["inkypi_skip_cache"] is True
+
+
+@pytest.mark.parametrize("cadence", ["daily", "hourly"])
 def test_bucketed_cadence_presentation_is_no_change_and_zero_provider(tmp_path, monkeypatch, cadence):
     plugin = make_plugin(tmp_path)
     settings = bound_settings(cadence=cadence)

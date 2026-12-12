@@ -172,6 +172,52 @@ def _jpeg(colour=None):
     return buffer.getvalue()
 
 
+def test_placeholder_preserves_last_road_frame_and_its_age_until_expiry(monkeypatch, tmp_path):
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    url = f"{BASE}/tva0/tva0.jpg"
+    road = _jpeg()
+    stills = iter([road, _jpeg((255, 255, 255)), road])
+
+    class Http:
+        def request_bytes(self, *args, **kwargs):
+            return _Response(next(stills))
+
+    monkeypatch.setattr(plugin_module, "get_http_client", Http)
+    path = plugin._frames_dir() / (plugin._frame_name(url) + ".jpg")
+    for minute, network, live in ((0, True, True), (1, True, False), (2, False, False), (3, True, True)):
+        when = NOW + timedelta(minutes=minute)
+        frames = plugin._load_frames([url], when, allow_network=network, context=context)
+        assert path.read_bytes() == road and url in frames
+        try:
+            assert frames[url]["live"] is live
+            assert frames[url]["fetched"] == (when if live else NOW).isoformat()
+        finally:
+            frames[url]["image"].close()
+    assert not plugin._load_frames([url], NOW + timedelta(days=8), allow_network=False, context=context)
+
+
+def test_cancel_loading_side_cameras_closes_the_main_frame(monkeypatch, tmp_path):
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    frame = _road()
+    calls = []
+
+    def load(*args, **kwargs):
+        if calls:
+            raise plugin_module.TaskCancelled("cancel")
+        calls.append(True)
+        return {"main": {"image": frame}}
+
+    monkeypatch.setattr(plugin, "_load_frames", load)
+    with pytest.raises(plugin_module.TaskCancelled):
+        plugin._payload({}, NOW, allow_network=False, context=context)
+    with pytest.raises(ValueError, match="closed"):
+        frame.load()
+
+
 def test_a_camera_that_is_down_gives_way_to_the_next_nearest(monkeypatch, tmp_path):
     rows = [_row(f"TVA{index} -- {route} : Place {index}", route, "South", 37.548 + index / 1000, -121.988)
             for index, route in enumerate(["I-880", "I-680", "SR-84", "SR-238", "SR-262", "US-101", "SR-92"])]

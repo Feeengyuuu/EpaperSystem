@@ -22,6 +22,7 @@ from utils.app_utils import coerce_bool, get_available_font_names
 from utils.atomic_file import atomic_write_json
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
+from utils.plugin_cache import validated_history
 from utils.remote_thumbnails import load_thumbnails
 
 from . import sources
@@ -52,6 +53,15 @@ def _checkpoint(context):
     validator = current_instance_identity_validator()
     if identity is not None and validator is not None and not validator(identity):
         raise TaskCancelled("Daily Pop instance changed during refresh")
+
+
+def _valid_sample(name, sample):
+    if name == "puzzle":
+        return (isinstance(sample, dict) and isinstance(sample.get("fen"), str)
+                and isinstance(sample.get("solution", ""), str))
+    key = "title" if name == "bilibili" else "name"
+    return isinstance(sample, list) and all(
+        isinstance(row, dict) and isinstance(row.get(key), str) and row[key].strip() for row in sample)
 
 
 def chart_moves(current, previous, key):
@@ -153,7 +163,7 @@ class DailyPop(BasePlugin):
         # it the card is Apple's alone, and it stays out of the page's provenance.
         spotify = load(Source("spotify", {"chart": "global-weekly"}, sources.fetch_spotify, fresh_seconds=12 * 3600,
                               usable_seconds=10 * 86400, validate=sources.valid_songs, timeout_seconds=10))
-        history = self._read_history()
+        history = validated_history(self._read_history(), _valid_sample)
         changed = False
         if allow_network:
             changed |= self._roll_history(history, "bilibili", results["bilibili"], "videos")
