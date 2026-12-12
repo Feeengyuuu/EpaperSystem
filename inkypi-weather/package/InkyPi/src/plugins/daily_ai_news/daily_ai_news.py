@@ -122,6 +122,11 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         params["available_fonts"] = get_available_font_names(default=DEFAULT_FONT)
         return params
 
+    @staticmethod
+    def _cache_only(settings):
+        return any(common._enabled(settings.get(key))
+                   for key in ("_theme_render_only", "_cached_render_only", "cached_render_only"))
+
     def generate_image(self, settings, device_config):
         settings = settings or {}
         dimensions = self.get_dimensions(device_config)
@@ -134,7 +139,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         except TaskCancelled:
             raise
         except Exception as exc:
-            if common._enabled(settings.get("_theme_render_only")):
+            if self._cache_only(settings):
                 raise
             logger.exception("Daily AI news failed")
             brief = self._fallback_brief(settings, now, str(exc))
@@ -144,7 +149,8 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             )
 
         brief = self._simplify_chinese_payload(brief)
-        if not common._enabled(settings.get("_theme_render_only")):
+        if (not self._cache_only(settings) and brief.get("_source_provenance") not in
+                {SourceProvenance.STALE_CACHE.value, SourceProvenance.LOCAL_FALLBACK.value}):
             self._write_news_context(brief, now)
         theme_context = settings.get("_inkypi_theme") or self.resolve_theme(settings, device_config, now=now)
         image = self._render(dimensions, settings, brief, now, theme_context)
@@ -195,10 +201,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         model = summary_model(settings.get("model"))
         feeds_text = self._effective_feeds_text(settings.get("feed_urls"))
         max_items = common._parse_int(settings.get("max_items"), 22, 6, 40)
-        theme_render_only = common._enabled(settings.get("_theme_render_only"))
-        cache_only_render = theme_render_only or common._enabled(
-            settings.get("_cached_render_only") or settings.get("cached_render_only")
-        )
+        cache_only_render = self._cache_only(settings)
         force_refresh = common._enabled(settings.get("force_refresh")) and not cache_only_render
         date_key = now.strftime("%Y-%m-%d")
         cache_key = self._cache_key(
@@ -208,14 +211,15 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             max_items,
             settings.get("region_focus"),
         )
-        cache_dir = self._cache_dir(create=False) if theme_render_only else self._cache_dir()
-        cached = common._safe_json_load(cache_dir / "brief.json", {})
+        cache_dir = self._cache_dir(create=False) if cache_only_render else self._cache_dir()
+        cache_file = cache_dir / "brief.json"
+        cached = common._safe_json_load(cache_file, {})
         cache_matches = cached.get("cache_key") == cache_key
         # A theme redraw only recolors the brief on screen. After local midnight
         # that is still the previous day's brief until the scheduled DATA
         # refresh, but never one built for other settings or another schema.
         if (
-            theme_render_only
+            cache_only_render
             and cached.get("brief")
             and not cache_matches
             and not self._brief_built_for_settings(
@@ -229,65 +233,22 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             raise RuntimeError(
                 "Theme-only redraw requires a matching Daily AI News cache."
             )
-        payload = self._get_brief_unclassified(settings, device_config, now)
-        if payload.get("from_cache"):
-            policy_fresh = bool(payload.pop("_policy_fresh_cache", False))
-            provenance = (
-                SourceProvenance.FRESH_CACHE
-                if policy_fresh or (cache_matches and not force_refresh)
-                else SourceProvenance.STALE_CACHE
-            )
-        else:
-            provenance = SourceProvenance.LIVE
-        return self._mark_source_provenance(payload, provenance)
-
-    def _get_brief_unclassified(
-        self,
-        settings,
-        device_config,
-        now: datetime,
-    ) -> dict[str, Any]:
-        model = summary_model(settings.get("model"))
-        feeds_text = self._effective_feeds_text(settings.get("feed_urls"))
-        max_items = common._parse_int(settings.get("max_items"), 22, 6, 40)
-        theme_render_only = common._enabled(settings.get("_theme_render_only"))
-        cache_only_render = theme_render_only or common._enabled(settings.get("_cached_render_only") or settings.get("cached_render_only"))
-        force_refresh = common._enabled(settings.get("force_refresh")) and not cache_only_render
-        date_key = now.strftime("%Y-%m-%d")
-        cache_key = self._cache_key(date_key, model, feeds_text, max_items, settings.get("region_focus"))
-
-        cache_dir = self._cache_dir(create=False) if theme_render_only else self._cache_dir()
-        cache_file = cache_dir / "brief.json"
-        cached = common._safe_json_load(cache_file, {})
-        cache_matches_current_settings = cached.get("cache_key") == cache_key
-        if cached.get("brief") and (cache_only_render or (cache_matches_current_settings and not force_refresh)):
+        if cached.get("brief") and (cache_only_render or (cache_matches and not force_refresh)):
             cached["from_cache"] = True
-            if cache_only_render and not (
-                cache_matches_current_settings
-                or self._brief_built_for_settings(
-                    cached,
-                    model,
-                    feeds_text,
-                    max_items,
-                    settings.get("region_focus"),
-                )
-            ):
-                # Normal operation, not a failure: the header shows it as plain "· 缓存".
-                cached["notice"] = "仅重渲染显示，复用现有新闻缓存。"
-            return cached
-        if theme_render_only:
+            provenance = SourceProvenance.FRESH_CACHE if cache_matches else SourceProvenance.STALE_CACHE
+            return self._mark_source_provenance(cached, provenance)
+        if cache_only_render:
             raise RuntimeError("Theme-only redraw requires a warm Daily AI News cache.")
 
         if (
             force_refresh
-            and cache_matches_current_settings
+            and cache_matches
             and cached.get("date") == date_key
             and not self._allow_api_call(settings, date_key)
         ):
             cached["from_cache"] = True
-            cached["_policy_fresh_cache"] = True
             cached["notice"] = "已按今日 API 限额复用计划内最新缓存。"
-            return cached
+            return self._mark_source_provenance(cached, SourceProvenance.FRESH_CACHE)
 
         recent_titles = self._load_recent_news_titles(now)
         items = self._drop_stale_items(self._fetch_items(feeds_text, max_items), now)
@@ -299,11 +260,11 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             if stale:
                 stale["from_cache"] = True
                 stale["warning"] = "新闻源暂不可用，显示旧缓存。"
-                return stale
+                return self._mark_source_provenance(stale, SourceProvenance.STALE_CACHE)
             raise RuntimeError("No RSS items could be fetched.")
 
         stale = cached if cached.get("brief") else None
-        stale_matches_current_settings = bool(stale and cache_matches_current_settings)
+        stale_matches_current_settings = bool(stale and cache_matches)
         market_snapshot = self._fetch_market_snapshot(now, device_config)
         openai_key = device_config.load_env_key("OPEN_AI_SECRET") or device_config.load_env_key("OPENAI_API_KEY")
         groq_key = device_config.load_env_key("GROQ_API_KEY")
@@ -316,7 +277,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
                 if stale_matches_current_settings or (stale and rss_needs_translation):
                     stale["from_cache"] = True
                     stale["warning"] = "已达到今日 API 调用上限，显示旧中文缓存。"
-                    return stale
+                    return self._mark_source_provenance(stale, SourceProvenance.STALE_CACHE)
                 brief = self._rss_only_brief(items, "已达到今日 API 调用上限，使用 RSS 兜底。", recent_titles)
             else:
                 try:
@@ -329,13 +290,13 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
                     if stale_matches_current_settings or (stale and rss_needs_translation):
                         stale["from_cache"] = True
                         stale["warning"] = f"AI 摘要失败，显示旧中文缓存：{str(exc)[:80]}"
-                        return stale
+                        return self._mark_source_provenance(stale, SourceProvenance.STALE_CACHE)
                     brief = self._rss_only_brief(items, f"AI 摘要失败，使用 RSS 兜底：{str(exc)[:60]}", recent_titles)
         else:
             if stale and rss_needs_translation:
                 stale["from_cache"] = True
                 stale["warning"] = "未配置 AI 密钥，显示旧中文缓存。"
-                return stale
+                return self._mark_source_provenance(stale, SourceProvenance.STALE_CACHE)
             brief = self._rss_only_brief(items, "未配置 AI 密钥，使用 RSS 兜底。", recent_titles)
 
         payload_model = brief.pop("_model", model)
@@ -362,7 +323,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         self._record_recent_news_titles(payload, now)
         if used_ai:
             self._record_api_call(date_key)
-        return payload
+        return self._mark_source_provenance(payload, SourceProvenance.LIVE)
 
     @staticmethod
     def _mark_source_provenance(payload, provenance):
@@ -486,8 +447,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         """{picture URL: thumbnail} for the first STORY_PHOTOS stories of each column, each story's
         "photo_url" set to its own: its article page's picture, else its RSS item's. Pages already
         read answer from what is kept; at most STORY_NEW_PAGES new ones are read a refresh."""
-        cached_only = any(common._enabled(settings.get(key))
-                          for key in ("_theme_render_only", "_cached_render_only", "cached_render_only"))
+        cached_only = self._cache_only(settings)
         directory = self._cache_dir(create=not cached_only) / "lead_photos"
         kept, context, budget = directory / "articles.json", task_context_or_default(STORY_PHOTO_SECONDS), STORY_NEW_PAGES
         for item in [story for column in columns for story in column[:STORY_PHOTOS]]:
@@ -531,8 +491,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
     def _lead_picture(self, lead: dict[str, Any], settings) -> Image.Image | None:
         """The picture under the lead's headline (news_pictures): its article page's photo, else its
         RSS item's, else the generated illustration of its topic."""
-        cached_only = any(common._enabled(settings.get(key))
-                          for key in ("_theme_render_only", "_cached_render_only", "cached_render_only"))
+        cached_only = self._cache_only(settings)
         photo = None
         try:
             url = news_pictures.article_picture(
@@ -553,8 +512,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         """The lead's picture from its cache, fetched first on a data refresh; None when it is not at hand."""
         if not url:
             return None
-        cached_only = any(common._enabled(settings.get(key))
-                          for key in ("_theme_render_only", "_cached_render_only", "cached_render_only"))
+        cached_only = self._cache_only(settings)
         try:
             found = load_thumbnails([url], self._cache_dir(create=not cached_only) / "lead_photos",
                                     http=get_http_client(), context=task_context_or_default(LEAD_PHOTO_SECONDS),

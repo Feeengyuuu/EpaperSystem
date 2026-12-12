@@ -616,7 +616,8 @@ def test_night_palette_forces_pure_black_canvas_and_header():
     assert palette["header"] == (0, 0, 0)
 
 
-def test_theme_only_warm_brief_uses_injected_palette_without_provider_calls(monkeypatch, tmp_path):
+@pytest.mark.parametrize("flag", ["_theme_render_only", "_cached_render_only", "cached_render_only"])
+def test_theme_only_warm_brief_uses_injected_palette_without_provider_calls(monkeypatch, tmp_path, flag):
     plugin = _plugin()
     device = _ThemeDeviceConfig()
     monkeypatch.setattr(plugin, "_cache_dir", lambda create=True: tmp_path)
@@ -662,8 +663,9 @@ def test_theme_only_warm_brief_uses_injected_palette_without_provider_calls(monk
         accent=(76, 190, 238),
     )
 
-    day_image = plugin.generate_image({**settings, "_theme_render_only": True, "_inkypi_theme": day}, device)
-    night_image = plugin.generate_image({**settings, "_theme_render_only": True, "_inkypi_theme": night}, device)
+    monkeypatch.setattr(plugin, "_write_news_context", fail_provider)
+    day_image = plugin.generate_image({**settings, flag: True, "_inkypi_theme": day}, device)
+    night_image = plugin.generate_image({**settings, flag: True, "_inkypi_theme": night}, device)
 
     original_day = daily_ai_news_module.get_theme_palette("day")
     assert day_image.getpixel((0, 479)) == original_day["background"]
@@ -673,7 +675,8 @@ def test_theme_only_warm_brief_uses_injected_palette_without_provider_calls(monk
     assert hashlib.sha256(day_image.tobytes()).digest() != hashlib.sha256(night_image.tobytes()).digest()
 
 
-def test_theme_only_brief_cache_miss_fails_without_provider_calls(monkeypatch, tmp_path):
+@pytest.mark.parametrize("flag", ["_theme_render_only", "_cached_render_only", "cached_render_only"])
+def test_theme_only_brief_cache_miss_fails_without_provider_calls(monkeypatch, tmp_path, flag):
     plugin = _plugin()
     monkeypatch.setattr(plugin, "_cache_dir", lambda create=True: tmp_path)
     calls = {"items": 0}
@@ -686,7 +689,7 @@ def test_theme_only_brief_cache_miss_fails_without_provider_calls(monkeypatch, t
 
     with pytest.raises(RuntimeError, match="warm .*cache"):
         plugin._get_brief(
-            {"_theme_render_only": True, "feed_urls": news_sources.DEFAULT_FEEDS},
+            {flag: True, "feed_urls": news_sources.DEFAULT_FEEDS, "force_refresh": True},
             _ThemeDeviceConfig(),
             datetime(2026, 7, 11, 9, 0),
         )
