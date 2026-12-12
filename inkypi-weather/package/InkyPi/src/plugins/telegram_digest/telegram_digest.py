@@ -21,7 +21,7 @@ from plugins.base_plugin.refresh_on_display_presentation import RefreshOnDisplay
 from plugins.base_plugin.render_provenance import SourceProvenance, attach_source_provenance
 from plugins.telegram_digest import account_worker
 from plugins.telegram_digest.briefing_page import DAY_TAG_COLOURS, NIGHT_TAG_COLOURS, BriefingPageMixin
-from plugins.telegram_digest.curation import VISIBLE_COUNT, Curator, feature_picture, split_lead
+from plugins.telegram_digest.curation import VISIBLE_COUNT, Curator, feature_picture, split_lead, split_terms
 from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import bounded_int, coerce_bool
@@ -121,7 +121,7 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
             "cache": SourceProvenance.STALE_CACHE,
         }.get(source_state, SourceProvenance.LOCAL_FALLBACK)
         attach_source_provenance(image, provenance)
-        if provenance is SourceProvenance.LOCAL_FALLBACK:
+        if provenance is not SourceProvenance.LIVE:
             image.info["inkypi_skip_cache"] = True
         if not theme_render_only:
             self._remember_displayed_messages(payload, settings, now)
@@ -141,7 +141,7 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
             request=request,
             resolved_theme_context=resolved_theme_context,
         )
-        if not preparation.changed:
+        if not preparation.changed or preparation.image.info.get("inkypi_skip_cache"):
             return preparation
         state = self._read_state()
         if not self._valid_state(state):
@@ -230,19 +230,79 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
             logger.warning("Could not reconcile Telegram display receipt: %s", exc)
         return None
 
+    def _digest_scope(self, settings, mode, device_config=None):
+        """Keep the provider cursor per credential, but scope page contents to its selection."""
+        if mode == "account":
+            owner = [self._setting_or_env(settings, ("telegramSessionPath", "sessionPath"), device_config,
+                                          "TELEGRAM_SESSION_PATH"),
+                     self._setting_or_env(settings, ("telegramApiId", "apiId"), device_config, "TELEGRAM_API_ID")]
+            selection = [self._dialog_filter(settings), self._enabled(settings.get("unreadOnly"), default=True),
+                         self._enabled(settings.get("includeOutgoing"), default=False),
+                         self._enabled(settings.get("includeText"), default=True)]
+        else:
+            owner = self._bot_token(settings, device_config)
+            selection = [self._chat_filter(settings)]
+        selection.extend(sorted(split_terms(settings.get(key))) for key in ("blockChats", "blockKeywords"))
+
+        def digest(value):
+            return hashlib.sha256(json.dumps(value, ensure_ascii=True).encode()).hexdigest()
+
+        return {"mode": mode, "owner": digest([mode, owner]), "selection": digest(selection)}
+
+    def _matching_state(self, saved, settings, scope):
+        if not self._valid_state(saved):
+            return {}
+        previous = saved.get("scope")
+        if previous == scope:
+            return saved
+        if previous is None:
+            # Older snapshots did not record the selection. Never replay one into a filtered page.
+            # Early account builds could save only the on-display read cursor.
+            if scope["mode"] == "account" and "display_read" in saved and not saved.get("status"):
+                return {"display_read": saved["display_read"]}
+            mode = "account" if (saved.get("status") or {}).get("account_api") else "bot"
+            if mode != scope["mode"]:
+                return {}
+            restricted = self._dialog_filter(settings) or settings.get("blockChats") or settings.get("blockKeywords")
+            explicit_owner = any(settings.get(key) for key in (
+                "telegramSessionPath", "sessionPath", "telegramApiId", "apiId", "botToken", "bot_token"))
+            if not restricted and not (explicit_owner and self._page_messages(saved.get("messages"))):
+                return saved
+        elif not isinstance(previous, dict) or previous.get("owner") != scope["owner"]:
+            return {}
+        # Omit the schema deliberately: progress alone is never a renderable snapshot.
+        key = "display_read" if scope["mode"] == "account" else "last_update_id"
+        return {key: saved[key]} if key in saved else {}
+
     def _payload(self, settings, device_config, now):
-        cache = self._read_state()
+        saved = self._read_state()
+        if not self._valid_state(saved):
+            saved = {}
+        theme_only = self._enabled(settings.get("_theme_render_only"), default=False)
+        if theme_only:
+            saved_mode = "account" if (saved.get("status") or {}).get("account_api") else "bot"
+            access_mode = self._explicit_mode(settings) or saved_mode
+        else:
+            access_mode = self._access_mode(settings, device_config)
+        scope = self._digest_scope(settings, access_mode, device_config)
+        cache = self._matching_state(saved, settings, scope)
         max_messages = bounded_int(settings.get("maxMessages"), DEFAULT_MAX_MESSAGES, 4, MAX_MESSAGE_CACHE)
-        if self._enabled(settings.get("_theme_render_only"), default=False):
-            cached = self._stale_payload(cache, now, "")
-            if cached:
-                return cached
-            return self._sample_payload(settings, now, "sample")
-        access_mode = self._access_mode(settings, device_config)
+
+        def fallback(reason, error=""):
+            stale = self._stale_payload(cache, error)
+            if stale:
+                return stale
+            if self._valid_state(saved):
+                return self._build_payload(settings, [], now, "unavailable", auth_mode=access_mode)
+            return self._sample_payload(settings, now, reason, error)
+
+        if theme_only:
+            return fallback("sample")
 
         if access_mode == "account":
             try:
                 payload = self._fetch_account_payload(settings, device_config, cache, now, max_messages)
+                payload["scope"] = scope
                 self._write_state(payload)
                 self._prune_media(payload)
                 return payload
@@ -250,15 +310,13 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
                 raise
             except Exception as exc:
                 logger.warning("Telegram Digest account refresh failed: %s", exc)
-                stale = self._stale_payload(cache, now, str(exc))
-                if stale:
-                    return stale
-                return self._sample_payload(settings, now, "missing_account", str(exc))
+                return fallback("missing_account", str(exc))
 
         token = self._bot_token(settings, device_config)
         if token:
             try:
                 payload = self._fetch_live_payload(settings, device_config, cache, now, token, max_messages)
+                payload["scope"] = scope
                 self._attach_display_read_state(payload, cache)
                 self._write_state(payload)
                 self._prune_media(payload)
@@ -267,18 +325,11 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
                 raise
             except Exception as exc:
                 logger.warning("Telegram Digest live refresh failed: %s", exc)
-                stale = self._stale_payload(cache, now, str(exc))
-                if stale:
-                    return stale
+                return fallback("sample", str(exc))
 
-        if self._valid_state(cache) and cache.get("messages"):
-            cached = self._stale_payload(cache, now, "" if token else "Missing Telegram bot token")
-            if cached:
-                return cached
+        return fallback("missing_token", "Missing Telegram bot token")
 
-        return self._sample_payload(settings, now, "missing_token" if not token else "sample")
-
-    def _stale_payload(self, cache, now, live_error):
+    def _stale_payload(self, cache, live_error):
         if not self._valid_state(cache):
             return None
         stale = dict(cache)
@@ -300,7 +351,6 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         stale["stats"] = stats
         stale["status"] = dict(stale.get("status") or {})
         stale["status"]["source_state"] = "cache"
-        stale["status"]["generated_at"] = now.isoformat()
         if live_error:
             stale["status"]["live_error"] = live_error
         return stale
@@ -900,12 +950,19 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         unique_paths[0].parent.mkdir(parents=True, exist_ok=True)
         return unique_paths
 
-    def _access_mode(self, settings, device_config):
+    @staticmethod
+    def _explicit_mode(settings):
         explicit = str(settings.get("accessMode") or settings.get("authMode") or "").strip().casefold()
         if explicit in {"account", "user", "mtproto"}:
             return "account"
         if explicit in {"bot", "botapi", "bot_api"}:
             return "bot"
+        return None
+
+    def _access_mode(self, settings, device_config):
+        requested = self._explicit_mode(settings)
+        if requested:
+            return requested
         config = self._account_config(settings, device_config)
         if config["api_id"] and config["api_hash"] and config["session_ready"]:
             return "account"
@@ -1273,6 +1330,7 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         missing_media_count = max(0, len(media_messages) - cached_media_count)
         return {
             "schema": STATE_VERSION,
+            "scope": self._digest_scope(settings, auth_mode),
             "channel_label": self._channel_label(settings, messages),
             "last_update_id": last_update_id,
             "messages": list(messages or []),
@@ -1739,7 +1797,9 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
                 pass
 
     def _valid_state(self, state):
-        return isinstance(state, dict) and state.get("schema") == STATE_VERSION
+        return (isinstance(state, dict) and state.get("schema") == STATE_VERSION
+                and isinstance(state.get("messages", []), list)
+                and isinstance(state.get("status", {}), dict) and isinstance(state.get("stats", {}), dict))
 
     def _api_url(self, token, method):
         return TELEGRAM_API_BASE.format(token=token, method=method)

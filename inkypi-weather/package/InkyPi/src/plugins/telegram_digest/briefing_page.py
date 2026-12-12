@@ -120,7 +120,7 @@ class BriefingPageMixin:
                     rest = [item for item in rest if all(item is not story for story in promoted)]
                 drawn.extend(self._draw_story_list(image, draw, rest[:LIST_ROWS], p))
             else:
-                self._draw_empty_page(draw, p)
+                self._draw_empty_page(draw, p, unavailable=(payload.get("status") or {}).get("source_state") == "unavailable")
         finally:
             self._page_media_held, self._lead_scratch = None, None
         payload["_rendered_visible_keys"] = self._message_keys_for_items(drawn)
@@ -196,6 +196,8 @@ class BriefingPageMixin:
             return "示例内容"
         if source == "cache":
             return "缓存内容"
+        if source == "unavailable":
+            return "暂无匹配缓存"
         mode = str(stats.get("curation") or "")
         if mode == "ai":
             return "AI 精选"
@@ -515,8 +517,12 @@ class BriefingPageMixin:
             self._chip(draw, box[2] - self._x(10), box[1] + self._y(10), label, (24, 28, 34),
                        self._f(12, "bold"), align_right=True)
 
-    def _draw_empty_page(self, draw, p):
+    def _draw_empty_page(self, draw, p, *, unavailable=False):
         x, y = self._x(14), self._y(150)
+        if unavailable:
+            draw.text((x, y), "暂时无法读取消息", font=self._f(30, "bold"), fill=p["ink"])
+            draw.text((x, y + self._y(48)), "当前筛选没有可用缓存，下次刷新时再试。", font=self._f(16), fill=p["muted"])
+            return
         draw.text((x, y), "没有新的未读消息", font=self._f(30, "bold"), fill=p["ink"])
         draw.text((x, y + self._y(48)), "广告已过滤；下次上屏前会再查一次。", font=self._f(16), fill=p["muted"])
 

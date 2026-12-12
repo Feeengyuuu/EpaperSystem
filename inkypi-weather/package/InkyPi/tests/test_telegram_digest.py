@@ -1,7 +1,7 @@
 import json
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -1696,6 +1696,53 @@ def test_bot_force_refresh_still_confirms_skipped_text_update_cursor(tmp_path, m
     assert payload["last_update_id"] == 9
     assert payload["messages"] == []
 
+
+
+def test_account_digest_matches_source_and_filter_without_renewing_sample(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    now = datetime(2026, 6, 27, 18, 42, tzinfo=timezone.utc)
+    settings = {"accessMode": "account", "dialogFilter": "@alpha", "telegramSessionPath": "session-A"}
+    item = {"key": "1:1", "chat_username": "alpha", "raw_text": "Alpha", "media_kind": "text"}
+    seed = plugin._build_payload(settings, [item], now, "live", auth_mode="account")
+    monkeypatch.setattr(plugin, "_fetch_account_payload", lambda *_: seed)
+    plugin._payload(settings, DummyDeviceConfig(), now)
+    saved = (tmp_path / "state.json").read_bytes()
+    assert b"session-A" not in saved
+
+    def offline(*_):
+        raise OSError("offline")
+
+    monkeypatch.setattr(plugin, "_fetch_account_payload", offline)
+    later = now + timedelta(hours=6)
+    for change in ({"dialogFilter": "@beta"}, {"telegramSessionPath": "session-B"},
+                   {"includeText": False}, {"accessMode": "bot", "botToken": "different"}):
+        for theme in (True, False):
+            monkeypatch.setattr(telegram_mod, "get_http_session", lambda: FailingSession())
+            result = plugin._payload({**settings, **change, "_theme_render_only": theme}, DummyDeviceConfig(), later)
+            assert not result["messages"]
+            assert result["status"]["source_state"] not in {"cache", "live"}
+    for theme in (True, False):
+        original = plugin._payload({**settings, "dialogFilter": " @ALPHA ", "_theme_render_only": theme},
+                                   DummyDeviceConfig(), later)
+        assert original["messages"] == [item]
+        assert original["status"]["generated_at"] == now.isoformat()
+    assert (tmp_path / "state.json").read_bytes() == saved
+
+
+def test_bot_new_filter_keeps_only_its_own_cursor_and_empty_result(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    now = datetime(2026, 6, 27, 18, 42, tzinfo=timezone.utc)
+    settings = {"accessMode": "bot", "chatFilter": "@alpha", "botToken": "test-bot-A", "curationMode": "off"}
+    item = {"key": "1:1", "chat_username": "alpha", "raw_text": "Alpha", "media_kind": "text"}
+    state = plugin._build_payload(settings, [item], now, "live", last_update_id=12)
+    plugin._write_state(state)
+    session = FakeSession([FakeResponse({"ok": True, "result": []}) for _ in range(3)])
+    monkeypatch.setattr(telegram_mod, "get_http_session", lambda: session)
+    for change in ({"chatFilter": "@beta"}, {}, {"botToken": "test-bot-B"}):
+        result = plugin._payload({**settings, **change}, DummyDeviceConfig(), now)
+        assert result["messages"] == [] and result["status"]["source_state"] == "live"
+    assert [call["params"].get("offset") for call in session.get_calls] == [13, 13, None]
+    assert "test-bot" not in (tmp_path / "state.json").read_text(encoding="utf-8")
 
 
 def test_live_failure_uses_stale_message_cache(tmp_path, monkeypatch):
