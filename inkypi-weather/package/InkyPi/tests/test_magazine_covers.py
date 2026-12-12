@@ -985,6 +985,41 @@ def test_contain_mode_uses_plain_background_without_blur():
     assert max(fitted.getpixel((400, 40))) < 16
 
 
+@pytest.mark.parametrize("outcome", ["all_failed", "one_valid", "cancelled"])
+def test_preview_attempts_each_cover_once_and_releases_decoded_inputs(tmp_path, monkeypatch, outcome):
+    plugin = MagazineCovers({"id": "magazine_covers"})
+    monkeypatch.setenv("INKYPI_MAGAZINE_COVERS_CACHE", str(tmp_path))
+    sources = "Alpha|https://example.com/a\nBeta|https://example.com/b\nGamma|https://example.com/c"
+    calls, decoded = [], []
+
+    def load(source, dimensions):
+        calls.append(source["name"])
+        if source["name"] == "Gamma" and outcome == "cancelled":
+            raise magazine_module.TaskCancelled("refresh interrupted")
+        if source["name"] == "Beta" and outcome != "all_failed":
+            decoded.append(Image.new("RGB", (210, 350), (123, 10, 20)))
+            return {"image": decoded[-1], "title": "Beta", "page_url": source["url"]}
+        raise ValueError("bad cover")
+
+    monkeypatch.setattr(plugin, "_load_cover", load)
+    settings = dict(sources=sources, rotationMode="rotate", fitMode="triptych", showSourceLabel=False)
+    if outcome == "cancelled":
+        with pytest.raises(magazine_module.TaskCancelled):
+            plugin.generate_image(settings, DummyDeviceConfig())
+    else:
+        with plugin.generate_image(settings, DummyDeviceConfig()) as image:
+            if outcome == "one_valid":
+                assert image.getpixel((400, 240)) == (123, 10, 20)
+                assert read_source_provenance(image) is SourceProvenance.LIVE
+            else:
+                assert read_source_provenance(image) is SourceProvenance.LOCAL_FALLBACK
+    assert calls == ["Alpha", "Beta", "Gamma"]
+    assert not plugin._state_path().exists()
+    for picture in decoded:
+        with pytest.raises(ValueError, match="closed"):
+            picture.getpixel((0, 0))
+
+
 def test_triptych_stateless_preview_loads_three_sources_without_persisting(tmp_path, monkeypatch):
     plugin = MagazineCovers({"id": "magazine_covers"})
     monkeypatch.setenv("INKYPI_MAGAZINE_COVERS_CACHE", str(tmp_path))

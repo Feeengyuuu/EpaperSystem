@@ -343,8 +343,10 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                        for group_config in COMBINED_CHART_GROUPS]
         finally:
             _SHARED_HOMEPAGE.reset(shared_homepage)
+        # Both boards use the same store region, language pair and capsule size.
+        # Enrich them together while keeping every board's original row objects.
+        self._apply_store_metadata([game for games in fetched for game in games], include_images=show_images)
         for group_config, games in zip(COMBINED_CHART_GROUPS, fetched):
-            self._apply_store_metadata(games, include_images=show_images)
             if group_config["table_variant"] == "top_games":
                 # Ranked by the count the row shows, so the board reads in order.
                 games.sort(key=lambda game: -(game.get("current_players") or 0))
@@ -1370,13 +1372,17 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         return games
 
     def _apply_store_metadata(self, games, include_images=True):
+        details, covers = {}, {}
         for game in games:
             app_id = game.get("app_id")
             if app_id is None:
                 continue
 
-            primary = self._fetch_store_appdetails(app_id, STEAM_PRIMARY_GAME_LANGUAGE)
-            secondary = self._fetch_store_appdetails(app_id, STEAM_SECONDARY_GAME_LANGUAGE)
+            key = str(app_id).strip()
+            if key not in details:
+                details[key] = (self._fetch_store_appdetails(app_id, STEAM_PRIMARY_GAME_LANGUAGE),
+                                self._fetch_store_appdetails(app_id, STEAM_SECONDARY_GAME_LANGUAGE))
+            primary, secondary = details[key]
             game["_metadata_checked"] = 2
             game["_metadata_missing"] = int(not primary) + int(not secondary)
             game["_cover_requested"] = include_images
@@ -1397,7 +1403,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             if not include_images:
                 continue
 
-            game["image"] = self._resolve_cover_image(app_id, primary, secondary)
+            if key not in covers:
+                covers[key] = self._resolve_cover_image(app_id, primary, secondary)
+            game["image"] = covers[key]
         if include_images:
             self._attach_studio_logos(games)
 
@@ -1408,12 +1416,16 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         try:
             state_path = self.cache_dir(leaf="media") / STUDIO_STATE_FILE
             state = self._read_studio_state(state_path)
-            clans = self._developer_clans(games, state)
+            unique = {str(game["app_id"]): game for game in games if game.get("app_id") is not None}
+            clans = self._developer_clans(list(unique.values()), state)
             budget = MAX_NEW_STUDIO_LOGOS
+            logos = {}
             for game in games:
                 clan = clans.get(str(game.get("app_id")))
                 if clan and isinstance(game.get("store"), dict):
-                    logo, budget = self._studio_logo(clan, state, budget)
+                    if clan not in logos:
+                        logos[clan], budget = self._studio_logo(clan, state, budget)
+                    logo = logos[clan]
                     if logo:
                         game["store"]["studio_logo"] = logo
             atomic_write_json(state_path, state)

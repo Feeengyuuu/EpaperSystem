@@ -242,7 +242,7 @@ def test_generate_image_combined_mode_renders_two_top_five_live_groups(tmp_path,
         ("steamcharts_trending", 5),
         ("steamcharts_top_games", 5),
     ]
-    assert calls["metadata_batches"] == [([730], False), ([570], False)]
+    assert calls["metadata_batches"] == [([730, 570], False)]
 
 
 def _polyline_y_span(svg):

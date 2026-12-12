@@ -11,6 +11,7 @@ import random
 import re
 import tempfile
 import time
+from contextlib import ExitStack
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
@@ -458,50 +459,41 @@ class MagazineCovers(BasePlugin):
                 random.shuffle(ordered_sources)
 
         errors = []
-        if self._fit_mode(settings) in {"triptych", "three_covers", "gallery"}:
-            source_covers = []
-            # Scans that are a page of type wait here: used only when the covers run short.
-            text_pages = []
+        triptych = self._fit_mode(settings) in {"triptych", "three_covers", "gallery"}
+        with ExitStack() as decoded:
+            covers, text_pages = [], []
             for source in ordered_sources:
                 try:
                     cover = self._load_cover(source, dimensions)
-                    if cover.get("text_page"):
-                        text_pages.append((source, cover))
+                    if not triptych:
+                        try:
+                            image = self._fit_cover(cover["image"], dimensions, settings, source)
+                            return self._mark_provenance(image, "live")
+                        finally:
+                            cover["image"].close()
+                    # Retain at most three text-heavy scans to fill gaps after illustrated covers.
+                    pool = text_pages if cover.get("text_page") else covers
+                    if len(pool) >= TRIPTYCH_COVER_COUNT:
+                        cover["image"].close()
                         continue
-                    source_covers.append((source, cover))
-                    if len(source_covers) >= TRIPTYCH_COVER_COUNT:
+                    decoded.callback(cover["image"].close)
+                    pool.append((source, cover))
+                    if len(covers) == TRIPTYCH_COVER_COUNT:
                         break
                 except TaskCancelled:
                     raise
                 except Exception as exc:
-                    logger.warning("Magazine cover failed for %s: %s", source["name"], exc)
-                    errors.append(f"{source['name']}: {exc}")
-                    if rotation_mode == "random":
-                        self._remember_failure(source)
-            source_covers += text_pages[:max(0, TRIPTYCH_COVER_COUNT - len(source_covers))]
+                    logger.warning("Magazine cover failed for %s (%s)", source["name"], type(exc).__name__)
+                    errors.append(f"{source['name']}: {type(exc).__name__}")
 
-            if len(source_covers) >= TRIPTYCH_COVER_COUNT:
-                image = self._fit_cover_triptych(source_covers, dimensions, settings)
-                return self._mark_provenance(image, "live")
-
-            if source_covers:
-                logger.warning("Only %s covers loaded for triptych; falling back to first cover.", len(source_covers))
-                source, cover = source_covers[0]
+            covers.extend(text_pages[:TRIPTYCH_COVER_COUNT - len(covers)])
+            if len(covers) == TRIPTYCH_COVER_COUNT:
+                return self._mark_provenance(self._fit_cover_triptych(covers, dimensions, settings), "live")
+            if covers:
+                logger.warning("Only %s covers loaded for triptych; falling back to first cover.", len(covers))
+                source, cover = covers[0]
                 image = self._fit_cover(cover["image"], dimensions, settings, source)
                 return self._mark_provenance(image, "live")
-
-        for source in ordered_sources:
-            try:
-                cover = self._load_cover(source, dimensions)
-                image = self._fit_cover(cover["image"], dimensions, settings, source)
-                return self._mark_provenance(image, "live")
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("Magazine cover failed for %s: %s", source["name"], exc)
-                errors.append(f"{source['name']}: {exc}")
-                if rotation_mode == "random":
-                    self._remember_failure(source)
 
         detail = "; ".join(errors[-4:])
         logger.warning("No Pi-safe magazine cover could be fetched. %s", detail)

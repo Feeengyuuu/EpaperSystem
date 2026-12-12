@@ -154,6 +154,51 @@ def test_combined_page_downloads_the_homepage_once(monkeypatch, tmp_path):
     assert len(requests) == 3
 
 
+@pytest.mark.parametrize("include_images", [True, False])
+def test_combined_boards_share_details_and_art_but_keep_each_rows_metrics(monkeypatch, tmp_path, include_images):
+    plugin = _plugin(tmp_path)
+    lookups, covers, studios = [], [], []
+
+    def games(source, _count):
+        return [{"app_id": app, "name": f"{source} {app}", "rank": i, "current_players": count,
+                 "current_players_fmt": str(count), "change_24h_fmt": "+5%", "peak_players_fmt": "1000"}
+                for i, (app, count) in enumerate([(730, 50), (570, 75)], 1)]
+
+    def details(app, language):
+        lookups.append((app, language))
+        return {} if app == 570 else {"name": "Game", "header_image": "https://example.test/730"}
+
+    def get_cover(app, _primary, _secondary):
+        covers.append(app)
+        return f"cover-{app}"
+
+    def clans(rows, state):
+        studios.append(len(rows))
+        return {str(row["app_id"]): "one-studio" for row in rows}
+
+    monkeypatch.setattr(plugin, "_fetch_games", games)
+    monkeypatch.setattr(plugin, "_fetch_store_appdetails", details)
+    monkeypatch.setattr(plugin, "_resolve_cover_image", get_cover)
+    monkeypatch.setattr(plugin, "_developer_clans", clans)
+    monkeypatch.setattr(plugin, "_studio_logo", lambda *args: (studios.append("logo") or "data:sample", 0))
+    monkeypatch.setattr(plugin, "_steam_weekly_ranks", lambda: {})
+    for _ in range(2):
+        lookups.clear()
+        covers.clear()
+        studios.clear()
+        boards = plugin._fetch_combined_chart_groups(5, show_images=include_images)
+        first, second = [group["games"] for group in boards]
+        assert [[row["app_id"] for row in group] for group in (first, second)] == [[730, 570], [570, 730]]
+        assert first[1]["name"] != second[0]["name"]
+        assert first[0]["store"] is not second[1]["store"]
+        assert len(lookups) == len(set(lookups)) == 4
+        assert covers == ([730, 570] if include_images else [])
+        assert studios == ([2, "logo"] if include_images else [])
+        if include_images:
+            assert first[0]["image"] == second[1]["image"] == "cover-730"
+            assert first[1]["store"]["studio_logo"] == second[0]["store"]["studio_logo"]
+
+
 def test_cancelling_the_homepage_download_is_not_reported_as_a_failed_fetch(monkeypatch):
     class Client:
         def request_text(self, *args, **kwargs):
