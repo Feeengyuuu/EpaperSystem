@@ -16,7 +16,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskContext
 from utils.app_utils import coerce_bool, get_available_font_names
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
-from utils.remote_thumbnails import load_thumbnails
+from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 
 from . import sources
 
@@ -158,15 +158,16 @@ class TechPlay(BasePlugin):
         covers = self.cache_dir(env_var="TECH_PLAY_CACHE_DIR", leaf="covers", create=True, strip=True)
         common = {"http": get_http_client(), "context": context, "cached_only": not allow_network,
                   "safe_url": sources.safe_image_url, "user_agent": sources.USER_AGENT}
-        images = load_thumbnails(urls, covers, **common)
         paper_book = self._book("papers", PAPER_CACHE_BUDGET)
 
         def load_paper(spec):
             return paper_book.load(spec, now, allow_network=allow_network, context=context, force=force)
 
-        images.update(self._paper_images(payload["arxiv"]["data"].get("papers", []), load_paper, covers, common))
-        results = [payload[name] for name in ("status", "epic", "upcoming", "arxiv", "speedrun")]
-        payload["provenance"] = combined_provenance(results)
+        with collect_thumbnails() as images:
+            images.update(load_thumbnails(urls, covers, **common))
+            images.update(self._paper_images(payload["arxiv"]["data"].get("papers", []), load_paper, covers, common))
+            results = [payload[name] for name in ("status", "epic", "upcoming", "arxiv", "speedrun")]
+            payload["provenance"] = combined_provenance(results)
         return payload, images
 
     @staticmethod
@@ -193,17 +194,21 @@ class TechPlay(BasePlugin):
                     fresh_seconds=PAPER_SECONDS, usable_seconds=PAPER_SECONDS, validate=sources.valid_institution,
                     timeout_seconds=12, min_remaining_seconds=PAPER_MIN_SECONDS))["data"] or None
         logos = [(paper.get("institution") or {}).get("logo") for paper in shown]
-        images = load_thumbnails([logo for logo in logos if logo], covers, size=LOGO_PIXELS, keep_alpha=True,
-                                 **common)
-        for paper in shown:
-            candidates = figures[id(paper)]
-            found = load_thumbnails(candidates, covers, size=FIGURE_PIXELS, max_bytes=FIGURE_MAX_BYTES, **common)
-            if found:
-                best = min(found, key=lambda url: figure_misfit(found[url], candidates.index(url)))
-                paper["figure"] = best
-                images[best] = found.pop(best)
-                for picture in found.values():
-                    picture.close()
+        with collect_thumbnails() as images:
+            images.update(load_thumbnails([logo for logo in logos if logo], covers, size=LOGO_PIXELS,
+                                          keep_alpha=True, **common))
+            for paper in shown:
+                candidates = figures[id(paper)]
+                found = load_thumbnails(candidates, covers, size=FIGURE_PIXELS, max_bytes=FIGURE_MAX_BYTES, **common)
+                try:
+                    if found:
+                        best = min(found, key=lambda url: figure_misfit(found[url], candidates.index(url)))
+                        paper["figure"] = best
+                        if best not in images:
+                            images[best] = found.pop(best)
+                finally:
+                    for picture in found.values():
+                        picture.close()
         return images
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):

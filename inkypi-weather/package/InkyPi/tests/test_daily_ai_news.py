@@ -3169,6 +3169,34 @@ def test_traditional_feed_items_show_only_when_they_convert_to_simplified_whole(
     assert plugin._traditional_residue("憂鬱") == "鬱"
 
 
+@pytest.mark.parametrize("failure", ["stories", "layout"])
+def test_cancelled_news_page_releases_only_the_images_it_acquired(monkeypatch, failure):
+    from plugins.daily_ai_news.daily_ai_news import NewsPage
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = _plugin()
+    images = [Image.new("RGB", (800, 480)), Image.new("RGB", (8, 8))]
+    monkeypatch.setattr(plugin, "_base_background", lambda *args: images[0])
+    monkeypatch.setattr(plugin, "_lead_picture", lambda *args: images[1])
+
+    def cancel(*args, **kwargs):
+        raise TaskCancelled("stop")
+
+    def stories(*args):
+        if failure == "stories":
+            cancel()
+        images.append(Image.new("RGB", (8, 8)))
+        return {"story": images[-1]}
+
+    monkeypatch.setattr(plugin, "_story_pictures", stories)
+    monkeypatch.setattr(NewsPage, "render", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin._render((800, 480), {}, _page_payload(), datetime(2026, 11, 2, 8, 0), {"mode": "day"})
+    for image in images:
+        with pytest.raises(ValueError, match="closed"):
+            image.load()
+
+
 def test_a_lead_with_a_nyt_picture_shows_it_at_the_bands_left(monkeypatch):
     plugin = _plugin()
     payload = _page_payload()

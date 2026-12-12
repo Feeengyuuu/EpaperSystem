@@ -579,6 +579,38 @@ def _picture(size, colour=(40, 90, 160)):
     return Image.new("RGB", size, colour)
 
 
+def test_a_cancelled_paper_closes_covers_logos_and_the_previous_figure(monkeypatch, tmp_path):
+    from plugins.tech_play import tech_play
+    from runtime.refresh_contracts import TaskCancelled
+
+    monkeypatch.setenv("TECH_PLAY_CACHE_DIR", str(tmp_path))
+    kept = [_picture((16, 16)) for _ in range(3)]
+    calls = []
+
+    def thumbnails(urls, *args, **kwargs):
+        calls.append(list(urls))
+        if len(calls) == 4:
+            raise TaskCancelled("stop")
+        return {("cover", "logo", "first")[len(calls)-1]: kept[len(calls)-1]}
+
+    def detail(source):
+        if source.name == "institution":
+            return {"data": {"logo": "logo"}}
+        return {"data": {"figures": [source.identity["id"]], "affiliations": ["university"]}}
+
+    plugin = tech_play.TechPlay({"id": "tech_play"})
+    original = plugin._paper_images
+    monkeypatch.setattr(tech_play, "load_thumbnails", thumbnails)
+    monkeypatch.setattr(plugin, "_paper_images", lambda papers, load, covers, common:
+                        original([{"id": "first"}, {"id": "second"}], detail, covers, common))
+    with pytest.raises(TaskCancelled):
+        plugin._refresh({}, None, NOW, allow_network=False, context=_context())
+    assert len(calls) == 4
+    for picture in kept:
+        with pytest.raises(ValueError, match="closed"):
+            picture.load()
+
+
 def test_each_shown_paper_takes_its_best_fitting_figure_and_its_organisations_logo(monkeypatch, tmp_path):
     from plugins.tech_play import tech_play
 

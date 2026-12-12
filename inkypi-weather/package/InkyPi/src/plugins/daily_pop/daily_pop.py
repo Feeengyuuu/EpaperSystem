@@ -23,7 +23,7 @@ from utils.atomic_file import atomic_write_json
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
 from utils.plugin_cache import validated_history
-from utils.remote_thumbnails import load_thumbnails
+from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 
 from . import sources
 
@@ -228,21 +228,20 @@ class DailyPop(BasePlugin):
         urls += [payload["puzzle"]["data"].get("image")]
         options = {"http": get_http_client(), "context": context, "safe_url": sources.safe_image_url,
                    "user_agent": sources.USER_AGENT}
-        images = load_thumbnails(urls, self._cache_subdir("covers"), cached_only=not allow_network,
-                                 size=(480, 480), **options)
-        # The shown videos' uploaders, small, beside their names and view counts.
-        faces = [video.get("face") for video in payload["bilibili"]["data"].get("videos", [])[:4] if video.get("face")]
-        if faces:
-            images.update(load_thumbnails(faces, self._cache_subdir("faces"), cached_only=not allow_network,
-                                          size=ARTIST_PIXELS, **options))
-        # The shown songs' artists, small, beside their names.
-        artists = list((payload.get("artist_photos") or {}).values())
-        if artists:
-            images.update(load_thumbnails(artists, self._cache_subdir("artists"), cached_only=not allow_network,
-                                          size=ARTIST_PIXELS, **options))
-        frame_index, frame_url, earth = self._earth(payload["epic"]["data"], now, allow_network, options)
-        if earth is not None:
-            images[frame_url] = earth
+        with collect_thumbnails() as images:
+            images.update(load_thumbnails(urls, self._cache_subdir("covers"), cached_only=not allow_network,
+                                          size=(480, 480), **options))
+            # The shown videos' uploaders, small, beside their names and view counts.
+            faces = [video["face"] for video in payload["bilibili"]["data"].get("videos", [])[:4] if video.get("face")]
+            artists = list((payload.get("artist_photos") or {}).values())
+            for directory, portraits in (("faces", faces), ("artists", artists)):
+                wanted = [url for url in portraits if url not in images]
+                if wanted:
+                    images.update(load_thumbnails(wanted, self._cache_subdir(directory), cached_only=not allow_network,
+                                                  size=ARTIST_PIXELS, **options))
+            frame_index, frame_url, earth = self._earth(payload["epic"]["data"], now, allow_network, options)
+            if earth is not None:
+                images[frame_url] = earth
         return images, frame_url, frame_index
 
     def _earth(self, epic, now, allow_network, options):

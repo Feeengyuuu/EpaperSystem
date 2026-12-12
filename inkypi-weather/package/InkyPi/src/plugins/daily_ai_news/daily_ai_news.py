@@ -366,30 +366,35 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         payload = self._simplify_chinese_payload(payload)
         brief = payload.get("brief") or {}
         palette = self._page_palette(theme_context)
-        img = self._base_background(PAGE_SIZE, palette["background"], (theme_context or {}).get("mode", "day"))
         lead, mainland, world = self._page_news(brief, payload)
-        photo = self._lead_picture(lead, settings) if lead else None
-        if photo is not None:
-            lead["photo"] = photo
-        story_photos = self._story_pictures((mainland, world), settings)
-        for item in mainland + world:
-            if story_photos.get(item.get("photo_url")) is not None:
-                item["photo"] = story_photos[item["photo_url"]]
-        NewsPage(self, img, palette, DEFAULT_FONT).render(
-            title=title,
-            lead=lead,
-            mainland=mainland,
-            world=world,
-            quotes=self._page_quotes(payload),
-            meta=self._page_meta(payload, now),
-        )
-        if photo is not None:
-            photo.close()
-        for picture in story_photos.values():
-            picture.close()
-        if tuple(dimensions) != PAGE_SIZE:
-            img = self._fit_page(img, dimensions, palette["background"])
-        return img
+        img = self._base_background(PAGE_SIZE, palette["background"], (theme_context or {}).get("mode", "day"))
+        result = photo = None
+        story_photos = {}
+        try:
+            photo = self._lead_picture(lead, settings) if lead else None
+            if photo is not None:
+                lead["photo"] = photo
+            story_photos = self._story_pictures((mainland, world), settings)
+            for item in mainland + world:
+                if story_photos.get(item.get("photo_url")) is not None:
+                    item["photo"] = story_photos[item["photo_url"]]
+            NewsPage(self, img, palette, DEFAULT_FONT).render(
+                title=title,
+                lead=lead,
+                mainland=mainland,
+                world=world,
+                quotes=self._page_quotes(payload),
+                meta=self._page_meta(payload, now),
+            )
+            result = img if tuple(dimensions) == PAGE_SIZE else self._fit_page(img, dimensions, palette["background"])
+            return result
+        finally:
+            if result is not img:
+                img.close()
+            if photo is not None:
+                photo.close()
+            for picture in story_photos.values():
+                picture.close()
 
     @staticmethod
     def _fit_page(page: Image.Image, dimensions, background) -> Image.Image:

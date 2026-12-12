@@ -209,6 +209,35 @@ def test_earth_disc_cuts_the_globe_out_of_black_space():
     assert disc.getpixel((0, 0))[3] == 0 and disc.getpixel((32, 32))[3] == 255
 
 
+def test_late_earth_cancellation_closes_all_previous_picture_groups(monkeypatch, tmp_path):
+    from plugins.daily_pop import daily_pop
+    from runtime.refresh_contracts import TaskCancelled, TaskContext
+
+    plugin = DailyPop({"id": "daily_pop"})
+    monkeypatch.setattr(plugin, "_cache_subdir", lambda name: tmp_path / name)
+    images = []
+
+    def picture(urls, folder, **kwargs):
+        images.append(Image.new("RGB", (12, 12)))
+        return {folder.name: images[-1]}
+
+    def cancel(*args):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(daily_pop, "load_thumbnails", picture)
+    monkeypatch.setattr(plugin, "_earth", cancel)
+    payload = _payload()
+    payload["bilibili"]["data"]["videos"][0]["face"] = "face"
+    payload["artist_photos"] = {"id": "artist"}
+    with pytest.raises(TaskCancelled):
+        plugin._images(payload, NOW, allow_network=False,
+                       context=TaskContext.never_cancelled(deadline_monotonic=float("inf")))
+    assert len(images) == 3
+    for image in images:
+        with pytest.raises(ValueError, match="closed"):
+            image.load()
+
+
 def _payload():
     def ok(data):
         return {"data": data, "state": "live"}
