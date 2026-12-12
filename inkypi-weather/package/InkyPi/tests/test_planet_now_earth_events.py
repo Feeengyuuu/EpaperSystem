@@ -213,6 +213,36 @@ def test_optional_photo_failures_are_counted_per_attempt_and_reset_independently
         "last_success_at": recovered["earth_photo"]["fetched_at"], "consecutive_failures": 0, "last_error": ""}
 
 
+def test_mars_legacy_photo_upgrade_never_retries_a_failed_request_in_the_same_refresh(monkeypatch, tmp_path):
+    old = {"image": "https://mars.nasa.gov/old.jpg", "sol": 2019}
+    new = {"image": "https://mars.nasa.gov/new.jpg", "sol": 2020}
+    calls = []
+
+    def fetch(_ctx):
+        calls.append("mars")
+        if len(calls) == 1:
+            return old
+        if len(calls) < 4:
+            raise TimeoutError("offline")
+        return {**new, "photos": [new]}
+
+    plugin = _plugin(monkeypatch, tmp_path, {"fetch_mars": fetch})
+    initial, _ = plugin._refresh({}, NOW, allow_network=True, context=_context())
+    assert calls == ["mars"]
+    path = next(plugin._book().directory.glob("photo_health-*.json"))
+    # The first request upgrades a fresh old-format cache. The second is a regular refresh.
+    for failures, minutes in enumerate((5, 180), 1):
+        now = NOW + timedelta(minutes=minutes)
+        result, _ = plugin._refresh({}, now, allow_network=True, context=_context())
+        assert len(calls) == failures + 1
+        assert result["mars"]["state"] == "stale_cache" and result["mars"]["data"] == old
+        assert result["mars"]["fetched_at"] == initial["mars"]["fetched_at"]
+        assert json.loads(path.read_text("utf-8"))["data"]["mars"]["consecutive_failures"] == failures
+    recovered, _ = plugin._refresh({}, NOW + timedelta(hours=4), allow_network=True, context=_context())
+    assert len(calls) == 4 and recovered["mars"]["data"]["photos"] == [new]
+    assert json.loads(path.read_text("utf-8"))["data"]["mars"]["consecutive_failures"] == 0
+
+
 def test_a_theme_redraw_reads_the_caches_and_never_asks_a_provider(monkeypatch, tmp_path):
     calls = []
     fetchers = {"fetch_earth_photo": lambda *_args: calls.append("earth_photo") or {}}

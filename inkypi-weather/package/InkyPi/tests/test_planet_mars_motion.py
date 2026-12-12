@@ -125,7 +125,7 @@ def test_old_photo_cache_upgrades_on_network_refresh_without_changing_cache_only
         if source.name != "mars":
             return {"data": {}}
         forced.append(kwargs["force"])
-        return {"data": {**new, "photos": [new]} if kwargs["force"] else old}
+        return {"state": "fresh_cache", "data": {**new, "photos": [new]} if kwargs["force"] else old}
     plugin = PlanetNow({"id": "planet_now"})
     monkeypatch.setattr(plugin, "_book", lambda: SimpleNamespace(load=load))
     monkeypatch.setattr(plugin, "cache_dir", lambda **_kw: tmp_path)

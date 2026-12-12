@@ -19,7 +19,6 @@ from plugins.bay_alerts.render import attention_items, render_page  # noqa: E402
 from runtime.refresh_contracts import TaskContext  # noqa: E402
 
 from tests.test_bay_alerts import HOME, _alert, _payload  # noqa: E402
-from tests.test_bay_alerts import NOW as OCTOBER  # noqa: E402
 
 NOW = datetime(2026, 11, 11, 13, 0, tzinfo=sources.PACIFIC)
 DAY = {"_inkypi_theme": {"mode": "day"}}
@@ -481,8 +480,11 @@ def test_the_map_carries_the_outages_the_surf_and_the_bay_advisory_and_the_colum
 
 
 def test_a_high_surf_alert_the_card_already_lists_is_not_named_twice(monkeypatch):
-    alerts = sources.normalize_alerts({"features": [_alert("High Surf Warning", ["006075"])]},
-                                      sources.counties_setting(), OCTOBER)["items"]
+    # The marine forecast and the alert need to be active at the same time.
+    feature = _alert("High Surf Warning", ["006075"])
+    expires = NOW + timedelta(hours=1)
+    feature["properties"].update(onset=NOW.isoformat(), ends=expires.isoformat())
+    alerts = sources.normalize_alerts({"features": [feature]}, sources.counties_setting(), NOW)["items"]
     assert alerts and alerts[0]["name"] == "大浪警告"
     drawn = _record_text(monkeypatch)
 
@@ -495,6 +497,11 @@ def test_a_high_surf_alert_the_card_already_lists_is_not_named_twice(monkeypatch
     assert render.surf_summary({**_payload(alerts=alerts), **_sea_and_power()}, NOW, shown=())["alert"] is not None
     assert render.surf_summary({**_payload(alerts=alerts), **_sea_and_power()}, NOW,
                                shown=("High Surf Warning",))["alert"] is None
+    drawn.clear()
+    with render_page((800, 480), {**_payload(alerts=alerts), **_sea_and_power()}, DAY, expires) as expired:
+        assert expired.info["column_cards"]["alerts"]["rows"] == 0
+        # The separate surf forecast is still active when the alert row expires.
+        assert drawn.count("大浪警告") == 1 and "周五 18:00 起" in drawn
 
 
 def test_a_storm_grows_the_outage_box_and_labels_the_big_outages(monkeypatch, map_fonts):
