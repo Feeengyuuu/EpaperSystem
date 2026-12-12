@@ -137,7 +137,8 @@ class TechPlay(BasePlugin):
             fresh_seconds=1500, usable_seconds=7 * 86400, validate=sources.valid_speedrun_week,
             timeout_seconds=20, min_remaining_seconds=10),
             now, allow_network=allow_network, context=context, force=force, kept=previous)
-        epic = payload["epic"]["data"]
+        epic = sources.epic_at(payload["epic"]["data"], now)
+        payload["epic"] = {**payload["epic"], "data": epic}
         # Each shown game's small Steam icon, looked up once a week for the names on the page.
         games = icon_games(payload)
         # "match" versions the lookup rule and "path" the icons' address, so a change to either

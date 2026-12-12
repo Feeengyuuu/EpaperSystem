@@ -305,14 +305,14 @@ def test_the_hero_names_the_day_its_sale_ends_and_rows_count_down_the_last_two_d
     ended = dict(offers()[6], sale_ends=_stamp(2026, 12, 10, 18))
     page = render_page(DealSnapshot((hero, soon, later, free, ended), now, "live", "steam"), {},
                        theme={"mode": mode}, now=now)
-    first, second, third, fourth, fifth = page.info["game_deals_layout"]
+    # Drop the expired discount entirely so its old price cannot be mistaken for a live one.
+    first, second, third, fourth = page.info["game_deals_layout"]
 
     # The end is local (10:00 Pacific on the 14th); it takes the place of the all-time low's month.
     assert first["aside"] == [("saved", "立省 $297.00"), ("ends", "截止 12-14")]
     assert ("countdown", "剩 22 小时") in second["marks"] and second["marks"][0] == ("low", "史低 $1.49")
     assert third["marks"] == []                       # a week away: no countdown
     assert fourth["marks"] == [("free_to_keep", "限免"), ("countdown", "剩 22 小时")]
-    assert fifth["marks"] == []                       # already over: nothing claimed
     # The giveaway's box is a one-pixel outline in green with the page inside it, never a filled plate;
     # the only filled green in the row stays the discount block at its right.
     left, top, right, bottom = fourth["box"]
@@ -326,6 +326,18 @@ def test_the_hero_names_the_day_its_sale_ends_and_rows_count_down_the_last_two_d
     assert background in {page.getpixel((x, min(ys) + 2)) for x in range(min(xs) + 2, max(xs) - 1)}
     # The countdown is crimson text on the page.
     assert CRIMSON[mode] in {page.getpixel((x, y)) for x in range(left + 90, right - 120) for y in range(top + 22, bottom)}
+
+
+def test_giveaway_stops_at_exact_cutoff_and_next_offer_becomes_hero():
+    giveaway = dict(offers()[0], sale_price="0.00", free_to_keep=True, sale_ends=int(NOW.timestamp()))
+    other = dict(offers()[1], sale_ends=0)
+    snapshot = DealSnapshot((giveaway, other), NOW - timedelta(minutes=5), "fresh_cache", "steam")
+    for offset in (-1, 0, 1):
+        with render_page(snapshot, {}, now=NOW + timedelta(seconds=offset)) as page:
+            rows = page.info["game_deals_layout"]
+            assert rows[0]["role"] == "hero"
+            assert [row["sale_price"] for row in rows] == (["$0.00", "$2.99"] if offset < 0 else ["$2.99"])
+    assert snapshot.deals[0] is giveaway
 
 
 def test_a_hero_ending_within_two_days_gives_the_hour_in_crimson_and_a_giveaway_says_so():

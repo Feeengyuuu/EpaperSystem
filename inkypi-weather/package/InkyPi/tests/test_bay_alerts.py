@@ -175,6 +175,38 @@ def test_attention_counts_alerts_and_strong_recent_quakes():
     assert attention_items(_payload(quakes=[]), NOW) == 0
 
 
+@pytest.mark.parametrize("condition, headline", [
+    ("all_down", "数据暂不可用"),
+    ("fires_down", "数据不完整"),
+    ("old", "数据不完整"),
+    ("fresh", "一切正常"),
+])
+def test_all_clear_requires_fresh_core_feeds(monkeypatch, condition, headline):
+    payload = _payload(quakes=[])
+    payload["fires"] = {"state": "live", "data": {"items": []}}
+    if condition == "all_down":
+        for key in ("alerts", "events", "fires", "quakes"):
+            payload[key] = {"state": "unavailable", "data": {}}
+    elif condition == "fires_down":
+        payload["fires"]["state"] = "unavailable"
+    elif condition == "old":
+        payload["alerts"].update(state="stale_cache", fetched_at=(NOW - timedelta(hours=2)).isoformat())
+    drawn = []
+    original = render.PageCanvas.text
+
+    def record(self, xy, text, *args, **kwargs):
+        drawn.append(text)
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(render.PageCanvas, "text", record)
+    render_page((800, 480), payload, {}, NOW).close()
+    assert headline in drawn
+    assert ("一切正常" in drawn) == (condition == "fresh")
+    if condition == "old":
+        assert not any("实时数据" in word or "暂无生效预警" in word for word in drawn)
+        assert any("2 小时前" in word for word in drawn)
+
+
 @pytest.mark.parametrize("mode", ["day", "night"])
 def test_page_renders_map_markers_offline(mode):
     image = render_page((800, 480), _payload(), {"_inkypi_theme": {"mode": mode}}, NOW)
@@ -367,6 +399,21 @@ def test_shore_hazards_mark_only_the_shore_and_others_their_whole_zone():
     near_water = water.filter(ImageFilter.MaxFilter(map_view.SHORE_BAND * 2 + 1))
     outside = ImageChops.lighter(ImageChops.invert(near_water), water)
     assert ImageChops.multiply(coastal_mask, outside).getbbox() is None
+
+
+def test_expired_cached_alert_leaves_count_card_and_map_at_the_same_instant():
+    alerts = sources.normalize_alerts({"features": [
+        _alert("Heat Advisory", ["006085"], ends_in_hours=1),
+    ]}, sources.counties_setting(), NOW)["items"]
+    payload = _payload(alerts=alerts, quakes=[])
+    payload["alerts"]["state"] = "fresh_cache"
+    for seconds, active in [(3599, 1), (3600, 0), (3601, 0)]:
+        clock = NOW + timedelta(seconds=seconds)
+        assert attention_items(payload, clock) == active
+        with render_page((800, 480), payload, {}, clock) as page:
+            assert len(page.info["alert_tags"]) == active
+            assert page.info["column_cards"]["alerts"]["rows"] == active
+    assert len(payload["alerts"]["data"]["items"]) == 1
 
 
 def test_alert_tags_number_the_card_rows_and_sit_on_the_map():

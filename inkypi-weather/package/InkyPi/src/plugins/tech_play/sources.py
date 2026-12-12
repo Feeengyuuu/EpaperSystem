@@ -270,25 +270,45 @@ def _free_window(groups, now):
     return None
 
 
+def epic_at(data, now):
+    """Rebuild the two rows from the offer windows, including on cached redraws."""
+    current, upcoming = [], []
+    seen = set()
+    for item in data.get("current", []) + data.get("upcoming", []):
+        if not isinstance(item, dict) or not isinstance(item.get("title"), str):
+            continue
+        start, end = parse_time(item.get("start")), parse_time(item.get("end"))
+        if not start or not end or start >= end or end <= now:
+            continue
+        key = (item["title"], start, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        if start <= now:
+            current.append((end, item))
+        else:
+            upcoming.append((start, item))
+    return {name: [item for _, item in sorted(rows, key=lambda row: row[0])[:4]]
+            for name, rows in (("current", current), ("upcoming", upcoming))}
+
+
 def normalize_epic(payload, now):
     elements = ((((payload or {}).get("data") or {}).get("Catalog") or {}).get("searchStore") or {}).get("elements")
     if not isinstance(elements, list):
         raise ValueError("Epic returned no catalog elements")
-    current, upcoming = [], []
+    offers = []
     for element in elements:
         if not isinstance(element, dict):
             continue
         promotions = element.get("promotions") or {}
         live = _free_window(promotions.get("promotionalOffers"), now)
         later = _free_window(promotions.get("upcomingPromotionalOffers"), now)
-        window, bucket = (live, current) if live and live[0] <= now else (later, upcoming)
+        window = live or later
         if not window:
             continue
-        bucket.append({"title": _clean(element.get("title"), 80), "start": window[0].isoformat(),
+        offers.append({"title": _clean(element.get("title"), 80), "start": window[0].isoformat(),
                        "end": window[1].isoformat(), "image": _epic_image(element)})
-    current.sort(key=lambda item: item["end"])
-    upcoming.sort(key=lambda item: item["start"])
-    return {"current": current[:4], "upcoming": upcoming[:4]}
+    return epic_at({"current": offers}, now)
 
 
 def fetch_epic(now, context):

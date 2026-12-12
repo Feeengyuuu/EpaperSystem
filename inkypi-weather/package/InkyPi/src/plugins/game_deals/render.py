@@ -15,6 +15,7 @@ from utils.steam_font import steam_font
 
 from .facts import STEAM_RATINGS, low_mark
 from .price_tag import PriceTags
+from .sale_ends import current_offers
 
 
 SIZE = (800, 480)
@@ -400,7 +401,7 @@ def render_page(snapshot, covers, *, dimensions=SIZE, theme=None, now=None):
     _header(image, draw, now, ink, night)
 
     layout = []
-    deals = list(snapshot.deals[:1 + LIST_ROWS])
+    deals = list(current_offers(snapshot.deals, now)[:1 + LIST_ROWS])
     if deals:
         for region in ((HERO[0], HERO_ART[3] + 4, HERO[2], HERO[3]), (LIST_TEXT_X - 4, 70, LIST_RIGHT, 442)):
             paint_doodles(image, region, DEAL_DOODLES, DEAL_GREEN, offset=region[:2])

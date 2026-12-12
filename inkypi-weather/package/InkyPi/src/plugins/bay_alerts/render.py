@@ -126,8 +126,19 @@ def with_fires(payload):
                                   "data": {**events_source["data"], "items": merged}}}
 
 
+def _current_alerts(source, now):
+    # NWS can announce a future hazard. Keep that notice and its start time until the end.
+    if source["state"] == "unavailable":
+        return []
+    return [item for item in source["data"].get("items", [])
+            if (ends := parse_time(item.get("ends"))) is None or ends > now]
+
+
 def attention_items(payload, now):
-    alerts = payload["alerts"]["data"].get("items", [])
+    return _attention_count(payload, now, _current_alerts(payload["alerts"], now))
+
+
+def _attention_count(payload, now, alerts):
     quakes = payload["quakes"]["data"].get("items", [])
     events = payload["events"]["data"].get("items", [])
     home = payload["home"]
@@ -305,7 +316,18 @@ def _flu_chip(canvas, payload, left, right):
     return True
 
 
-def _header(canvas, payload, now):
+def _coverage_warning(payload):
+    # Check both incident feeds before with_fires combines them into a single card.
+    states = [(payload.get(key) or {}).get("state", "unavailable")
+              for key in ("quakes", "alerts", "events", "fires")]
+    if all(state == "unavailable" for state in states):
+        return "数据暂不可用"
+    if any(state not in ("live", "fresh_cache") for state in states):
+        return "数据不完整"
+    return ""
+
+
+def _header(canvas, payload, now, warning):
     pasted = paste_local_wordmark(canvas.image, TITLE_WORDMARK, (12, 6, 212, 50), align="left")
     if pasted:
         title_right = pasted[2]
@@ -313,16 +335,17 @@ def _header(canvas, payload, now):
         title_right = 16 + canvas.text((16, 27), "湾区要紧事", 30, anchor="lm")
     stamp = f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}"
     date_width = canvas.text((RIGHT, 27), stamp, 16, anchor="rm")
-    count = attention_items(payload, now)
-    text = "一切正常" if count == 0 else f"{count} 项需留意"
-    fill = "ok" if count == 0 else "alert"
+    count = _attention_count(payload, now, payload["alerts"]["data"]["items"])
+    text = f"{count} 项需留意" if count else warning or "一切正常"
+    fill = "alert" if count else "moderate" if warning else "ok"
     pill_width = canvas.width(text, 15) + 44
     left = RIGHT - date_width - 16 - pill_width
     if count == 0:
         # All clear stays quiet: an outlined pill with ink text.
         canvas.draw.rounded_rectangle((left, 13, left + pill_width, 41), radius=14, fill=canvas.color("paper"),
                                       outline=canvas.color(fill), width=2)
-        draw_icon(canvas.draw, "ok", (left + 9, 18), 18, canvas.color(fill), canvas.color("paper"))
+        draw_icon(canvas.draw, "alert" if warning else "ok", (left + 9, 18), 18,
+                  canvas.color(fill), canvas.color("paper"))
         canvas.text((left + 33, 27), text, 15, "ink", anchor="lm")
     else:
         canvas.draw.rounded_rectangle((left, 13, left + pill_width, 41), radius=14, fill=canvas.color(fill))
@@ -511,11 +534,19 @@ def _alerts_card(canvas, payload, now, box, rows, key_lines=0):
     if source["state"] == "unavailable":
         canvas.text((left, top + 52), "天气局数据暂不可用", 16, "muted", anchor="lm")
         return
+    if not items and source["state"] == "stale_cache":
+        fetched = parse_time(source.get("fetched_at"))
+        age = ago(fetched, now) if fetched else "时间未知"
+        canvas.text((left, top + 46), "当前预警待确认", 16, anchor="lm")
+        canvas.text((left, top + 66), f"天气局数据 · {age}", 11, "muted", anchor="lm", bold=False)
+        return
     if not items:
         # All clear takes one compact line, leaving the space to the cards below.
         draw_icon(canvas.draw, "ok", (left + 2, top + 37), 32, canvas.color("ok"), canvas.color("paper"))
         canvas.text((left + 44, top + 46), "湾区暂无生效预警", 16, anchor="lm")
-        canvas.text((left + 44, top + 66), f"覆盖 {len(counties)} 个县 · 天气局实时数据", 11, "muted",
+        stamp = parse_time(source.get("fetched_at"))
+        label = f"天气局 {ago(stamp, now)}" if stamp else "天气局数据"
+        canvas.text((left + 44, top + 66), f"覆盖 {len(counties)} 个县 · {label}", 11, "muted",
                     anchor="lm", bold=False)
         return
     tag_width = alert_tag_size(canvas.font(12))[0]
@@ -906,9 +937,13 @@ def _events_card(canvas, payload, now, box, rows):
 
 def render_page(dimensions, payload, settings, now):
     now = local_now(now)
+    warning = _coverage_warning(payload)
     payload = with_fires(payload)
+    nws = payload["alerts"]
+    data = {**nws["data"], "items": _current_alerts(nws, now)}
+    payload = {**payload, "alerts": {**nws, "data": data}}
     canvas = PageCanvas(_palette(settings), family=settings.get("fontFamily") or "Microsoft YaHei")
-    _header(canvas, payload, now)
+    _header(canvas, payload, now, warning)
     boxes, rows = _column_boxes(payload, sum(len(lines) for lines in key_message_wraps(canvas, payload)))
     quakes = payload["quakes"]["data"].get("items", []) if payload["quakes"]["state"] != "unavailable" else []
     alerts = []

@@ -15,7 +15,7 @@ from utils.plugin_cache import parse_datetime
 
 from .facts import StoreNames, game_lows, history, ratings
 from .names import ChineseNameCache, chinese_title
-from .sale_ends import sale_ends, sale_window
+from .sale_ends import current_offers, sale_ends, sale_window
 
 
 API_URL = "https://www.cheapshark.com/api/1.0/deals"
@@ -197,7 +197,7 @@ class DealRepository:
             return DealSnapshot((), fetched, "unavailable", scope, error)
         stale = age >= REFRESH_SECONDS or bool(error)
         state = "stale" if stale else ("live" if live else "fresh_cache")
-        return DealSnapshot(tuple(envelope.get("deals") or ()), fetched, state, scope, error)
+        return DealSnapshot(current_offers(envelope.get("deals") or (), now), fetched, state, scope, error)
 
     def _add_history(self, deals, *, now, context):
         """Each offer's all-time low (across CheapShark's stores) and its store's name.

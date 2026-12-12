@@ -21,9 +21,16 @@ def end_time(value):
     """A sale's end as Unix seconds, or 0."""
     try:
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
     return number if _EARLIEST <= number <= _LATEST and not isinstance(value, bool) else 0
+
+
+def current_offers(deals, now):
+    """A price with a known end is valid only before it, even on a fresh snapshot."""
+    stamp = now.timestamp()
+    return tuple(deal for deal in deals
+                 if not (end := end_time(deal.get("sale_ends"))) or end > stamp)
 
 
 def sale_window(row):

@@ -185,6 +185,33 @@ def test_epic_splits_current_and_upcoming_giveaways():
     assert data["current"][0]["image"].endswith("resize=1")
 
 
+def test_epic_redraw_advances_the_giveaway_at_its_exact_start_without_fetching(monkeypatch):
+    from plugins.tech_play import render
+
+    payload = _payload()
+    change = NOW + timedelta(minutes=5)
+    data = payload["epic"]["data"]
+    data["current"][0]["end"] = change.isoformat()
+    data["upcoming"].append({"title": "New", "start": change.astimezone(timezone.utc).isoformat(),
+                             "end": (change + timedelta(days=7)).isoformat()})
+    payload["epic"]["state"] = "fresh_cache"
+    captions = []
+    original = render.PageCanvas.text
+
+    def record(canvas, xy, text, *args, **kwargs):
+        captions.append(text)
+        return original(canvas, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(render.PageCanvas, "text", record)
+    for delta in (-1, 0, 1):
+        captions.clear()
+        render_page((800, 480), payload, {}, change + timedelta(seconds=delta), {}).close()
+        assert ("Bad Cheese" in captions) == (delta < 0)
+        assert ("下周" in captions) == (delta < 0)
+        assert "New" in captions and captions.count("免费领") == 1
+    assert data["current"][0]["title"] == "Bad Cheese"
+
+
 def test_steam_dates_arxiv_and_run_times():
     assert sources.steam_release_date("2026 年 10 月 22 日").startswith("2026-10-22T12:00:00")
     assert sources.steam_release_date("2026 年第四季度") is None

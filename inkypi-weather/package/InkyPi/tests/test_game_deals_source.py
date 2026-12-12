@@ -397,6 +397,19 @@ def test_each_offers_sale_end_and_giveaway_come_from_steam_and_survive_the_cache
     assert (odd.deals[0]["sale_ends"], odd.deals[1]["free_to_keep"]) == (0, False)
 
 
+def test_expired_cached_deals_are_not_offered_for_cover_downloads(tmp_path):
+    ends = datetime.fromtimestamp(1797012000, timezone.utc)
+    http = StoreHTTP([row(steamAppID="204450", salePrice="0.00")], _steam_sales())
+    repo = DealRepository(tmp_path, http=http)
+    assert len(repo.load({}, now=ends - timedelta(minutes=1)).deals) == 1
+    before = (tmp_path / "deals-steam.json").read_bytes()
+    count = len(http.calls)
+    cached = repo.load({}, now=ends, cached_only=True)
+    assert cached.state == "fresh_cache" and cached.deals == ()
+    assert (tmp_path / "deals-steam.json").read_bytes() == before
+    assert len(http.calls) == count
+
+
 def test_a_failed_end_lookup_keeps_the_offers_and_the_ends_still_ahead(tmp_path):
     rows = [row(gameID="1", title="LIMBO", steamAppID="48000", dealID="limbo"),
             row(gameID="2", title="Call of Juarez: Gunslinger", steamAppID="204450", dealID="juarez")]

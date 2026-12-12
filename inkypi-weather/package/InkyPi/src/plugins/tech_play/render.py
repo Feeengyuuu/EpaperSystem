@@ -24,7 +24,7 @@ from utils.picture_grounds import (
 from utils.safe_image import ImageLimits, safe_open_image
 from utils.theme_utils import contrast_ratio, relative_luminance
 
-from .sources import epic_end_label, flag_url, local_now, parse_time, run_time
+from .sources import epic_at, epic_end_label, flag_url, local_now, parse_time, run_time
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -538,7 +538,7 @@ def _cover(image, size):
 
 
 def _epic(canvas, payload, images, now):
-    data = payload["epic"]["data"]
+    data = epic_at(payload["epic"]["data"], now)
     current, upcoming = data.get("current", []), data.get("upcoming", [])
     later = "、".join(item["title"] for item in upcoming[:2])
     _card(canvas, EPIC_CARD, "epic_bar", "本周免费", logo=_logo("epic", 20),
