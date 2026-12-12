@@ -739,7 +739,8 @@ def _board(canvas, payload):
                   KALSHI, radius=4, offset=(left, top))
     middle = top + BAR + 13
     _paste_logo(canvas, "kalshi", left + 10, middle, 15)
-    canvas.text((right - 10, middle), "美国经济晴雨表", 12, anchor="rm")
+    partial = ((payload.get("kalshi") or {}).get("data") or {}).get("failed_series")
+    canvas.text((right - 10, middle), "部分指标暂缺" if partial else "美国经济晴雨表", 12, anchor="rm")
     if not board:
         canvas.text(((left + right) / 2, (top + bottom) / 2), "Kalshi 数据暂不可用", 13, "muted", anchor="mm")
         return

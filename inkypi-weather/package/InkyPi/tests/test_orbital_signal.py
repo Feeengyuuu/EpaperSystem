@@ -1129,7 +1129,65 @@ def test_primary_launch_photo_hydrates_on_data_path_and_theme_only_stays_local(
         NOW + timedelta(minutes=5),
     )
 
-    assert theme_payload == payload
+    assert theme_payload["launches"] == payload["launches"]
+    assert theme_payload["markets"] == payload["markets"]
+    assert theme_payload["status"]["sources"] == {"launches": "fresh_cache", "markets": "fresh_cache"}
+    assert theme_payload["status"]["updated_at"] == payload["status"]["updated_at"]
+    assert theme_payload["_source_provenance"] == SourceProvenance.FRESH_CACHE.value
+
+
+def test_rebuilding_the_aggregate_does_not_renew_older_sources(tmp_path, monkeypatch):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    plugin._cache_dir = lambda create=True: tmp_path
+    fixture = plugin._fixture_payload(NOW)
+    for key, age in (("launches", 50), ("markets", 5)):
+        plugin._write_json(tmp_path / f"{key}.json", {
+            "schema": fixture["schema"], "fetched_at": (NOW - timedelta(minutes=age)).isoformat(),
+            "items": fixture[key]})
+    monkeypatch.setattr(plugin, "_hydrate_primary_launch_photo", lambda row: row)
+    monkeypatch.setattr(plugin, "_hydrate_market_marks", lambda row: row)
+    for name in ("fetch_space_events", "fetch_previous_launches", "fetch_space_news"):
+        monkeypatch.setattr(f"plugins.orbital_signal.orbital_signal.{name}", lambda now: [])
+    loaded = plugin._payload({"refreshMinutes": 60}, FakeDeviceConfig(), NOW)
+    assert loaded["status"]["aggregate"] == "cached"
+    settings = {"_theme_render_only": True, "refreshMinutes": 60}
+    recent = plugin._payload(settings, FakeDeviceConfig(), NOW + timedelta(minutes=2))
+    assert recent["status"]["aggregate"] == "cached"
+    later = plugin._payload(settings, FakeDeviceConfig(), NOW + timedelta(minutes=15))
+    assert later["status"]["sources"] == {"launches": "stale_cache", "markets": "fresh_cache"}
+    assert later["_source_provenance"] == SourceProvenance.STALE_CACHE.value
+
+
+def test_old_live_aggregate_cannot_restart_a_webcast_on_theme_change(tmp_path, monkeypatch):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    plugin._cache_dir = lambda create=True: tmp_path
+    fixture = plugin._fixture_payload(NOW)
+    fixture["launches"] = [dict(fixture["launches"][0], net=(NOW + timedelta(minutes=15)).isoformat(),
+                                webcast_live=True)]
+    fixture["status"].update(aggregate="live", sources={"launches": "live", "markets": "live"})
+    fixture["_source_provenance"] = "live"
+    cache = tmp_path / "aggregate.json"
+    plugin._write_json(cache, fixture)
+    before = cache.read_bytes()
+    captions = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(draw, xy, text, *args, **kwargs):
+        captions.append(text)
+        return original(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    settings = {"_theme_render_only": True, "refreshMinutes": 60, "_inkypi_theme": {"mode": "night"}}
+    for age, upcoming in [(61, True), (48 * 60, False)]:
+        captions.clear()
+        plugin._now_for_device = lambda *_: NOW + timedelta(minutes=age)
+        with plugin.generate_image(settings, FakeDeviceConfig()) as page:
+            assert read_source_provenance(page) == SourceProvenance.STALE_CACHE
+        assert "STALE" in captions
+        assert "LIVE DATA" not in captions and "WEBCAST LIVE" not in captions
+        assert ("NEXT LAUNCH" in captions) == upcoming
+        assert ("NO LAUNCH DATA" in captions) != upcoming
+    assert cache.read_bytes() == before
 
 
 def test_countdown_and_fixed_800x480_panel_geometry_match_mockup():

@@ -32,6 +32,21 @@ def test_a_multi_outcome_event_lists_its_markets_likeliest_first():
     assert parsed["outcomes"][0]["image"].endswith("/bn.png") and parsed["outcomes"][0]["token"] == "11"
 
 
+@pytest.mark.parametrize("bad", [None, "unquoted", "NaN", "Infinity", -0.2, 1.5, False])
+def test_missing_quotes_do_not_turn_into_zero_or_shift_a_tokens_position(bad):
+    market = {"outcomes": ["Yes", "No"], "outcomePrices": [bad, "0.55"], "clobTokenIds": ["5", "6"],
+              "oneDayPriceChange": 0.12}
+    event = {"title": "Example", "markets": [market]}
+    parsed = sources.normalize_polymarket_event(event, "经济")
+    assert [(o["name"], o["chance"], o["token"], o["change"]) for o in parsed["outcomes"]] == [
+        ("No", 0.55, "6", -0.12)]
+    event["markets"] = [dict(market, groupItemTitle="Missing"), _market("Zero", 0)]
+    rows = sources.normalize_polymarket_event(event, "经济")["outcomes"]
+    assert [(o["name"], chance_text(o["chance"])) for o in rows] == [("Zero", "<1%")]
+    assert sources.normalize_polymarket_event({"title": "Example", "markets": [
+        dict(market, outcomePrices=42)]}, "经济") is None
+
+
 def test_a_binary_event_shows_yes_and_no_with_opposite_moves():
     event = {"id": 2, "title": "Strait of Hormuz traffic returns to normal?", "volume24hr": 72000,
              "markets": [{"outcomes": '["Yes", "No"]', "outcomePrices": '["0.105", "0.895"]', "oneDayPriceChange": -0.01,
@@ -53,6 +68,44 @@ def test_the_lead_is_the_busiest_and_tiles_skip_what_kalshi_prices():
 
     assert lead["id"] == "a"
     assert [tile["id"] for tile in tiles] == ["b", "d", "e"]
+
+
+def test_kalshi_one_failed_series_preserves_the_rest_but_cancellation_stops(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    series = (("first", "First", "yes"), ("second", "Second", "yes"), ("last", "Last", "yes"))
+    calls = []
+    failure = TimeoutError()
+
+    def request(url, context, *, params, max_bytes):
+        calls.append(params["series_ticker"])
+        if calls[-1] == "second":
+            raise failure
+        return {"events": [{"markets": [{"last_price_dollars": "0.3500"}]}]}
+
+    monkeypatch.setattr(sources, "KALSHI_SERIES", series)
+    monkeypatch.setattr(sources, "_get", request)
+    data = sources.fetch_kalshi(None)
+    assert list(data["board"]) == ["first", "last"]
+    assert data["failed_series"] == ["second"]
+    assert calls == ["first", "second", "last"]
+    from utils.http_client import HttpStatusError
+
+    calls.clear()
+    failure = HttpStatusError("GET", sources.KALSHI_EVENTS, 429)
+    limited = sources.fetch_kalshi(None)
+    assert calls == ["first", "second"]
+    assert list(limited["board"]) == ["first"]
+    assert limited["failed_series"] == ["second", "last"]
+    calls.clear()
+    failure = TaskCancelled("stopped")
+    with pytest.raises(TaskCancelled):
+        sources.fetch_kalshi(None)
+    assert calls == ["first", "second"]
+    monkeypatch.setattr(sources, "KALSHI_SERIES", series[1:2])
+    failure = TimeoutError()
+    with pytest.raises(ValueError):
+        sources.fetch_kalshi(None)
 
 
 def test_kalshi_reads_the_fed_ranges_and_thresholds():

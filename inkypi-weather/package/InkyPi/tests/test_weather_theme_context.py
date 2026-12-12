@@ -1129,6 +1129,51 @@ def test_openweather_without_visibility_shows_it_as_unknown():
     assert visibility("imperial", visibility=16090) == "≥10.0"
 
 
+@pytest.mark.parametrize("namespace,invalid", [
+    ("onecall", {}),
+    ("onecall", {**_openweather_payload(), "current": {"dt": "yesterday"}}),
+    ("onecall", {**_openweather_payload(), "current": {**_openweather_payload()["current"], "temp": float("nan")}}),
+    ("onecall", {**_openweather_payload(), "daily": [{"temp": 10}]}),
+    ("onecall", {**_openweather_payload(), "hourly": [None]}),
+    ("onecall", {**_openweather_payload(), "timezone": "Not/AZone"}),
+    ("air_quality", {"list": []}),
+    ("air_quality", {"list": [7]}),
+    ("geocoding", []),
+    ("geocoding", [{}]),
+])
+def test_bad_success_response_keeps_the_last_usable_openweather_reading(monkeypatch, tmp_path, namespace, invalid):
+    plugin = _plugin()
+    monkeypatch.setenv("OPENWEATHER_CACHE_DIR", str(tmp_path))
+    url = "https://example.test/data"
+    path = plugin._cache_path_for_url(str(tmp_path), namespace, url)
+    original = {"onecall": _openweather_payload(current_sun=False, daily_sun=False),
+                "air_quality": _air_quality_openweather(), "geocoding": [{"name": "Example", "country": "US"}]}[namespace]
+    stamp = "2026-07-10T12:00:00+00:00"
+    plugin._write_json_file(path, {"fetched_at": stamp, "stale": False, "data": original})
+    responses = iter([invalid, original])
+    monkeypatch.setattr(weather_module, "get_http_session", lambda: SimpleNamespace(
+        get=lambda *_: SimpleNamespace(status_code=200, json=lambda: next(responses))))
+    assert plugin._request_openweather_json(url, namespace, 0) == original
+    assert plugin._read_json_file(path, {}) == {"fetched_at": stamp, "stale": True, "data": original}
+    assert plugin._openweather_request_metadata[namespace] == {"fetched_at": stamp, "stale": True}
+    assert plugin._request_openweather_json(url, namespace, 3600) == original
+    assert plugin._read_json_file(path, {})["stale"] is False
+
+
+def test_bad_cached_openweather_record_cannot_be_used_as_fresh_or_stale(monkeypatch, tmp_path):
+    plugin = _plugin()
+    monkeypatch.setenv("OPENWEATHER_CACHE_DIR", str(tmp_path))
+    url = "https://example.test/forecast"
+    path = plugin._cache_path_for_url(str(tmp_path), "onecall", url)
+    plugin._write_json_file(path, {"fetched_at": datetime.now(timezone.utc).isoformat(), "data": {}})
+    responses = iter([{}, _openweather_payload()])
+    monkeypatch.setattr(weather_module, "get_http_session", lambda: SimpleNamespace(
+        get=lambda *_: SimpleNamespace(status_code=200, json=lambda: next(responses))))
+    with pytest.raises(RuntimeError, match="onecall"):
+        plugin._request_openweather_json(url, "onecall", 3600)
+    assert plugin._request_openweather_json(url, "onecall", 3600) == _openweather_payload()
+
+
 def test_a_stale_openweather_entry_is_not_rewritten_at_each_failed_refresh(monkeypatch, tmp_path):
     plugin = _plugin()
     monkeypatch.setenv("OPENWEATHER_CACHE_DIR", str(tmp_path))

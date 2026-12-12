@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from datetime import datetime, timezone
 from itertools import pairwise
@@ -84,10 +85,13 @@ def _clean(text, limit):
 
 
 def _float(value, default=0.0):
-    try:
-        return float(value)
-    except (TypeError, ValueError):
+    if isinstance(value, bool):
         return default
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return parsed if math.isfinite(parsed) else default
 
 
 def safe_image_url(value):
@@ -109,23 +113,21 @@ def _get(url, context, *, max_bytes, params=None):
 
 # --- Polymarket ------------------------------------------------------------------------------------
 
-def _prices(market):
-    """A Polymarket market's outcome prices (its outcomePrices is a JSON string)."""
-    raw = market.get("outcomePrices")
+def _array(raw):
     try:
         values = json.loads(raw) if isinstance(raw, str) else raw
     except ValueError:
         return []
-    return [_float(value) for value in values or []]
+    return values if isinstance(values, list) else []
+
+
+def _prices(market):
+    """Keep missing slots until labels and history tokens have been paired by index."""
+    return [_float(value, None) for value in _array(market.get("outcomePrices"))]
 
 
 def _labels(market):
-    raw = market.get("outcomes")
-    try:
-        values = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return []
-    return [str(value) for value in values or []]
+    return [_clean(value, 40) for value in _array(market.get("outcomes"))]
 
 
 def normalize_polymarket_event(event, category):
@@ -153,11 +155,12 @@ def normalize_polymarket_event(event, category):
         market = markets[0]
         change, week = _float(market.get("oneDayPriceChange")), _move(market.get("oneWeekPriceChange"))
         for index, (name, chance) in enumerate(zip(_labels(market), _prices(market))):
-            outcomes.append({"name": _clean(name, 40), "chance": chance, "change": change if index == 0 else -change,
+            outcomes.append({"name": name, "chance": chance, "change": change if index == 0 else -change,
                              "week": None if week is None else (week if index == 0 else -week),
                              "image": None, "token": _token(market, index),
                              "volume_24h": _float(market.get("volume24hr"))})
-    outcomes = [outcome for outcome in outcomes if 0 <= outcome["chance"] <= 1]
+    outcomes = [outcome for outcome in outcomes
+                if outcome["name"] and outcome["chance"] is not None and 0 <= outcome["chance"] <= 1]
     outcomes.sort(key=lambda outcome: outcome["chance"], reverse=True)
     title = _clean(event.get("title"), 90)
     if not title or not outcomes:
@@ -178,12 +181,8 @@ def _move(value):
 
 def _token(market, index):
     """The CLOB token of a market's ``index``-th outcome (its price history's key), or None."""
-    raw = market.get("clobTokenIds")
-    try:
-        tokens = json.loads(raw) if isinstance(raw, str) else raw
-    except ValueError:
-        return None
-    if not isinstance(tokens, list) or len(tokens) <= index:
+    tokens = _array(market.get("clobTokenIds"))
+    if len(tokens) <= index:
         return None
     token = str(tokens[index] or "")
     return token if token.isdigit() else None
@@ -451,17 +450,29 @@ def fetch_candles(series, ticker, context, now=None):
 
 def fetch_kalshi(context):
     """Each series' next open event, read as the page shows it."""
-    board = {}
-    for series, label, kind in KALSHI_SERIES:
-        payload = _get(KALSHI_EVENTS, context, max_bytes=512 * 1024,
-                       params={"series_ticker": series, "status": "open", "with_nested_markets": "true", "limit": 1})
-        events = (payload or {}).get("events") if isinstance(payload, dict) else None
-        reading = normalize_kalshi_event(events[0], kind) if events and isinstance(events[0], dict) else None
+    board, failed = {}, []
+    for index, (series, label, kind) in enumerate(KALSHI_SERIES):
+        try:
+            payload = _get(KALSHI_EVENTS, context, max_bytes=512 * 1024,
+                           params={"series_ticker": series, "status": "open", "with_nested_markets": "true", "limit": 1})
+            events = payload.get("events") if isinstance(payload, dict) else None
+            if not isinstance(events, list) or (events and not isinstance(events[0], dict)):
+                raise ValueError("Invalid Kalshi event list")
+            reading = normalize_kalshi_event(events[0], kind) if events else None
+        except TaskCancelled:
+            raise
+        except Exception as error:
+            logger.warning("Kalshi %s skipped (%s)", series, type(error).__name__)
+            failed.append(series)
+            if getattr(error, "status", None) in (401, 403, 429):
+                failed.extend(row[0] for row in KALSHI_SERIES[index + 1:])
+                break
+            continue
         if reading is not None:
             board[series] = {**reading, "label": label, "kind": kind}
     if not board:
         raise ValueError("Kalshi returned no open events")
-    return {"board": board}
+    return {"board": board, "failed_series": failed}
 
 
 def valid_kalshi(data):

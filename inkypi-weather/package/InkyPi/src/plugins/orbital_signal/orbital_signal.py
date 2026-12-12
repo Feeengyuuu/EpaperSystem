@@ -685,7 +685,7 @@ class OrbitalSignal(BasePlugin):
             return []
         return [dict(row) for row in items if validator(row)]
 
-    def _resolve_source(self, name, now, force, fetcher, fixture, ttl_minutes):
+    def _resolve_source(self, name, now, force, fetcher, fixture, ttl_minutes, source_times=None):
         # Weeks can pass with no spaceflight event dated to the day: no events is an answer.
         empty_ok = name in SOURCES_EMPTY_OK
         cache_file = self._cache_dir() / f"{name}.json"
@@ -699,6 +699,8 @@ class OrbitalSignal(BasePlugin):
             and (bool(valid_cached) or empty_ok)
             and len(valid_cached) == len(cached_items)
         )
+        if cache_valid and source_times is not None:
+            source_times[name] = cached.get("fetched_at")
         if not force and cache_valid and self._cache_fresh(cached, now, ttl_minutes):
             return valid_cached, "fresh_cache", ""
 
@@ -715,6 +717,8 @@ class OrbitalSignal(BasePlugin):
                     "items": live_items,
                 },
             )
+            if source_times is not None:
+                source_times[name] = _utc(now).isoformat()
             return live_items, "live", ""
         except TaskCancelled:
             raise
@@ -864,17 +868,38 @@ class OrbitalSignal(BasePlugin):
             return SourceProvenance.FRESH_CACHE.value
         return SourceProvenance.LIVE.value
 
+    def _redraw_payload(self, cached, now, ttl_minutes):
+        status = cached["status"]
+        states = dict(status["sources"])
+        if set(states.values()) == {"fixture"}:
+            return cached
+        stamps = status.get("source_times")
+        for name, saved in states.items():
+            if saved not in ("live", "fresh_cache"):
+                continue
+            # Older aggregates only knew their build time. It dates a live fetch,
+            # but cannot vouch for the age of a row already taken from cache.
+            stamp = stamps.get(name) if isinstance(stamps, dict) else None
+            if not stamp and saved == "live":
+                stamp = status.get("updated_at")
+            fresh = self._cache_fresh({"fetched_at": stamp}, now, ttl_minutes)
+            states[name] = "fresh_cache" if fresh else "stale_cache"
+        return {**cached, "status": {**status, "sources": states, "aggregate": self._aggregate_status(states)},
+                "_source_provenance": self._provenance(states)}
+
     def _payload(self, settings, device_config, now):
         aggregate_file = self._cache_dir() / "aggregate.json"
-        if (settings or {}).get("_theme_render_only"):
+        ttl_minutes = bounded_int((settings or {}).get("refreshMinutes"), 60, 15, 720)
+        if any(coerce_bool((settings or {}).get(key), default=False)
+               for key in ("_theme_render_only", "_cached_render_only", "cached_render_only")):
             cached = self._read_json(aggregate_file, {})
             if self._valid_aggregate_payload(cached):
-                return cached
+                return self._redraw_payload(cached, now, ttl_minutes)
             return self._fixture_payload(now)
 
         fixture = self._fixture_payload(now)
         force = coerce_bool((settings or {}).get("forceRefresh"), default=False)
-        ttl_minutes = bounded_int((settings or {}).get("refreshMinutes"), 60, 15, 720)
+        source_times = {}
         launches, launch_state, launch_error = self._resolve_source(
             "launches",
             now,
@@ -882,6 +907,7 @@ class OrbitalSignal(BasePlugin):
             lambda: fetch_launches(now=now),
             fixture["launches"],
             ttl_minutes,
+            source_times,
         )
         markets, market_state, market_error = self._resolve_source(
             "markets",
@@ -890,6 +916,7 @@ class OrbitalSignal(BasePlugin):
             lambda: fetch_market_events(now=now),
             fixture["markets"],
             ttl_minutes,
+            source_times,
         )
         # The footer's headline is a garnish: it never counts toward the page's data state.
         news, _news_state, _news_error = self._resolve_source(
@@ -915,6 +942,7 @@ class OrbitalSignal(BasePlugin):
             "status": {
                 "aggregate": self._aggregate_status(states),
                 "sources": states,
+                "source_times": source_times,
                 "errors": {"launches": launch_error, "markets": market_error},
                 "updated_at": _utc(now).isoformat(),
             },
@@ -975,11 +1003,12 @@ class OrbitalSignal(BasePlugin):
         boxes = self._panel_boxes(800, 480)
         self._draw_header(image, draw, boxes["header"], payload, now, palette, family)
         launches = payload.get("launches") or []
-        if ((payload.get("status") or {}).get("sources") or {}).get("launches") == "stale_cache":
+        launch_state = ((payload.get("status") or {}).get("sources") or {}).get("launches")
+        if launch_state in ("stale_cache", "fresh_cache"):
             # Recheck at display time, including offline theme redraws. A saved
             # live flag cannot confirm an ongoing webcast after a failed refresh.
             earliest = _utc(now) - LAUNCH_GRACE
-            launches = [dict(row, webcast_live=False) for row in launches
+            launches = [dict(row, webcast_live=False) if launch_state == "stale_cache" else row for row in launches
                         if self._valid_launch(row) and _parse_time(row["net"]) >= earliest]
         self._draw_launch(
             image,

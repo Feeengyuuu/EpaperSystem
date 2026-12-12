@@ -12,7 +12,7 @@ from astral import moon
 import pytz
 import math
 from plugins.context_cache import write_context
-from plugins.weather import air_quality
+from plugins.weather import air_quality, openweather_payload
 from plugins.weather.modern_view import build_view
 from runtime.refresh_contracts import TaskCancelled
 from utils.theme_utils import (
@@ -164,11 +164,12 @@ class Weather(BasePlugin):
                 api_key = device_config.load_env_key("OPEN_WEATHER_MAP_SECRET")
                 if not api_key:
                     raise RuntimeError("Open Weather Map API Key not configured.")
+                self._openweather_location_zone = settings.get("weatherTimeZone", "locationTimeZone") == "locationTimeZone"
                 weather_data = self.get_weather_data(api_key, units, lat, long)
                 aqi_data = self.get_air_quality(api_key, lat, long)
                 if settings.get('titleSelection', 'location') == 'location':
                     title = self.get_location(api_key, lat, long)
-                if settings.get('weatherTimeZone', 'locationTimeZone') == 'locationTimeZone':
+                if self._openweather_location_zone:
                     logger.info("Using location timezone for OpenWeatherMap data.")
                     effective_tz = self.parse_timezone(weather_data)
                 else:
@@ -1173,7 +1174,7 @@ class Weather(BasePlugin):
             return None
         try:
             fetched_dt = datetime.fromisoformat(fetched_at)
-        except ValueError:
+        except (TypeError, ValueError):
             return None
         if fetched_dt.tzinfo is None:
             fetched_dt = fetched_dt.replace(tzinfo=timezone.utc)
@@ -1217,22 +1218,26 @@ class Weather(BasePlugin):
         cache_path = self._cache_path_for_url(cache_dir, namespace, url)
         cache_entry = self._read_cache_entry(cache_path)
         now = datetime.now(timezone.utc)
+        require_zone = getattr(self, "_openweather_location_zone", False)
+        if cache_entry:
+            age_seconds = self._cache_entry_age_seconds(cache_entry, now)
+            if (age_seconds is None or age_seconds < -300 or not openweather_payload.valid_payload(
+                    namespace, cache_entry["data"], require_zone=require_zone)):
+                cache_entry = None
         administrator_force = bool(getattr(self, "_openweather_force_refresh", False))
         force_refresh = administrator_force or (
             bool(getattr(self, "_openweather_display_refresh", False)) and namespace != "geocoding"
         )
 
-        if cache_entry and not cache_entry.get("stale") and not force_refresh:
-            age_seconds = self._cache_entry_age_seconds(cache_entry, now)
-            if age_seconds is not None and age_seconds < min_seconds:
-                logger.info(f"Using cached OpenWeather {namespace} data.")
-                self._remember_openweather_request(namespace, cache_entry)
-                cache_hits = getattr(self, "_openweather_cache_hits", None)
-                if not isinstance(cache_hits, set):
-                    cache_hits = set()
-                    self._openweather_cache_hits = cache_hits
-                cache_hits.add(namespace)
-                return cache_entry["data"]
+        if cache_entry and not cache_entry.get("stale") and not force_refresh and age_seconds < min_seconds:
+            logger.info(f"Using cached OpenWeather {namespace} data.")
+            self._remember_openweather_request(namespace, cache_entry)
+            cache_hits = getattr(self, "_openweather_cache_hits", None)
+            if not isinstance(cache_hits, set):
+                cache_hits = set()
+                self._openweather_cache_hits = cache_hits
+            cache_hits.add(namespace)
+            return cache_entry["data"]
 
         if daily_limit is not None:
             state_path, state = self._onecall_usage_state(cache_dir)
@@ -1281,6 +1286,9 @@ class Weather(BasePlugin):
                 namespace,
             )
 
+        if not openweather_payload.valid_payload(namespace, data, require_zone=require_zone):
+            return self._use_stale_cache_or_raise(
+                cache_path, cache_entry, f"OpenWeather {namespace} returned unusable data.", namespace)
         fresh_entry = {
             "fetched_at": now.isoformat(),
             "stale": False,
