@@ -171,7 +171,8 @@ class DailyWikiPage(BasePlugin):
             return self._render_cached_snapshot(settings, device_config)
         now = self._now_for_device(device_config)
         payload = self._daily_payload(settings, now)
-        if not settings.get("_theme_render_only"):
+        if (not settings.get("_theme_render_only") and payload.get("_source_provenance")
+                in (SourceProvenance.LIVE.value, SourceProvenance.FRESH_CACHE.value)):
             self._write_context(payload, now)
         payload = self._with_did_you_know(payload, settings, now, allow_network=not settings.get("_theme_render_only"))
         image = self._render_page(
@@ -193,37 +194,44 @@ class DailyWikiPage(BasePlugin):
             theme_render_only=True, resolved_theme_context=resolved_theme_context,
         )
 
+    @staticmethod
+    def _article_id(payload):
+        """Bind text and selected picture URLs together within one day's snapshot."""
+        fields = ("date", "language", "page_url", "title", "extract", "image_url", "history_image_url")
+        data = json.dumps([payload.get(field) for field in fields], ensure_ascii=False)
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    def _validate_source(self, entry, settings, now):
+        payload = entry.get("payload")
+        if entry.get("schema") != CACHE_SCHEMA_VERSION or not isinstance(payload, dict):
+            raise ValueError("source schema or payload is invalid")
+        source_date = datetime.strptime(str(payload.get("date", "")), "%Y-%m-%d").date()
+        if source_date.isoformat() != payload.get("date"):
+            raise ValueError("source date is invalid")
+        if "article_id" in entry and entry["article_id"] != self._article_id(payload):
+            raise ValueError("article and media identities disagree")
+        generated_at = entry.get("generated_at")
+        generated = datetime.fromisoformat(generated_at)
+        clock = now if now.tzinfo is not None else now.replace(tzinfo=ZoneInfo(DEFAULT_TIMEZONE))
+        if generated.tzinfo is None:
+            generated = generated.replace(tzinfo=clock.tzinfo)
+        if (generated.timestamp() <= 0 or generated.timestamp() > clock.timestamp() + 300
+                or source_date > clock.date()
+                or generated.date() != source_date):
+            raise ValueError("source timestamp or date is inconsistent")
+        language = self._language(settings)
+        fallback = self._fallback_language(settings, language)
+        expected = self._cache_key(source_date.isoformat(), settings, language, fallback)
+        if entry.get("cache_key") != expected or payload.get("cache_key", expected) != expected:
+            raise ValueError("source cache does not match the current settings")
+        return payload, generated_at, source_date == clock.date()
+
     def _cached_display_source(self, settings, now):
-        path = self._cache_path(create=False).absolute()
         try:
-            if any(part.is_symlink() for part in (path, *path.parents)):
-                raise ValueError("source cache traverses a symlink")
-            if path.stat().st_size > 8 * 1024 * 1024:
-                raise ValueError("source cache exceeds the size limit")
-            entry = self._read_cache(create=False)
-            payload = entry.get("payload")
-            if entry.get("schema") != CACHE_SCHEMA_VERSION or not isinstance(payload, dict):
-                raise ValueError("source schema or payload is invalid")
-            source_date = datetime.strptime(str(payload.get("date", "")), "%Y-%m-%d").date()
-            if source_date.isoformat() != payload.get("date"):
-                raise ValueError("source date is invalid")
-            generated_at = entry.get("generated_at")
-            generated = datetime.fromisoformat(generated_at)
-            clock = now if now.tzinfo is not None else now.replace(tzinfo=ZoneInfo(DEFAULT_TIMEZONE))
-            if generated.tzinfo is None:
-                generated = generated.replace(tzinfo=clock.tzinfo)
-            if (generated.timestamp() <= 0 or generated.timestamp() > clock.timestamp() + 300
-                    or source_date > clock.date()
-                    or generated.date() != source_date):
-                raise ValueError("source timestamp or date is inconsistent")
-            language = self._language(settings)
-            fallback = self._fallback_language(settings, language)
-            expected = self._cache_key(source_date.isoformat(), settings, language, fallback)
-            if entry.get("cache_key") != expected or payload.get("cache_key", expected) != expected:
-                raise ValueError("source cache does not match the current settings")
+            payload, generated_at, fresh = self._validate_source(self._read_cache(create=False), settings, now)
         except (OSError, TypeError, ValueError, OverflowError) as exc:
             raise RuntimeError("Daily Wiki cached display requires a valid matching local source snapshot.") from exc
-        return deepcopy(payload), generated_at, source_date == clock.date()
+        return deepcopy(payload), generated_at, fresh
 
     def _render_cached_snapshot(self, settings, device_config):
         now = self._now_for_device(device_config)
@@ -259,53 +267,14 @@ class DailyWikiPage(BasePlugin):
         fallback_language = self._fallback_language(settings, language)
         date_key = now.strftime("%Y-%m-%d")
         cache_key = self._cache_key(date_key, settings, language, fallback_language)
-        theme_render_only = bool(settings.get("_theme_render_only"))
-        cache = self._read_cache(create=not theme_render_only)
-        source_cache_ready = (
-            cache.get("schema") == CACHE_SCHEMA_VERSION
-            and cache.get("cache_key") == cache_key
-            and isinstance(cache.get("payload"), dict)
-        )
-        force_refresh = self._enabled(
-            settings.get("forceRefresh") or settings.get("force_refresh"),
-            default=False,
-        )
-        payload = self._daily_payload_unclassified(settings, now)
-        source_state = payload.get("source_state")
-        if source_state == "live":
-            provenance = SourceProvenance.LIVE
-        elif source_state == "cache":
-            provenance = (
-                SourceProvenance.FRESH_CACHE
-                if source_cache_ready and not force_refresh
-                else SourceProvenance.STALE_CACHE
-            )
-        else:
-            provenance = SourceProvenance.LOCAL_FALLBACK
-        result = dict(payload)
-        result["_source_provenance"] = provenance.value
-        return result
-
-    def _daily_payload_unclassified(self, settings, now):
-        language = self._language(settings)
-        fallback_language = self._fallback_language(settings, language)
-        date_key = now.strftime("%Y-%m-%d")
-        cache_key = self._cache_key(date_key, settings, language, fallback_language)
-        theme_render_only = bool(settings.get("_theme_render_only"))
-        cache = self._read_cache(create=not theme_render_only)
-        force_refresh = self._enabled(settings.get("forceRefresh") or settings.get("force_refresh"), default=False)
-        cached = cache.get("payload")
-        source_cache_ready = (
-            cache.get("schema") == CACHE_SCHEMA_VERSION
-            and cache.get("cache_key") == cache_key
-            and isinstance(cached, dict)
-        )
-        if source_cache_ready and (
-            bool(settings.get("_theme_render_only")) or not force_refresh
-        ):
-            payload = dict(cached)
-            payload["source_state"] = "cache"
-            return payload
+        cache = self._read_cache(create=not settings.get("_theme_render_only"))
+        try:
+            cached, _generated, fresh = self._validate_source(cache, settings, now)
+        except (TypeError, ValueError, OverflowError):
+            cache, cached, fresh = {}, None, False
+        force = self._enabled(settings.get("forceRefresh") or settings.get("force_refresh"), default=False)
+        if fresh and (settings.get("_theme_render_only") or not force):
+            return {**cached, "source_state": "cache", "_source_provenance": SourceProvenance.FRESH_CACHE.value}
         if settings.get("_theme_render_only"):
             raise RuntimeError(
                 "Daily Wiki theme-only render requires matching cached source data."
@@ -318,22 +287,22 @@ class DailyWikiPage(BasePlugin):
         try:
             payload = self._fetch_live_payload(now, language, fallback_language, settings)
             payload.update({"date": date_key, "source_state": "live", "cache_key": cache_key})
-            self._write_cache({"schema": CACHE_SCHEMA_VERSION, "cache_key": cache_key, "generated_at": now.isoformat(), "payload": payload})
-            return payload
+            try:
+                self._write_cache({"schema": CACHE_SCHEMA_VERSION, "cache_key": cache_key, "generated_at": now.isoformat(),
+                                   "article_id": self._article_id(payload), "payload": payload})
+            except OSError as exc:
+                logger.warning("Daily Wiki snapshot not saved (%s)", type(exc).__name__)
+            return {**payload, "_source_provenance": SourceProvenance.LIVE.value}
         except TaskCancelled:
             raise
         except Exception as exc:
             logger.warning("DailyWikiPage live fetch failed: %s", exc)
 
-        cached = cache.get("payload")
-        if cache.get("schema") == CACHE_SCHEMA_VERSION and isinstance(cached, dict):
-            payload = dict(cached)
-            payload["source_state"] = "cache"
-            return payload
+        if cached is not None:
+            return {**cached, "source_state": "cache", "_source_provenance": SourceProvenance.STALE_CACHE.value}
         payload = self._local_fallback_payload(language, date_key)
-        payload["source_state"] = "local"
-        payload["cache_key"] = cache_key
-        return payload
+        return {**payload, "source_state": "local", "cache_key": cache_key,
+                "_source_provenance": SourceProvenance.LOCAL_FALLBACK.value}
 
     def _recent_cached_language(self, cache, language, now):
         """Whether the cache holds a page in ``language`` generated within the last 36 hours."""
@@ -1366,7 +1335,8 @@ class DailyWikiPage(BasePlugin):
     def _read_cache(self, create=True):
         try:
             path = self._cache_path(create=create)
-            if not path.is_file():
+            if (any(part.is_symlink() for part in (path, *path.parents)) or not path.is_file()
+                    or path.stat().st_size > 8 * 1024 * 1024):
                 return {}
             payload = json.loads(path.read_text(encoding="utf-8"))
             return payload if isinstance(payload, dict) else {}
@@ -1375,18 +1345,7 @@ class DailyWikiPage(BasePlugin):
             return {}
 
     def _write_cache(self, payload):
-        path = self._cache_path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        try:
-            tmp.replace(path)
-        except PermissionError:
-            path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-            try:
-                tmp.unlink()
-            except Exception:
-                pass
+        atomic_write_json(self._cache_path(), payload)
 
     def _language(self, settings):
         language = str(settings.get("language") or ZH_SIMPLIFIED_VARIANT).strip().lower()

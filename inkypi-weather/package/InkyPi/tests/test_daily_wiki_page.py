@@ -1432,15 +1432,16 @@ def test_daily_wiki_provenance_covers_live_fresh_stale_and_local(monkeypatch, tm
     live = plugin._daily_payload(settings, now)
     fresh = plugin._daily_payload(settings, now)
 
-    cache = plugin._read_cache()
-    cache["cache_key"] = "wrong-key"
-    plugin._write_cache(cache)
     monkeypatch.setattr(
         plugin,
         "_fetch_live_payload",
         lambda *_args: (_ for _ in ()).throw(RuntimeError("offline")),
     )
     stale = plugin._daily_payload({**settings, "forceRefresh": True}, now)
+    cache = plugin._read_cache()
+    cache["cache_key"] = "wrong-key"
+    plugin._write_cache(cache)
+    assert plugin._daily_payload(settings, now)["source_state"] == "local"
 
     plugin._cache_path().unlink()
     local = plugin._daily_payload({**settings, "forceRefresh": True}, now)
@@ -1468,6 +1469,7 @@ def test_daily_wiki_theme_provenance_is_read_only_and_context_has_health_label(
         {
             "schema": wiki_module.CACHE_SCHEMA_VERSION,
             "cache_key": key,
+            "generated_at": now.isoformat(),
             "payload": payload,
         }
     )
@@ -1697,6 +1699,80 @@ def test_cached_display_missing_media_is_readonly_and_never_claims_complete_fres
     assert cached_display_snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize("month,day", [(3, 8), (11, 1)])
+def test_midnight_and_dst_keep_one_article_even_with_a_corrupt_picture(tmp_path, monkeypatch, month, day):
+    plugin = make_plugin(tmp_path)
+    zone = wiki_module.ZoneInfo("America/Los_Angeles")
+    now = datetime(2026, month, day, 0, 1, tzinfo=zone)
+    previous = seed_cached_daily_display(plugin, now - timedelta(minutes=2))
+    media_cache_path(tmp_path, DAILY_MEDIA_URL).write_bytes(b"broken")
+    settings = dict(CACHED_DISPLAY_SETTINGS, forceRefresh=False)
+    reads = []
+    original = plugin._read_cache
+
+    def read(*args, **kw):
+        reads.append(1)
+        return original(*args, **kw)
+
+    def offline(*_a, **_kw):
+        raise OSError("offline")
+
+    monkeypatch.setattr(plugin, "_read_cache", read)
+    monkeypatch.setattr(plugin, "_fetch_live_payload", offline)
+    cached = plugin._daily_payload(settings, now)
+    assert len(reads) == 1
+    assert cached["_source_provenance"] == SourceProvenance.STALE_CACHE.value
+    for field in ("title", "extract", "image_url", "date"):
+        assert cached[field] == previous["payload"][field]
+    unrelated = plugin._daily_payload(dict(settings, showOnThisDay=False), now)
+    assert unrelated["source_state"] == "local"
+    assert unrelated.get("image_url") != DAILY_MEDIA_URL
+    with monkeypatch.context() as patch:
+        before = cached_display_snapshot(tmp_path)
+        forbid_cached_daily_writes(plugin, patch)
+        for moment in (now, now.replace(hour=3, minute=10)):
+            patch.setattr(plugin, "_now_for_device", lambda _device: moment)
+            with plugin.render_cached_display(settings, FakeDeviceConfig(), resolved_theme_context=canonical_theme("day")) as image:
+                assert image.info["daily_wiki_source_date"] == previous["payload"]["date"]
+                layout = image.info["daily_wiki_layout"]
+                assert layout["text_complete"] and not layout["media_available"]["daily_image"]
+                assert layout["media_available"]["history_image"]
+                assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+        assert cached_display_snapshot(tmp_path) == before
+
+    def recovered(*_args):
+        return dict(previous["payload"], title="New entry", extract="New article", image_url="https://example.test/new.png")
+
+    monkeypatch.setattr(plugin, "_fetch_live_payload", recovered)
+    new = plugin._daily_payload(settings, now.replace(hour=4))
+    assert (new["date"], new["title"], new["image_url"]) == (now.date().isoformat(), "New entry", "https://example.test/new.png")
+    assert plugin._daily_payload(settings, now.replace(hour=5))["title"] == "New entry"
+
+
+def test_replaced_article_media_and_failed_snapshot_write_are_isolated(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    now = datetime(2026, 10, 6, 10, 0, tzinfo=timezone.utc)
+    settings = dict(CACHED_DISPLAY_SETTINGS, forceRefresh=False)
+    monkeypatch.setattr(plugin, "_fetch_live_payload", lambda *_: media_payload(plugin, now, "en", settings))
+    first = plugin._daily_payload(settings, now)
+    assert first["source_state"] == "live"
+    path = plugin._cache_path()
+    entry = json.loads(path.read_text("utf-8"))
+    entry["payload"]["image_url"] = "https://example.test/different-article.png"
+    path.write_text(json.dumps(entry), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(RuntimeError, match="matching"):
+        plugin._cached_display_source(settings, now)
+
+    def blocked(*_a, **_kw):
+        raise PermissionError("storage busy")
+
+    monkeypatch.setattr(wiki_module, "atomic_write_json", blocked)
+    recovered = plugin._daily_payload(settings, now)
+    assert recovered["image_url"] == DAILY_MEDIA_URL and recovered["source_state"] == "live"
+    assert path.read_bytes() == before
+
+
 @pytest.mark.parametrize("missing_source", [False, True])
 def test_native_daily_display_redraw_replaces_old_pixels_without_advancing_data(
     tmp_path, monkeypatch, caplog, missing_source,
@@ -1825,9 +1901,12 @@ def test_a_recent_chinese_page_is_kept_instead_of_switching_to_english(tmp_path,
     plugin = make_plugin(tmp_path)
     now = datetime(2026, 10, 21, 19, 25)
     settings = {"language": "zh-cn", "fallbackLanguage": "en"}
-    plugin._write_cache({"schema": wiki_module.CACHE_SCHEMA_VERSION, "cache_key": "earlier",
-                         "generated_at": datetime(2026, 10, 21, 0, 16).isoformat(),
-                         "payload": {"language": "zh-cn", "title": "中文页面", "extract": "中文内容"}})
+    earlier = now - timedelta(hours=22)
+    day = earlier.date().isoformat()
+    plugin._write_cache({"schema": wiki_module.CACHE_SCHEMA_VERSION,
+                         "cache_key": plugin._cache_key(day, settings, "zh-cn", "en"),
+                         "generated_at": earlier.isoformat(),
+                         "payload": {"language": "zh-cn", "date": day, "title": "中文页面", "extract": "中文内容"}})
     requested = []
 
     def fake_fetch(_now, language, fallback_language, _settings):
@@ -2166,7 +2245,7 @@ def test_a_cancelled_refresh_is_not_taken_for_a_failed_fetch(tmp_path, monkeypat
     with pytest.raises(TaskCancelled):
         if stage == "live payload":
             monkeypatch.setattr(plugin, "_fetch_live_payload", cancelled)
-            plugin._daily_payload_unclassified({"language": "en"}, now)
+            plugin._daily_payload({"language": "en"}, now)
         elif stage == "feed":
             monkeypatch.setattr(plugin, "_fetch_feed", cancelled)
             plugin._fetch_live_payload(now, "en", "", {})
