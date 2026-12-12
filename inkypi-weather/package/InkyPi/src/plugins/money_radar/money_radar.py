@@ -53,7 +53,7 @@ class MoneyRadar(BasePlugin):
     def _book(self):
         directory = self.cache_dir(env_var="MONEY_RADAR_CACHE_DIR", leaf="sources", create=True, strip=True)
         return SourceBook(directory, CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=512 * 1024,
-                          checkpoint=_checkpoint)
+                          checkpoint=_checkpoint, reserve_seconds=4)
 
     @staticmethod
     def _env_key(device_config, key):
@@ -153,6 +153,7 @@ class MoneyRadar(BasePlugin):
         # The rotating feeds (extras.py): CBOE positioning, China's markets and retail chatter. At most one is
         # fetched a refresh, and like the trending coins they stay outside the page's provenance.
         rotating = extras.load(book, now, allow_network=allow_network, context=context, force=force)
+        book.log_summary(PLUGIN_ID, context)
         return {**results, "trending": trending, "extras": rotating, "symbols": list(symbols),
                 "symbols_from_portfolio": from_portfolio, "provenance": combined_provenance(results.values())}
 

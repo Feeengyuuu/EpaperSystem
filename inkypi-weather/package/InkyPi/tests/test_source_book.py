@@ -239,6 +239,29 @@ def test_parent_cancellation_still_propagates(tmp_path):
         book.load(_source(cancelled), NOW, allow_network=True, context=context)
 
 
+def test_source_budget_reserves_page_time_and_reports_group_age_without_identity(tmp_path, caplog):
+    clock = [0.0]
+    parent = TaskContext.never_cancelled(deadline_monotonic=10, clock=lambda: clock[0])
+    book = SourceBook(tmp_path, CacheBudget(86400, 8, 1024 * 1024), schema=1, reserve_seconds=4)
+    book.load(_source(lambda _: {"valid": True}), NOW, allow_network=True, context=parent)
+
+    def slow(child):
+        clock[0] = child.deadline_monotonic
+        child.raise_if_cancelled()
+
+    later = NOW + timedelta(minutes=20)
+    result = book.load(_source(slow), later, allow_network=True, context=parent)
+    assert result["state"] == STALE_CACHE and result["error"] == "source_deadline"
+    assert parent.remaining_seconds() == 4
+    skipped = book.load(_source(lambda _: pytest.fail("used the page reserve")), later,
+                        allow_network=True, context=parent)
+    assert skipped["error"] == "deadline_budget"
+    caplog.set_level("INFO")
+    book.log_summary("example", parent)
+    assert "feed" in caplog.text and "oldest_s=1200" in caplog.text and "elapsed_ms=6000" in caplog.text
+    assert "value" not in caplog.text
+
+
 def test_sources_are_skipped_when_too_little_time_remains(tmp_path):
     result = _book(tmp_path).load(
         _source(lambda _ctx: pytest.fail("fetched without budget"), min_remaining_seconds=20),

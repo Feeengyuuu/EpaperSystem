@@ -61,7 +61,7 @@ def parse_utc(value):
 
 class SourceBook:
     def __init__(self, directory, budget: CacheBudget, *, schema, max_bytes=512 * 1024,
-                 checkpoint: Callable[[TaskContext], None] | None = None, also_reads=()):
+                 checkpoint: Callable[[TaskContext], None] | None = None, also_reads=(), reserve_seconds=0):
         """``also_reads`` names the earlier schemas whose readings this release still reads: a
         page whose turn comes after an update and before its next refresh shows them (as stale)
         instead of going blank, and the refresh fetches them anew however recent they are."""
@@ -72,6 +72,8 @@ class SourceBook:
         self.also_reads = tuple(also_reads)
         self.max_bytes = int(max_bytes)
         self.checkpoint = checkpoint or (lambda context: context.raise_if_cancelled())
+        self.reserve_seconds = max(0.0, float(reserve_seconds))
+        self._groups = {}
 
     @staticmethod
     def _identity(source):
@@ -140,9 +142,31 @@ class SourceBook:
         return None if fetched is None else (now - fetched).total_seconds()
 
     def load(self, source: Source, now: datetime, *, allow_network: bool, context: TaskContext,
-             force: bool = False, kept: Any = _UNREAD) -> dict:
+             force: bool = False, kept: Any = _UNREAD, group: str | None = None) -> dict:
         """``kept`` is what ``read`` just returned for this source's file, from a caller that
         already read it; without it the file is read here."""
+        started = context.clock() if allow_network and source.fetch is not None else None
+        result = self._load(source, now, allow_network=allow_network, context=context, force=force, kept=kept)
+        if started is not None:
+            stats = self._groups.setdefault(group or source.name, {"elapsed_ms": 0, "oldest_s": None})
+            stats["elapsed_ms"] += round((context.clock() - started) * 1000)
+            age = self._age(result, now)
+            if age is not None:
+                stats["oldest_s"] = max(stats["oldest_s"] or 0, int(age))
+            state = result["state"]
+            stats[state] = stats.get(state, 0) + 1
+        return result
+
+    def log_summary(self, plugin_id, context):
+        """One line per page, without request parameters, identities, data or error text."""
+        if self._groups:
+            groups = ["group=" + name + " " + " ".join(f"{key}={value}" for key, value in stats.items())
+                      for name, stats in self._groups.items()]
+            logger.info("Source summary plugin=%s remaining_s=%.2f | %s",
+                        plugin_id, context.remaining_seconds(), " | ".join(groups))
+            self._groups.clear()
+
+    def _load(self, source, now, *, allow_network, context, force, kept):
         if source.fetch is None:
             return {"data": {}, "fetched_at": None, "state": DISABLED, "error": "not_configured"}
         cached = self.read(source) if kept is _UNREAD else kept
@@ -153,12 +177,12 @@ class SourceBook:
         error = ""
         if allow_network:
             status = ""
-            if context.remaining_seconds() < source.min_remaining_seconds:
+            if context.remaining_seconds() - self.reserve_seconds < source.min_remaining_seconds:
                 error = "deadline_budget"
             else:
                 child = TaskContext(
                     context.cancel_event,
-                    min(context.deadline_monotonic, context.clock() + source.timeout_seconds),
+                    min(context.deadline_monotonic - self.reserve_seconds, context.clock() + source.timeout_seconds),
                     context.clock,
                 )
                 try:

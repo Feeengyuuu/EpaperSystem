@@ -651,6 +651,37 @@ def test_the_water_loads_on_its_own_ttl_and_never_decides_provenance(monkeypatch
     assert gone["water"]["state"] == "unavailable" and gone["provenance"] is SourceProvenance.LIVE
 
 
+@pytest.mark.parametrize("warm", [False, True])
+def test_slow_water_sources_leave_time_to_draw_the_main_picture(monkeypatch, tmp_path, warm):
+    from plugins.nature_nearby import nature_nearby
+
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    data = _payload()
+    for name in ("recent", "species", "groups", "stats"):
+        monkeypatch.setattr(sources, f"fetch_{name}", lambda *_args, name=name: data[name]["data"])
+    now = [0.0]
+    context = TaskContext.never_cancelled(deadline_monotonic=19, clock=lambda: now[0])
+
+    def slow(_today, task):
+        now[0] = task.deadline_monotonic
+        task.raise_if_cancelled()
+
+    def picture(urls, _, *, context, cached_only, **kwargs):
+        assert not cached_only
+        if not warm:
+            assert context.remaining_seconds() >= 4
+            now[0] += 4
+        return {urls[0]: "photo"}
+
+    monkeypatch.setattr(sources, "fetch_reservoirs", slow)
+    monkeypatch.setattr(sources, "fetch_snow", slow)
+    monkeypatch.setattr(nature_nearby, "load_thumbnails", picture)
+    result, images = NatureNearby({"id": "nature_nearby"})._refresh({}, NOW, allow_network=True, context=context)
+    assert result["water"]["error"] == "source_deadline" and result["snow"]["error"] == "deadline_budget"
+    assert images and context.remaining_seconds() >= 4
+    assert result["provenance"] is SourceProvenance.LIVE
+
+
 def test_water_retry_after_is_local_to_each_optional_source(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
     payload = _payload()

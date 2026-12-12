@@ -319,6 +319,33 @@ def _fake_fetchers(monkeypatch, failing=()):
     return calls
 
 
+def test_slow_news_and_optional_feeds_preserve_the_page_budget(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
+    _fake_fetchers(monkeypatch, failing={"space"})
+    clock = [0.0]
+    parent = TaskContext.never_cancelled(deadline_monotonic=32, clock=lambda: clock[0])
+    news = sources.fetch_news
+
+    def timeout(ctx):
+        clock[0] = ctx.deadline_monotonic
+        ctx.raise_if_cancelled()
+
+    monkeypatch.setattr(sources, "fetch_news", lambda name, ctx: timeout(ctx) if name == "dw" else news(name, ctx))
+    monkeypatch.setattr(sources, "fetch_billboard", timeout)
+    monkeypatch.setattr(sources, "fetch_xkcd", timeout)
+    caplog.set_level("INFO")
+    payload = DailyDigest({"id": "daily_digest"})._payload({}, NOW, allow_network=True, context=parent)
+    assert payload["news"]["dw"]["state"] == "unavailable"
+    assert any(item["state"] == "live" for item in payload["news"].values())
+    assert payload["debt"]["state"] == "live" and payload["wordle"]["data"]["solution"] == "VIPER"
+    assert payload["music"][sources.BILLBOARD_ID]["error"] == "source_deadline"
+    assert payload["xkcd"]["error"] in {"deadline_budget", "source_deadline"}
+    assert parent.remaining_seconds() >= 4
+    assert "group=news" in caplog.text and "group=space" in caplog.text
+    with render.render_page((800, 480), payload, {}, NOW, {}) as image:
+        assert image.size == (800, 480)
+
+
 def test_a_failing_source_only_loses_its_own_card(monkeypatch, tmp_path):
     monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
     _fake_fetchers(monkeypatch, failing={"gas", "chart"})

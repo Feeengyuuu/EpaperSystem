@@ -27,6 +27,8 @@ CACHE_SCHEMA = 1
 CACHE_BUDGET = CacheBudget(14 * 86400, 24, 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 45
+# One 7 s photo request plus time to draw the page, inside the existing refresh budget.
+PHOTO_RESERVE_SECONDS = 11
 
 
 def _checkpoint(context):
@@ -51,7 +53,8 @@ class NatureNearby(BasePlugin):
         home = sources.home_setting(settings.get("latitude"), settings.get("longitude"))
         radius = bounded_int(settings.get("radiusKm"), 40, 5, 150)
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
-        book = SourceBook(self._cache("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, checkpoint=_checkpoint)
+        book = SourceBook(self._cache("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA,
+                          checkpoint=_checkpoint, reserve_seconds=PHOTO_RESERVE_SECONDS)
         identity = {"home": list(home), "radius": radius}
 
         def load(spec):
@@ -116,9 +119,13 @@ class NatureNearby(BasePlugin):
         urls += [item.get("photo") for item in species[:sources.SPECIES_TILES]]
         urls += [item.get("photo") for item in recent[1:1 + sources.RECENT_TILES]]
         urls.append((payload["stats"].get("data") or {}).get("top_icon"))
+        book.log_summary(PLUGIN_ID, context)
         images = load_thumbnails(urls, self._cache("photos"), http=get_http_client(), context=context,
                                  cached_only=not allow_network, safe_url=sources.safe_photo_url,
-                                 user_agent=sources.USER_AGENT, size=(420, 320))
+                                 user_agent=sources.USER_AGENT, size=(420, 320), render_reserve_seconds=4)
+        if allow_network:
+            logger.info("Nature photos ready=%d lead_ready=%s remaining_s=%.2f",
+                        len(images), bool(recent and urls[0] in images), context.remaining_seconds())
         payload["provenance"] = combined_provenance(
             [payload[name] for name in ("recent", "species", "groups", "stats")])
         return payload, images

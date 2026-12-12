@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from runtime.refresh_contracts import TaskCancelled
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, cache_namespace_for_directory
 from utils.safe_image import ImageLimits, safe_open_image
 from utils.svg_logo import is_svg_url, render_svg
@@ -44,7 +44,7 @@ def _drawn_svg(payload, side):
 
 def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, user_agent,
                     size=(480, 270), budget=BUDGET, keep_alpha=False, max_bytes=LIMITS.max_bytes, headers=None,
-                    svg_side=None):
+                    svg_side=None, render_reserve_seconds=0):
     """Return {url: RGB thumbnail} for URLs that are cached or could be fetched in time; RGBA
     with ``keep_alpha``, so a transparent seal or logo keeps its transparency. A download may run
     to ``max_bytes`` (a large but poorly compressed figure); its pixels stay within ``LIMITS``.
@@ -54,6 +54,10 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
     directory = Path(cache_dir)
     download_limits = replace(LIMITS, max_bytes=max_bytes)
     mode = "RGBA" if keep_alpha else "RGB"
+    # A child timeout can stop downloads while the parent still owns the pictures already found.
+    task = context
+    if render_reserve_seconds > 0 and not cached_only:
+        task = TaskContext(context.cancel_event, context.deadline_monotonic - render_reserve_seconds, context.clock)
     images, namespace = {}, None
     if not cached_only:
         # Every kept picture asked for again counts as just used before any new one is stored: the
@@ -73,6 +77,7 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
         if not url or url in images:
             continue
         path = directory / _key(url, keep_alpha)
+        thumb = None
         try:
             if path.is_symlink():
                 continue
@@ -80,9 +85,9 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
                 with safe_open_image(path, limits=LIMITS) as cached:
                     images[url] = cached.convert(mode)
                 continue
-            if cached_only or context.remaining_seconds() < MIN_SECONDS_PER_IMAGE:
+            if cached_only or task.remaining_seconds() < MIN_SECONDS_PER_IMAGE:
                 continue
-            response = http.request_bytes("GET", url, timeout=7, max_bytes=max_bytes, context=context,
+            response = http.request_bytes("GET", url, timeout=7, max_bytes=max_bytes, context=task,
                                           headers={**(headers or {}), "User-Agent": user_agent},
                                           allow_redirects=False)
             with (_drawn_svg(response.data, svg_side) if svg_side and is_svg_url(url)
@@ -91,15 +96,28 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
                 thumb = original.convert(mode)
             output = BytesIO()
             thumb.save(output, format="PNG", compress_level=6)
-            context.raise_if_cancelled()
+            task.raise_if_cancelled()
             namespace = namespace or cache_namespace_for_directory(directory, budget)
             namespace.put_bytes(path.name, output.getvalue())
             images[url] = thumb
-        except TaskCancelled:
+            thumb = None
+        except TaskCancelled as exc:
+            if task is not context and isinstance(exc, TaskDeadlineExceeded):
+                try:
+                    context.raise_if_cancelled()
+                except TaskCancelled:
+                    for image in images.values():
+                        image.close()
+                    raise
+                cached_only = True
+                continue
             for image in images.values():
                 image.close()
             raise
         except (OSError, ValueError, RuntimeError):
             # A missing picture never turns valid listings into a failed refresh.
             continue
+        finally:
+            if thumb is not None:
+                thumb.close()
     return images

@@ -149,7 +149,7 @@ def _china(canvas, loaded, _now):
 def _visible(logo, paper, ink):
     """``logo`` with the parts that would vanish on ``paper`` (a white mark by day, a black one by
     night) in ``ink``."""
-    if sum(logo.getchannel("A").point(lambda value: 1 if value >= 128 else 0).getdata())             >= LOGO_TILE_COVER * logo.width * logo.height:
+    if sum(logo.getchannel("A").histogram()[128:]) >= LOGO_TILE_COVER * logo.width * logo.height:
         return logo
     ground = render.relative_luminance(paper)
     pixels = logo.load()

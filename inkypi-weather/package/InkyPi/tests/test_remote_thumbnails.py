@@ -87,6 +87,27 @@ def _asking(http, **extra):
             "safe_url": lambda url: url, "user_agent": "test", "cached_only": False, "keep_alpha": True, **extra}
 
 
+def test_deadline_on_a_later_picture_keeps_the_lead_and_the_render_reserve(tmp_path):
+    clock = [0.0]
+    task = TaskContext.never_cancelled(deadline_monotonic=12, clock=lambda: clock[0])
+    lead, slow, last = ("https://example.test/" + name for name in ("lead", "slow", "last"))
+
+    class Slow(_Http):
+        def request_bytes(self, method, url, *, context, **kwargs):
+            if url == slow:
+                self.asked.append(url)
+                clock[0] = context.deadline_monotonic
+                context.raise_if_cancelled()
+            return super().request_bytes(method, url, **kwargs)
+
+    http = Slow()
+    images = load_thumbnails([lead, slow, last], tmp_path, **_asking(http, context=task, render_reserve_seconds=4))
+    assert http.asked == [lead, slow] and task.remaining_seconds() == 4
+    assert list(images) == [lead]
+    with images[lead] as kept:
+        assert kept.getpixel((0, 0)) == (40, 90, 120, 255)
+
+
 def test_an_svg_logo_is_drawn_and_kept_as_a_picture_when_the_caller_asks(tmp_path):
     http = _Pages({SVG_URL: SVG_MARK})
 

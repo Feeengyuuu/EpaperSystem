@@ -114,13 +114,13 @@ class DailyDigest(BasePlugin):
     def _payload(self, settings, now, *, allow_network, context):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=256 * 1024,
-                          checkpoint=_checkpoint)
+                          checkpoint=_checkpoint, reserve_seconds=8)
 
         def load(name, kind, identity, fetch, validate, timeout=8):
             fresh, usable = FRESHNESS[kind]
             return book.load(Source(name, identity, fetch, fresh_seconds=fresh, usable_seconds=usable,
                                     validate=validate, timeout_seconds=timeout),
-                             now, allow_network=allow_network, context=context, force=force)
+                             now, allow_network=allow_network, context=context, force=force, group=kind)
 
         wordle_day = sources.wordle_day(now)
         payload = {
@@ -162,6 +162,7 @@ class DailyDigest(BasePlugin):
         # holds stays in use.
         payload["xkcd"] = load("puzzle-xkcd", "xkcd", {"kind": "xkcd"}, sources.fetch_xkcd, sources.valid_xkcd,
                                timeout=6)
+        book.log_summary(PLUGIN_ID, context)
         payload["provenance"] = combined_provenance(results)
         return payload
 
@@ -196,7 +197,8 @@ class DailyDigest(BasePlugin):
         return art
 
     def _images(self, payload, now, now_epoch, *, allow_network, context):
-        options = {"http": get_http_client(), "context": context, "user_agent": sources.USER_AGENT}
+        options = {"http": get_http_client(), "context": context, "user_agent": sources.USER_AGENT,
+                   "render_reserve_seconds": 4}
         today = now.date()
         images = {}
         sun, stamp = self._sun(now_epoch, allow_network=allow_network, context=context, options=options)
@@ -236,8 +238,8 @@ class DailyDigest(BasePlugin):
         _checkpoint(context)
         payload = self._payload(settings, now, allow_network=not cache_only, context=context)
         images = self._images(payload, now, time.time(), allow_network=not cache_only, context=context)
-        _checkpoint(context)
         try:
+            _checkpoint(context)
             image = render.render_page(self.get_dimensions(device_config), payload, settings, now, images)
         finally:
             for picture in images.values():

@@ -472,6 +472,31 @@ def _fake_core(monkeypatch):
     monkeypatch.setattr(sources, "fetch_nasdaq_earnings", lambda day, *_args: {"items": [], "date": day})
 
 
+def test_put_call_denial_waits_for_its_own_retry_and_keeps_core_data(monkeypatch, tmp_path, caplog):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(money_module, "read_contexts", lambda *a, **kw: [])
+    _fake_core(monkeypatch)
+    calls = []
+    _fetchers(monkeypatch, calls)
+    monkeypatch.setattr(extras, "shown_feeds", lambda now: {"put_call"})
+
+    def put_call(*args):
+        calls.append("put_call")
+        if calls.count("put_call") == 1:
+            raise HttpStatusError("GET", "https://example.test/?token=hidden", 403)
+        return _all_extras()["put_call"]["data"]
+
+    monkeypatch.setattr(extras, "fetch_put_call", put_call)
+    plugin = MoneyRadar({"id": "money_radar"})
+    caplog.set_level("INFO")
+    for minutes, state in ((0, "unavailable"), (20, "unavailable"), (121, "live")):
+        payload = plugin._payload({}, None, NOW + timedelta(minutes=minutes), allow_network=True, context=_context())
+        assert payload["extras"]["put_call"]["state"] == state
+        assert payload["provenance"] in (SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE)
+    assert len(calls) == 3 and calls[0] == calls[2] == "put_call" and calls[1] != "put_call"
+    assert "HTTP 403" in caplog.text and "group=put_call" in caplog.text and "hidden" not in caplog.text
+
+
 def test_the_rotating_feeds_never_mark_the_page_stale_or_failed(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])
