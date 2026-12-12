@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import re
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -25,6 +24,7 @@ from plugins.ai_ecosystem_pulse.sources import parameter_text, pipeline_label
 from plugins.context_cache import write_context
 from plugins.tech_pulse import extras as extra_boards, item_icons, openrouter, trends
 from runtime.long_task_executor import task_context_or_default
+from utils.atomic_file import atomic_write_json
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.app_utils import DEFAULT_FONT_FAMILY, bounded_int, coerce_bool, get_available_font_names, get_font
 from utils.flat_icons import draw_icon
@@ -300,13 +300,16 @@ class TechPulse(BasePlugin):
         settings["_inkypi_theme"] = settings.get(
             "_inkypi_theme"
         ) or self.resolve_theme(settings, device_config)
+        settings["_theme_render_only"] = self._cached_only(settings)
         dimensions = self.get_dimensions(device_config)
         now = self._now_for_device(device_config)
         payload = self._payload(settings, now)
         ai = self._ai_payload(settings, device_config, now)
         theme_only = bool(settings.get("_theme_render_only"))
         history = self._history(payload, ai, now, record=not theme_only)
-        if not theme_only:
+        if not theme_only and payload.get("_source_provenance") in (
+            SourceProvenance.LIVE.value, SourceProvenance.FRESH_CACHE.value
+        ):
             self._write_context(payload, now, ai)
         models = self._openrouter(now, cache_only=theme_only)
         boards = self._extras(now, cache_only=theme_only)
@@ -324,36 +327,51 @@ class TechPulse(BasePlugin):
             detail="tech_pulse",
         )
 
+    def _cached_only(self, settings):
+        return any(self._enabled(settings.get(key), default=False)
+                   for key in ("_theme_render_only", "_cached_render_only", "cached_render_only"))
+
     def _payload(self, settings, now):
         feed = self._feed(settings)
         max_stories = bounded_int(settings.get("maxStories"), 5, 1, 8)
         min_score = self._optional_int(settings.get("minScore"))
         refresh_minutes = bounded_int(settings.get("refreshMinutes"), 30, 5, 720)
         cache_key = self._cache_key(feed, max_stories, min_score)
-        theme_render_only = bool(settings.get("_theme_render_only"))
-        cache_dir = self._cache_dir(create=False) if theme_render_only else self._cache_dir()
-        cache = self._read_json(cache_dir / "state.json", {})
-        cache_is_fresh = self._is_fresh_cache(
-            cache,
-            cache_key,
-            now,
-            refresh_minutes,
-        )
-        payload = self._payload_unclassified(settings, now)
-        source_state = (payload.get("status") or {}).get("source_state")
-        if source_state == "live":
-            provenance = SourceProvenance.LIVE
-        elif source_state == "cache":
-            provenance = (
-                SourceProvenance.FRESH_CACHE
-                if cache_is_fresh
-                else SourceProvenance.STALE_CACHE
-            )
-        else:
-            provenance = SourceProvenance.LOCAL_FALLBACK
-        result = dict(payload)
-        result["_source_provenance"] = provenance.value
-        return result
+        cache_only = self._cached_only(settings)
+        path = self._cache_dir(create=not cache_only) / "state.json"
+        cache = self._read_json(path, {})
+        fresh = self._is_fresh_cache(cache, cache_key, now, refresh_minutes)
+        force = any(self._enabled(settings.get(key), default=False) for key in ("forceRefresh", "force_refresh"))
+
+        def from_cache(provenance, error=None):
+            status = {**(cache.get("status") or {}), "source_state": "cache"}
+            if error is not None:
+                status["live_error"] = error
+            return {**cache, "status": status, "_source_provenance": provenance.value}
+
+        if cache_only:
+            if not self._valid_cache(cache, cache_key):
+                raise RuntimeError("Tech Pulse theme-only render requires matching cached source data.")
+            return from_cache(SourceProvenance.FRESH_CACHE if fresh else SourceProvenance.STALE_CACHE)
+        if fresh and not force:
+            return from_cache(SourceProvenance.FRESH_CACHE)
+        try:
+            payload = self._fetch_live_payload(feed, max_stories, min_score, now)
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            logger.warning("Tech Pulse live fetch failed (%s)", type(exc).__name__)
+            if self._valid_stale_cache(cache):
+                return from_cache(SourceProvenance.STALE_CACHE, str(exc))
+            sample = self._local_sample_payload(feed, max_stories, min_score, now, cache_key, error=str(exc))
+            return {**sample, "_source_provenance": SourceProvenance.LOCAL_FALLBACK.value}
+
+        payload["cache_key"] = cache_key
+        try:
+            self._write_json(path, payload)
+        except OSError as exc:
+            logger.warning("Tech Pulse state not saved (%s)", type(exc).__name__)
+        return {**payload, "_source_provenance": SourceProvenance.LIVE.value}
 
     def _ai_payload(self, settings, device_config, now):
         """Skills, models and repos from AI Ecosystem Pulse's sources, or None when unavailable.
@@ -480,55 +498,6 @@ class TechPulse(BasePlugin):
         except OSError as exc:
             logger.warning("Tech Pulse could not save its trend history: %s", exc)
         return state
-
-    def _payload_unclassified(self, settings, now):
-        feed = self._feed(settings)
-        max_stories = bounded_int(settings.get("maxStories"), 5, 1, 8)
-        min_score = self._optional_int(settings.get("minScore"))
-        refresh_minutes = bounded_int(settings.get("refreshMinutes"), 30, 5, 720)
-        cache_key = self._cache_key(feed, max_stories, min_score)
-        theme_render_only = bool(settings.get("_theme_render_only"))
-        cache_dir = self._cache_dir(create=False) if theme_render_only else self._cache_dir()
-        cache_file = cache_dir / "state.json"
-        cache = self._read_json(cache_file, {})
-        force_refresh = self._enabled(settings.get("forceRefresh"), default=False)
-
-        if settings.get("_theme_render_only"):
-            if self._valid_cache(cache, cache_key):
-                cached = dict(cache)
-                cached["status"] = dict(cached.get("status") or {})
-                cached["status"]["source_state"] = "cache"
-                return cached
-            raise RuntimeError(
-                "Tech Pulse theme-only render requires matching cached source data."
-            )
-
-        if not force_refresh and self._is_fresh_cache(cache, cache_key, now, refresh_minutes):
-            cached = dict(cache)
-            cached["status"] = dict(cached.get("status") or {})
-            cached["status"]["source_state"] = "cache"
-            return cached
-
-        live_error = ""
-        try:
-            payload = self._fetch_live_payload(feed, max_stories, min_score, now)
-            payload["cache_key"] = cache_key
-            self._write_json(cache_file, payload)
-            return payload
-        except TaskCancelled:
-            raise
-        except Exception as exc:
-            live_error = str(exc)
-            logger.warning("Tech Pulse live fetch failed: %s", exc)
-
-        if self._valid_stale_cache(cache):
-            cached = dict(cache)
-            cached["status"] = dict(cached.get("status") or {})
-            cached["status"]["source_state"] = "cache"
-            cached["status"]["live_error"] = live_error
-            return cached
-
-        return self._local_sample_payload(feed, max_stories, min_score, now, cache_key, error=live_error)
 
     def _fetch_live_payload(self, feed, max_stories, min_score, now):
         session = get_http_session()
@@ -891,6 +860,8 @@ class TechPulse(BasePlugin):
         boards = ((ai or {}).get("status") or {}).get("aggregate")
         if hn == "local_sample" and boards in (None, "DEMO"):
             return "DEMO"
+        if payload.get("_source_provenance") == SourceProvenance.STALE_CACHE.value:
+            return "PARTIAL"
         if hn in ("live", "cache") and boards == "LIVE":
             return "LIVE"
         return "PARTIAL"
@@ -933,10 +904,13 @@ class TechPulse(BasePlugin):
         x0, y0, x1, y1 = box
         stories = payload.get("stories") or []
         stats = payload.get("stats") or {}
-        feed = (payload.get("feed_label") or "Top Stories").upper()
+        feed = FEED_LABELS.get(payload.get("feed"), payload.get("feed_label") or "Stories").upper()
         centre = self._section_title(image, draw, box, "hn", "HACKER NEWS", feed, palette["orange"], palette, fonts)
         total = (f"{self._compact_number(stats.get('total_score', 0))} pts"
                  f" / {self._compact_number(stats.get('total_comments', 0))} cmt")
+        if payload.get("_source_provenance") == SourceProvenance.STALE_CACHE.value:
+            captured = self._parse_datetime((payload.get("status") or {}).get("generated_at"))
+            total = f"STALE {captured.astimezone(now.tzinfo):%m/%d %H:%M}" if captured else "STALE"
         self._draw_text(draw, (x1 - 12, centre), total, fonts["small"], palette["muted"], anchor="rm")
         if not stories:
             self._draw_text(draw, (x0 + 12, y0 + 60), "No stories available", fonts["row"], palette["muted"])
@@ -1742,22 +1716,16 @@ class TechPulse(BasePlugin):
         return f"{feed}|{max_stories}|{min_score if min_score is not None else ''}"
 
     def _valid_cache(self, cache, cache_key):
-        return (
-            isinstance(cache, dict)
-            and cache.get("schema") == CACHE_SCHEMA_VERSION
-            and cache.get("cache_key") == cache_key
-            and isinstance(cache.get("stories"), list)
-            and bool(cache.get("stories"))
-        )
+        return self._valid_stale_cache(cache) and cache.get("cache_key") == cache_key
 
     @staticmethod
     def _valid_stale_cache(cache):
-        return (
-            isinstance(cache, dict)
-            and cache.get("schema") == CACHE_SCHEMA_VERSION
-            and isinstance(cache.get("stories"), list)
-            and bool(cache.get("stories"))
-        )
+        if not isinstance(cache, dict) or cache.get("schema") != CACHE_SCHEMA_VERSION:
+            return False
+        stories = cache.get("stories")
+        return (isinstance(cache.get("status"), dict) and isinstance(cache.get("feed"), str)
+                and cache["feed"] in FEED_LABELS and isinstance(stories, list) and bool(stories)
+                and all(isinstance(story, dict) for story in stories))
 
     def _is_fresh_cache(self, cache, cache_key, now, refresh_minutes):
         if not self._valid_cache(cache, cache_key):
@@ -1775,12 +1743,7 @@ class TechPulse(BasePlugin):
             return default
 
     def _write_json(self, path, payload):
-        path = Path(path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        text = json.dumps(payload, ensure_ascii=False, indent=2)
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
+        atomic_write_json(path, payload)
 
     def _feed(self, settings):
         value = str(settings.get("feed") or "topstories").strip().lower()

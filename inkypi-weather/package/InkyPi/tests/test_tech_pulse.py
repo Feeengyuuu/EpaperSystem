@@ -32,7 +32,7 @@ from plugins.tech_pulse.tech_pulse import (  # noqa: E402
     TechPulse,
 )
 from plugins.base_plugin.presentation import PresentationMode  # noqa: E402
-from plugins.base_plugin.render_provenance import read_source_provenance  # noqa: E402
+from plugins.base_plugin.render_provenance import SourceProvenance, read_source_provenance  # noqa: E402
 from runtime.refresh_contracts import TaskCancelled  # noqa: E402
 
 
@@ -582,9 +582,55 @@ def test_tech_pulse_provenance_covers_live_fresh_stale_wrong_key_and_local(
     assert local["_source_provenance"] == "local_fallback"
 
 
+@pytest.mark.parametrize("requested", ["newstories", "topstories"])
+def test_failed_refresh_keeps_original_feed_time_and_never_labels_it_live(tmp_path, monkeypatch, requested):
+    plugin = _plugin(tmp_path)
+    now = datetime(2026, 7, 12, 0, 10, tzinfo=timezone(timedelta(hours=-7)))
+    at = now - timedelta(minutes=20)
+    story = plugin._parse_story_item(_story(88, "Original story"), now=at)
+    story["rank"] = 1
+    kept = plugin._build_payload("topstories", [story], "live", at, [HN_DOCS_URL])
+    kept["cache_key"] = plugin._cache_key("topstories", 5, None)
+    path = tmp_path / "state.json"
+    plugin._write_json(path, kept)
+    before = path.read_bytes()
+    reads, drawn = [], []
+    original_read, original_draw = plugin._read_json, plugin._draw_text
+
+    def read(file, default):
+        if file == path:
+            reads.append(file)
+        return original_read(file, default)
+
+    def capture(draw, xy, text, font, fill, **kw):
+        drawn.append(str(text))
+        return original_draw(draw, xy, text, font, fill, **kw)
+
+    def offline(*_args):
+        raise OSError("offline")
+
+    monkeypatch.setattr(plugin, "_read_json", read)
+    monkeypatch.setattr(plugin, "_draw_text", capture)
+    monkeypatch.setattr(plugin, "_now_for_device", lambda _device: now)
+    monkeypatch.setattr(plugin, "_fetch_live_payload", offline)
+    monkeypatch.setattr(plugin, "_write_context", lambda *_a: pytest.fail("stale story republished"))
+    monkeypatch.setattr(plugin, "_ai_payload", lambda *_args: {**_ai_boards(), "status": {"aggregate": "LIVE"}})
+    for method in ("_openrouter", "_extras", "_icons"):
+        monkeypatch.setattr(plugin, method, lambda *_a, **_kw: {})
+
+    with plugin.generate_image({"feed": requested, "forceRefresh": True}, FakeDeviceConfig()) as image:
+        assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+    assert reads == [path] and path.read_bytes() == before
+    assert "TOP STORIES" in drawn and "NEW STORIES" not in drawn
+    assert "STALE 07/11 23:50" in drawn
+    assert "PARTIAL  00:10" in drawn
+
+
+@pytest.mark.parametrize("flag", ["_theme_render_only", "_cached_render_only", "cached_render_only"])
 def test_tech_pulse_theme_provenance_is_read_only_and_context_has_health_label(
     tmp_path,
     monkeypatch,
+    flag,
 ):
     plugin = _plugin(tmp_path)
     now = datetime(2026, 7, 12, 12, 0, tzinfo=timezone.utc)
@@ -626,7 +672,7 @@ def test_tech_pulse_theme_provenance_is_read_only_and_context_has_health_label(
         {
             "feed": "topstories",
             "maxStories": "5",
-            "_theme_render_only": True,
+            flag: True,
             "_inkypi_theme": canonical_theme("day"),
         },
         FakeDeviceConfig(),
