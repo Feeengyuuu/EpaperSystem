@@ -33,10 +33,11 @@ from plugins.simple_calendar.game_events import GameEventProvider, enabled as ga
 from plugins.simple_calendar.apple_events import AppleEventProvider
 from plugins.simple_calendar.season_events import SeasonEventProvider
 from plugins.simple_calendar.game_event_sources import SERIES as GAME_EVENT_SERIES
+from runtime.long_task_executor import task_context_or_default
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import get_base_ui_font, get_font
 from utils.atomic_file import atomic_write_json
-from utils.http_client import get_http_session
+from utils.http_client import ResponseTooLarge, get_http_session, read_limited_response
 from utils.theme_utils import contrast_ratio, relative_luminance
 
 logger = logging.getLogger(__name__)
@@ -2167,13 +2168,16 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
     def _download_calendar_source(self, url):
         session = get_http_session()
+        context = task_context_or_default(timeout_seconds=20 * (CALENDAR_SOURCE_MAX_REDIRECTS + 1))
         current_url = self._validated_remote_calendar_url(url, redirect=False)
         for redirect_count in range(CALENDAR_SOURCE_MAX_REDIRECTS + 1):
+            context.raise_if_cancelled()
             response = session.get(
                 current_url,
-                timeout=20,
+                timeout=min(20, max(0.001, context.remaining_seconds())),
                 headers={"User-Agent": "InkyPi SimpleCalendar/1.0"},
                 allow_redirects=False,
+                stream=True,
             )
             try:
                 status_code = int(getattr(response, "status_code", 200))
@@ -2192,10 +2196,10 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                     )
                     continue
                 response.raise_for_status()
-                content = bytes(response.content)
-                if len(content) > CALENDAR_SOURCE_MAX_BYTES:
-                    raise RuntimeError("Calendar source response exceeds its size limit")
-                return content
+                try:
+                    return read_limited_response(response, CALENDAR_SOURCE_MAX_BYTES, context)
+                except ResponseTooLarge as exc:
+                    raise RuntimeError("Calendar source response exceeds its size limit") from exc
             finally:
                 close = getattr(response, "close", None)
                 if callable(close):

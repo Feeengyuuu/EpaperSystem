@@ -72,6 +72,10 @@ class RecordingSession:
 
 class RecordingResponse:
     content = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n"
+    headers = {}
+
+    def iter_content(self, chunk_size):
+        yield self.content
 
     def __init__(self, weather_code, is_day):
         self.weather_code = weather_code

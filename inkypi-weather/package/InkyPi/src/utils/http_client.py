@@ -365,7 +365,7 @@ class HttpClient:
             context=context,
             max_bytes=max_bytes,
             timeout=timeout,
-            consumer=_read_limited_response,
+            consumer=read_limited_response,
             **kwargs,
         )
 
@@ -583,13 +583,15 @@ def _bounded_timeout(timeout, context):
     return max(0.001, min(float(requested), remaining))
 
 
-def _read_limited_response(response, limit, context):
+def read_limited_response(response, limit, context):
+    """Read a streamed response up to the decoded byte limit. The caller owns the response."""
+    context.raise_if_cancelled()
     content_length = response.headers.get("Content-Length")
     if content_length is not None:
         try:
             if int(content_length) > limit:
                 raise ResponseTooLarge(limit)
-        except ValueError:
+        except (TypeError, ValueError):
             pass
     payload = bytearray()
     for chunk in response.iter_content(chunk_size=_CHUNK_BYTES):

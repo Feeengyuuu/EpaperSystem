@@ -445,18 +445,94 @@ END:VCALENDAR
     }]
 
 
+@pytest.mark.parametrize("length,chunks,expected_count", [
+    ("9", [b"should not read"], 0),
+    (None, [b"1234", b"5678", b"9", b"should not read"], 3),
+    ("4", [b"1234", b"56789", b"should not read"], 2),
+    ("unknown", [b"123456789"], 1),
+])
+def test_calendar_limit_stops_before_the_next_chunk(monkeypatch, length, chunks, expected_count):
+    reads, closed = [], []
+
+    class Response:
+        headers = {} if length is None else {"Content-Length": length}
+
+        def raise_for_status(self):
+            pass
+
+        @property
+        def content(self):
+            pytest.fail("eager response read")
+
+        def iter_content(self, chunk_size):
+            for chunk in chunks:
+                reads.append(chunk)
+                yield chunk
+
+        def close(self):
+            closed.append(True)
+
+    class Session:
+        def get(self, url, **kwargs):
+            assert kwargs.get("stream") and not kwargs["allow_redirects"]
+            return Response()
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    monkeypatch.setattr(calendar_module, "get_http_session", Session)
+    monkeypatch.setattr(calendar_module, "CALENDAR_SOURCE_MAX_BYTES", 8)
+    with pytest.raises(RuntimeError, match="size limit"):
+        plugin._read_calendar_source("https://calendar.example/events.ics")
+    assert len(reads) == expected_count
+    assert closed == [True]
+
+
+def test_calendar_stops_streaming_on_cancellation_and_does_not_save_partial_bytes(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    closed = []
+
+    class Response:
+        headers = {}
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield b"BEGIN:VCALENDAR"
+            raise TaskCancelled("calendar cancelled")
+
+        def close(self):
+            closed.append(True)
+
+    class Session:
+        def get(self, url, **kwargs):
+            return Response()
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    plugin._calendar_source_downloads = {}
+    monkeypatch.setattr(calendar_module, "get_http_session", Session)
+    with pytest.raises(TaskCancelled):
+        plugin._read_calendar_source("https://calendar.example/events.ics")
+    assert closed == [True] and not plugin._calendar_source_downloads
+
+
 def test_remote_calendar_source_uses_shared_http_session(monkeypatch):
     plugin = SimpleCalendar({"id": "simple_calendar"})
     calls = []
 
     class FakeResponse:
-        content = b"BEGIN:VCALENDAR\nEND:VCALENDAR\n"
+        headers = {}
+
+        def iter_content(self, chunk_size):
+            yield b"BEGIN:VCALENDAR\n"
+            yield b"END:VCALENDAR\n"
 
         def raise_for_status(self):
             calls.append(("raise_for_status",))
 
     class FakeSession:
-        def get(self, url, timeout, headers, allow_redirects):
+        def get(self, url, timeout, headers, allow_redirects, stream):
+            assert stream
             calls.append(
                 (url, timeout, headers.get("User-Agent"), allow_redirects)
             )
