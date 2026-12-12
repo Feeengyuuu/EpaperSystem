@@ -4,8 +4,11 @@ from utils.resource_cache import record_resource_event, measured_image_response
 import hashlib
 import logging
 import math
+import re
+import time
 from dataclasses import dataclass
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import urljoin
 
 from PIL import Image, ImageOps
@@ -36,6 +39,28 @@ PHOTO_LIMITS = ImageLimits(
     max_height=8192,
     max_pixels=16_000_000,
 )
+
+
+@dataclass(frozen=True)
+class CachedArtwork:
+    """Read a bounded local PNG without opening or maintaining a writable cache namespace."""
+
+    root: Path
+    max_age_seconds: float
+
+    def get_bytes(self, key, *, suffix):
+        if suffix != PHOTO_SUFFIX or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", key):
+            return None
+        path = self.root / (key + suffix)
+        if self.root.is_symlink() or path.is_symlink() or not path.is_file():
+            return None
+        info = path.stat()
+        if time.time() - max(info.st_atime, info.st_mtime) > self.max_age_seconds:
+            return None
+        if info.st_size > PHOTO_LIMITS.max_bytes:
+            return None
+        with path.open("rb") as stream:
+            return stream.read(info.st_size + 1)
 
 
 @dataclass(frozen=True)
@@ -113,7 +138,10 @@ def load_cached_photo(namespace, cache_key):
         payload = namespace.get_bytes(key, suffix=PHOTO_SUFFIX)
         if not payload:
             return None
-        return safe_open_image(payload, limits=PHOTO_LIMITS).convert("RGB")
+        with safe_open_image(payload, limits=PHOTO_LIMITS) as decoded:
+            return decoded.convert("RGB")
+    except TaskCancelled:
+        raise
     except Exception as exc:
         logger.warning(
             "Orbital Signal launch photo cache rejected: %s",
@@ -155,7 +183,10 @@ def load_cached_mark(namespace, cache_key):
         return None
     try:
         payload = namespace.get_bytes(key, suffix=PHOTO_SUFFIX)
-        return safe_open_image(payload, limits=PHOTO_LIMITS).convert("RGBA") if payload else None
+        if not payload:
+            return None
+        with safe_open_image(payload, limits=PHOTO_LIMITS) as decoded:
+            return decoded.convert("RGBA")
     except TaskCancelled:
         raise
     except Exception as exc:

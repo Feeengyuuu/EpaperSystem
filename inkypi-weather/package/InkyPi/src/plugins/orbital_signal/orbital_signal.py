@@ -482,6 +482,10 @@ class OrbitalSignal(BasePlugin):
     def _mark_namespace(self):
         return self.managed_cache_namespace(self._cache_dir() / "market_marks", MARKET_MARK_CACHE_BUDGET)
 
+    def _stored_marks(self):
+        return launch_photo.CachedArtwork(self._cache_dir(create=False) / "market_marks",
+                                          MARKET_MARK_CACHE_BUDGET.max_age_seconds)
+
     def _hydrate_market_marks(self, market):
         """The market's official marks fetched into the cache: each side's team logo, the league's
         icon and, without a matchup, the event's art. Their cache keys ride along in the row, so a
@@ -560,9 +564,9 @@ class OrbitalSignal(BasePlugin):
         """A cached mark as RGBA or None, decoded once for the column being drawn."""
         memo = self._column_marks
         if memo is None:
-            return launch_photo.load_cached_mark(self._mark_namespace(), key)
+            return launch_photo.load_cached_mark(self._stored_marks(), key)
         if key not in memo:
-            memo[key] = launch_photo.load_cached_mark(self._mark_namespace(), key)
+            memo[key] = launch_photo.load_cached_mark(self._stored_marks(), key)
         return memo[key]
 
     def _market_mark(self, key, size, *, rounded=False):
@@ -651,7 +655,7 @@ class OrbitalSignal(BasePlugin):
             probability = float(row.get("probability"))
             change = float(row.get("change_24h"))
             heat = int(row.get("heat"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return False
         return (
             bool(str(row.get("id") or "").strip())
@@ -843,7 +847,7 @@ class OrbitalSignal(BasePlugin):
         return (
             isinstance(sources, dict)
             and set(sources) == {"launches", "markets"}
-            and all(value in SOURCE_STATES for value in sources.values())
+            and all(isinstance(value, str) and value in SOURCE_STATES for value in sources.values())
         )
 
     @staticmethod
@@ -888,7 +892,7 @@ class OrbitalSignal(BasePlugin):
                 "_source_provenance": self._provenance(states)}
 
     def _payload(self, settings, device_config, now):
-        aggregate_file = self._cache_dir() / "aggregate.json"
+        aggregate_file = self._cache_dir(create=False) / "aggregate.json"
         ttl_minutes = bounded_int((settings or {}).get("refreshMinutes"), 60, 15, 720)
         if any(coerce_bool((settings or {}).get(key), default=False)
                for key in ("_theme_render_only", "_cached_render_only", "cached_render_only")):
@@ -974,6 +978,10 @@ class OrbitalSignal(BasePlugin):
                 continue
         return datetime.now(timezone.utc)
 
+    def render_cached_display(self, settings, device_config, *, resolved_theme_context):
+        return self.render_themed_image({**(settings or {}), "_cached_render_only": True}, device_config,
+                                        theme_render_only=True, resolved_theme_context=resolved_theme_context)
+
     def generate_image(self, settings, device_config):
         settings = dict(settings or {})
         settings["_inkypi_theme"] = settings.get("_inkypi_theme") or self.resolve_theme(
@@ -982,6 +990,14 @@ class OrbitalSignal(BasePlugin):
         dimensions = self.get_dimensions(device_config)
         now = self._now_for_device(device_config)
         payload = self._payload(settings, device_config, now)
+        if settings.get("_cached_render_only") is True:
+            # Rotation may start without an aggregate. Never display sample flights
+            # or prices in place of missing feeds, including a partially live page.
+            states = payload["status"]["sources"]
+            for name, state in states.items():
+                payload[name] = [] if state == "fixture" else self._valid_items(name, payload.get(name))
+            if all(state == "fixture" for state in states.values()):
+                payload["status"] = {**payload["status"], "aggregate": "offline"}
         image = self._render_page(dimensions, payload, settings, now)
         return attach_source_provenance(
             image,
@@ -1075,7 +1091,8 @@ class OrbitalSignal(BasePlugin):
 
     def _load_cached_launch_photo(self, launch):
         return launch_photo.load_cached_photo(
-            self._photo_namespace(),
+            launch_photo.CachedArtwork(self._cache_dir(create=False) / "launch_photos",
+                                        LAUNCH_PHOTO_CACHE_BUDGET.max_age_seconds),
             (launch or {}).get("photo_cache_key"),
         )
 
@@ -2001,7 +2018,7 @@ class OrbitalSignal(BasePlugin):
         and centred on the paper; a photograph is cover-cropped to the box and reaches both of its
         sides at full strength. Either way its foot fades into the paper over its lowest ART_FADE,
         so the question below starts on clean paper."""
-        mark = launch_photo.load_cached_mark(self._mark_namespace(), key) if key else None
+        mark = launch_photo.load_cached_mark(self._stored_marks(), key) if key else None
         if mark is None:
             return
         x0, y0, x1, y1 = box
@@ -2076,7 +2093,7 @@ class OrbitalSignal(BasePlugin):
         leader = str(market.get("leader") or "TBD")
         avatar = None
         if image is not None:
-            portrait = launch_photo.load_cached_mark(self._mark_namespace(), market.get("leader_mark"))
+            portrait = launch_photo.load_cached_mark(self._stored_marks(), market.get("leader_mark"))
             if portrait is not None:
                 avatar = self._avatar_disc(portrait, LEADER_AVATAR, ring)
             else:
