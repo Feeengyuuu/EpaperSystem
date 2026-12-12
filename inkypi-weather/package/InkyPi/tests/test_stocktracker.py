@@ -1474,6 +1474,59 @@ def test_stock_auto_ticker_uses_pinned_mode_with_original_day_colors(monkeypatch
     assert day.tobytes() != night.tobytes()
 
 
+@pytest.mark.parametrize("provider", ["massive", "yfinance"])
+def test_incomplete_quotes_never_replace_a_complete_portfolio(tmp_path, monkeypatch, provider):
+    from plugins.base_plugin.render_provenance import read_source_provenance
+
+    plugin = StockTracker({"id": "stocktracker"})
+    settings = {"tickers": "AAA,BBB", "shares": "1,1", "data_provider": provider,
+                "_inkypi_theme": _canonical_theme("day")}
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("INKYPI_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(plugin, "_massive_client", lambda *_: None)
+    prices = {"AAA": 100, "BBB": 100}
+    written, holdings, drawn = [], [], []
+
+    def fetch(ticker, shares, *args, **kwargs):
+        return _stock(ticker, [95, prices[ticker]], shares) if ticker in prices else None
+
+    def capture(data, *args, **kwargs):
+        drawn.append((sum(row["total_value"] for row in data), kwargs["updated_at"]))
+        return Image.new("RGB", (800, 480))
+
+    monkeypatch.setattr(plugin, "_fetch_stock_data", fetch)
+    monkeypatch.setattr(plugin, "_record_portfolio_snapshot",
+                        lambda rows, **kwargs: written.append(sum(row["total_value"] for row in rows)) or [])
+    monkeypatch.setattr(plugin, "_create_dashboard", capture)
+    monkeypatch.setattr(plugin, "_attach_fundamentals", lambda _: None)
+    monkeypatch.setattr(plugin, "_publish_holdings_context", lambda rows: holdings.append(len(rows)))
+    with plugin.generate_image(settings, FakeDeviceConfig()) as image:
+        assert read_source_provenance(image) is SourceProvenance.LIVE
+    for quotes in ({"AAA": 88}, {}, {"AAA": 99, "BBB": float("nan")}):
+        prices = quotes
+        with plugin.generate_image(settings, FakeDeviceConfig()) as image:
+            assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+            assert image.info["inkypi_skip_cache"]
+        assert drawn[-1] == drawn[0] and written == [200] and holdings == [2]
+    prices = {"AAA": 110, "BBB": 105}
+    with plugin.generate_image(settings, FakeDeviceConfig()) as image:
+        assert read_source_provenance(image) is SourceProvenance.LIVE
+    assert written == [200, 215] and holdings == [2, 2]
+
+
+def test_incomplete_quotes_without_matching_cache_do_not_publish_even_with_cash(tmp_path, monkeypatch):
+    plugin = StockTracker({"id": "stocktracker"})
+    settings = {"tickers": "AAA,BBB", "shares": "1,1", "data_provider": "yfinance",
+                "_inkypi_theme": _canonical_theme("day"), "cash_balance": "30"}
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(plugin, "_fetch_stock_data", lambda *a, **kw: None)
+    monkeypatch.setattr(plugin, "_publish_holdings_context", lambda _: pytest.fail("incomplete context"))
+    monkeypatch.setattr(plugin, "_attach_fundamentals", lambda _: pytest.fail("requested extras"))
+    with pytest.raises(RuntimeError, match="Incomplete"):
+        plugin.generate_image(settings, FakeDeviceConfig())
+    assert not list(tmp_path.rglob("*.json"))
+
+
 def test_stock_theme_only_uses_matching_source_cache_without_provider_or_state_writes(
     monkeypatch,
     tmp_path,

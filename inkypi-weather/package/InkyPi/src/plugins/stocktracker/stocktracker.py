@@ -567,20 +567,13 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			period, holdings = self._portfolio_holdings_from_settings(settings)
 		source_key = self._source_cache_key(period, holdings, portfolio_meta, data_provider)
 		theme_render_only = self._enabled(settings.get("_theme_render_only"))
-		if theme_render_only:
-			cached = self._read_source_cache(source_key)
-			if cached is None:
-				raise RuntimeError(
-					"Theme-only redraw requires a matching StockTracker source cache."
-				)
-			stock_data = cached["stock_data"]
-			history_points = cached["history_points"]
-			updated_at = cached["generated_at"]
-			portfolio_meta = cached.get("portfolio_meta") or portfolio_meta
-		else:
+		incomplete = False
+		if not theme_render_only:
 			if data_provider == "robinhood_mcp":
 				try:
 					stock_data, portfolio_meta = self._fetch_robinhood_mcp_data(settings)
+				except TaskCancelled:
+					raise
 				except Exception as e:
 					raise RuntimeError(f"Robinhood official MCP refresh failed: {str(e)}") from e
 			else:
@@ -597,9 +590,24 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 						)
 						if data:
 							stock_data.append(data)
+					except TaskCancelled:
+						raise
 					except Exception as e:
 						raise RuntimeError(f"Error fetching {ticker}: {str(e)}")
+				incomplete = not self._complete_quotes(holdings, stock_data)
 
+		if theme_render_only or incomplete:
+			cached = self._read_source_cache(source_key)
+			if cached is None or (data_provider != "robinhood_mcp"
+								  and not self._complete_quotes(holdings, cached["stock_data"])):
+				if incomplete:
+					raise RuntimeError("Incomplete portfolio quotes and no matching complete snapshot")
+				raise RuntimeError("Theme-only redraw requires a matching StockTracker source cache.")
+			stock_data = cached["stock_data"]
+			history_points = cached["history_points"]
+			updated_at = cached["generated_at"]
+			portfolio_meta = cached.get("portfolio_meta") or portfolio_meta
+		else:
 			stock_data.extend(self._portfolio_meta_rows(portfolio_meta, stock_data))
 			if not stock_data:
 				raise RuntimeError("No valid stock data retrieved")
@@ -635,11 +643,32 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			updated_at=updated_at,
 			portfolio_meta=portfolio_meta,
 			holdings_order=settings.get("holdings_order") or "smart",
+			stale_quotes=incomplete,
 		)
 		if hasattr(image, "info"):
+			if incomplete:
+				image.info["inkypi_skip_cache"] = True
+				return attach_source_provenance(image, SourceProvenance.STALE_CACHE, detail="incomplete_quotes")
 			provenance = SourceProvenance.FRESH_CACHE if theme_render_only else SourceProvenance.LIVE
 			return attach_source_provenance(image, provenance)
 		return image
+
+	@staticmethod
+	def _complete_quotes(holdings, rows):
+		"""Match even repeated tickers to the requested lots before publishing a portfolio total."""
+		try:
+			expected = sorted((symbol.upper(), round(float(shares), 8)) for symbol, shares in holdings)
+			actual = []
+			for row in rows:
+				if row.get("is_cash"):
+					continue
+				price, value = float(row["price"]), float(row["total_value"])
+				if not math.isfinite(price) or price <= 0 or not math.isfinite(value):
+					return False
+				actual.append((str(row["symbol"]).upper(), round(float(row["shares"]), 8)))
+			return bool(expected) and expected == sorted(actual)
+		except (KeyError, ValueError, TypeError, OverflowError):
+			return False
 
 	def _attach_fundamentals(self, stock_data):
 		"""Each holding's 52-week range, ex-dividend date and analyst view: Yahoo's
@@ -1076,6 +1105,8 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 				interval=EXTENDED_HISTORY_INTERVAL,
 				prepost=True,
 			)
+		except TaskCancelled:
+			raise
 		except Exception as e:
 			logging.warning(f"Extended-hours quote unavailable for {ticker}: {type(e).__name__}: {e}")
 			return None
@@ -2504,7 +2535,7 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			img.paste(art, (round(x), top + round(piece_top * scale)), art)
 			x += width + gap
 
-	def _draw_header(self, img, draw, width, stock_data, header_brand=None, updated_at=None):
+	def _draw_header(self, img, draw, width, stock_data, header_brand=None, updated_at=None, *, stale_quotes=False):
 		colors = _active_stock_colors()
 		margin = DASHBOARD_MARGIN
 		draw.rectangle((0, 0, width, HEADER_RULE_Y), fill=colors["paper"])
@@ -2524,7 +2555,9 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		center_y = HEADER_RULE_Y / 2
 		chip_font = self._font(11, True)
 		right = width - margin
-		chips = [(f"AS OF {(updated_at or datetime.now()).strftime('%H:%M')}", colors["ink"])]
+		stamp = updated_at or datetime.now()
+		as_of = f"CACHED {stamp:%m/%d %H:%M}" if stale_quotes else f"AS OF {stamp:%H:%M}"
+		chips = [(as_of, colors["ink"])]
 		if any(data.get("extended_hours") for data in stock_data):
 			chips.append(("EXTENDED HOURS", colors["accent_blue"]))
 		for text, outline in chips:
@@ -3190,6 +3223,7 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		updated_at=None,
 		portfolio_meta=None,
 		holdings_order="smart",
+		stale_quotes=False,
 	):
 		"""Account summary and trend on top, every holding with its day and window movement below.
 
@@ -3205,7 +3239,8 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			draw = ImageDraw.Draw(img)
 			window_short = self._window_short_label(tracking_period)
 
-			self._draw_header(img, draw, width, stock_data, header_brand=header_brand, updated_at=updated_at)
+			self._draw_header(img, draw, width, stock_data, header_brand=header_brand,
+							  updated_at=updated_at, stale_quotes=stale_quotes)
 
 			total_value, _window_change, _window_percent = self._portfolio_totals(
 				stock_data,
