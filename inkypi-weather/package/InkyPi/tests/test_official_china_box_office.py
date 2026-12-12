@@ -154,7 +154,8 @@ def test_budget_deadline_becomes_source_failure_but_parent_cancel_propagates():
             budget.get(ZGDYPW_REALTIME_URL)
 
 
-def test_optional_enrichment_uses_remaining_budget_without_losing_valid_chart(tmp_path, monkeypatch):
+def test_optional_enrichment_uses_remaining_budget_without_losing_valid_chart(tmp_path, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="plugins.box_office_top_movies")
     import plugins.box_office_top_movies.china_source as source_module
     elapsed = [0]
     parent = TaskContext.never_cancelled(deadline_monotonic=100, clock=lambda: elapsed[0])
@@ -178,6 +179,9 @@ def test_optional_enrichment_uses_remaining_budget_without_losing_valid_chart(tm
     assert read_source_provenance(image) is SourceProvenance.LIVE
     assert len(session.calls) == 2
     assert session.calls[-1][2]["timeout"] == (1, 1)
+    for stage in ("mainland_fetch", "mainland_parse", "posters", "maoyan", "upcoming"):
+        assert any(f"stage={stage} " in line and "elapsed_seconds=" in line for line in caplog.messages)
+    assert "test-key" not in caplog.text
     saved = json.loads(plugin._cache_path().read_text(encoding="utf-8"))
     assert saved["source_metadata"]["source_updated_at"] == NOW.isoformat()
 

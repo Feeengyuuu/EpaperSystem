@@ -10,6 +10,28 @@ from runtime.long_task_executor import LongTaskExecutor
 from runtime.refresh_contracts import TaskContext, TaskCancelled
 
 
+def test_chart_request_measures_wait_for_headers_and_body_separately(monkeypatch):
+    from types import SimpleNamespace
+    from contextlib import nullcontext
+    from plugins.box_office_top_movies import china_http
+
+    clock = [10.0]
+
+    def request(*args, **kwargs):
+        clock[0] += 3
+        kwargs["hooks"]["response"](object())
+        clock[0] += 0.5
+        return SimpleNamespace(data=b"chart", status=200, headers={}, url="https://example.test/")
+
+    monkeypatch.setattr(china_http, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(china_http, "create_single_attempt_http_client",
+                        lambda: nullcontext(SimpleNamespace(request_bytes=request)))
+    result = china_http.fetch_in_child(
+        {"url": "https://example.test/", "deadline": time.monotonic() + 30, "max_bytes": 1024,
+         "timeout": (3, 10), "kwargs": {}}, threading.Event())
+    assert result["timing"] == {"headers_seconds": 3, "body_seconds": 0.5}
+
+
 def blocked_get(_payload, _cancel_event):
     time.sleep(60)
 

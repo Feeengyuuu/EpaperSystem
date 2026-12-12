@@ -92,7 +92,8 @@ def cache_only(settings):
 
 def combined_provenance(china, america):
     """The page's provenance: the staler column's, and stale while North America is missing."""
-    verdicts = [china.provenance, SourceProvenance.STALE_CACHE if america is None else america.provenance]
+    verdicts = [market.provenance if market is not None else SourceProvenance.STALE_CACHE
+                for market in (china, america)]
     return min(verdicts, key=_PROVENANCE_ORDER.index)
 
 
@@ -330,7 +331,8 @@ class _Page:
 def render_two_markets(plugin, dimensions, china, america, settings):
     page = _Page(plugin, dimensions, settings)
     _draw_header(page, china, america)
-    _draw_column(page, 8, 394, "china", china, expected=expected_films(china, plugin._source_now()))
+    expected = expected_films(china, plugin._source_now()) if china is not None else ()
+    _draw_column(page, 8, 394, "china", china, expected=expected)
     _draw_column(page, 406, 792, "america", america)
     page.draw.line((page.x(400), page.y(50), page.x(400), page.y(456)), fill=page.colors["rule"], width=1)
     _draw_footer(page, china, america)
@@ -357,16 +359,19 @@ def _draw_header(page, china, america):
     page.draw.line((page.x(title_end + 16), page.y(34), page.x(762), page.y(34)), fill=colors["rule"], width=1)
 
 
-def _header_meta(plugin, china, america):
+def _china_time(plugin, china):
+    from plugins.box_office_top_movies.china_source import SHANGHAI
+
     metadata = (china.movies[0].extra or {}).get("source_metadata") if china.movies else None
     source_time = plugin._parse_datetime((metadata or {}).get("source_updated_at"))
-    if source_time is not None:
-        from plugins.box_office_top_movies.china_source import SHANGHAI
+    return (source_time or china.generated_at).astimezone(SHANGHAI)
 
-        china_when = f"北京时间 {source_time.astimezone(SHANGHAI):%m/%d %H:%M}"
-    else:
-        china_when = f"{china.generated_at:%m/%d %H:%M}"
-    parts = [f"{'旧数据 ' if china.stale else ''}内地 {china_when}"]
+
+def _header_meta(plugin, china, america):
+    parts = []
+    if china is not None:
+        china_when = f"北京时间 {_china_time(plugin, china):%m/%d %H:%M}"
+        parts.append(f"{'旧数据 ' if china.stale else ''}内地 {china_when}")
     if america is not None:
         parts.append(f"{'旧数据 ' if america.stale else ''}北美 {america.source_label} {america.generated_at:%m/%d}")
     return " · ".join(parts)
@@ -391,10 +396,11 @@ def _draw_column(page, left, right, market, snapshot, expected=()):
     box = (page.x(left) + 2, page.y(81), page.x(right) - 2, page.y(456) - 2)
     paint_doodles(page.canvas, box, DOODLES[market], roles["accent"], radius=page.x(6), offset=box[:2])
     if snapshot is None or not snapshot.movies:
-        page.text((left + 24, 240), "北美数据暂不可用，稍后自动重试", 14, colors["text"])
+        name = "内地" if market == "china" else "北美"
+        page.text((left + 24, 240), f"{name}数据暂不可用，稍后自动重试", 14, colors["text"])
         return
     movies = snapshot.movies
-    _draw_hero(page, left, right, market, movies[0], movies[1] if len(movies) > 1 else None)
+    _draw_hero(page, left, right, market, movies[0], movies[1] if len(movies) > 1 else None, stale=snapshot.stale)
     leader = _metric_value(market, movies[0]) or 0
     for index, movie in enumerate(movies[1:3 if expected else 5]):
         _draw_row(page, left, right, market, movie, 240 + index * 54, leader, first=index == 0)
@@ -480,12 +486,15 @@ def _draw_banner(page, left, right, market, snapshot=None):
     if market == "china":
         paste_icon(page.canvas, "pagoda", tile_centre, page.y(52), page.y(25), BANNER_TEXT, max_width=page.x(34),
                    anchor="center")
-        title_end = left + 54 + page.text((left + 54, 51), "中国内地 · 实时", 18, BANNER_TEXT)
+        title = "中国内地"
+        if snapshot is not None:
+            title += f" · {_china_time(page.plugin, snapshot):%m/%d}" if snapshot.stale else " · 实时"
+        title_end = left + 54 + page.text((left + 54, 51), title, 18, BANNER_TEXT)
         national = china_national_sales(snapshot)
         if national:
             # Today's national total in the English caption's place.
             value_width = page.text_right(right - 12, 52, national, 17, BANNER_TEXT)
-            page.text_right(right - 12 - value_width - 5, 58, "今日大盘", 10, BANNER_TEXT)
+            page.text_right(right - 12 - value_width - 5, 58, "当日大盘" if snapshot.stale else "今日大盘", 10, BANNER_TEXT)
             return
         _banner_caption(page, title_end + 14, right - 12, "CHINA BOX OFFICE")
         return
@@ -508,7 +517,7 @@ def _banner_caption(page, start, end, caption):
             return
 
 
-def _draw_hero(page, left, right, market, movie, runner_up=None):
+def _draw_hero(page, left, right, market, movie, runner_up=None, *, stale=False):
     colors = page.colors
     accent = colors[market]["accent"]
     page.poster(movie, left + 8, 88, 102, 146)
@@ -530,7 +539,8 @@ def _draw_hero(page, left, right, market, movie, runner_up=None):
     if secondary:
         used = page.text((x, 114), secondary, 12, _subtitle_color(colors, accent), max_width=width)
     _draw_caption(page, x + used, 114, width - used, caption, lead=" · " if used else "")
-    label = "今日占比" if market == "china" else "本期票房"
+    day = "当日" if stale else "今日"
+    label = day + "占比" if market == "china" else "本期票房"
     today = china_today_gross(movie) if market == "china" else None
     metric_width = 140 if today else width
     page.text((x, 133), label, 11, colors["text"])
@@ -538,7 +548,7 @@ def _draw_hero(page, left, right, market, movie, runner_up=None):
               sizes=(28, 26, 24, 22, 20, 18))
     if today:
         amount_x = x + 148
-        page.text((amount_x, 133), "今日票房", 11, colors["text"])
+        page.text((amount_x, 133), day + "票房", 11, colors["text"])
         page.text((amount_x, 150), today, 21, colors["text"], max_width=width - 148, sizes=(19, 17, 15))
     _draw_hero_details(page, x, width, hero_details(market, movie, runner_up), accent)
 
@@ -664,12 +674,13 @@ def _draw_row(page, left, right, market, movie, top, leader, *, first):
 def _draw_footer(page, china, america):
     colors = page.colors
     runs = []
-    totals = [china_total(china.movies)] + ([america_total(america.movies)] if america is not None else [])
+    markets = [market for market in (china, america) if market is not None]
+    totals = [china_total(china.movies) if china else "", america_total(america.movies) if america else ""]
     for total in (total for total in totals if total):
         runs += [total, " · "]
-    sources = [china.source_label] + ([america.source_label] if america is not None else [])
+    sources = [market.source_label for market in markets]
     runs += ["数据 "] + _source_runs(page, dict.fromkeys(label for label in sources if label)) + [" · "]
-    posters = _poster_sources(china.movies + (america.movies if america is not None else []))
+    posters = _poster_sources([movie for market in markets for movie in market.movies])
     runs += ["海报 "] + _source_runs(page, posters) if posters else ["海报待补"]
     font = page.font(11, bold=False)
     widths = [page.draw.textlength(run, font=font) / page.sx if isinstance(run, str) else run.width / page.sx

@@ -24,7 +24,7 @@ from plugins.base_plugin.render_provenance import (
 )
 from plugins.context_cache import write_context
 from plugins.box_office_top_movies.china_source import (
-    ACTIVE_BUDGET, ChinaFetchBudget, SHANGHAI, official_metadata, validate_comprehensive_metrics,
+    ACTIVE_BUDGET, ChinaFetchBudget, SHANGHAI, official_metadata, timed_stage, validate_comprehensive_metrics,
 )
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.app_utils import bounded_int, get_base_ui_font
@@ -365,13 +365,14 @@ class BoxOfficeTopMovies(BasePlugin):
             if china_settings is settings or isinstance(exc, TaskCancelled):
                 raise
             raise TaskCancelled("China chart cache changed; await DATA refresh") from exc
-        if china is None:
-            return self._no_chart_image(dimensions)
         america = self._companion_snapshot(north_america, america_settings, device_config, dimensions)
+        available = [market for market in (china, america) if market is not None]
+        if not available:
+            return self._no_chart_image(dimensions)
         image = two_markets.render_two_markets(self, dimensions, china, america, settings)
         provenance = two_markets.combined_provenance(china, america)
-        ready = china.media_ready + (america.media_ready if america else 0)
-        total = len(china.movies) + (len(america.movies) if america else 0)
+        ready = sum(market.media_ready for market in available)
+        total = sum(len(market.movies) for market in available)
         return self._finish_image(image, provenance, ready, total)
 
     @staticmethod
@@ -463,7 +464,7 @@ class BoxOfficeTopMovies(BasePlugin):
                 stale = True
             if not theme_render_only and self._supports_movie_media_repair(settings):
                 # Media repair does not fetch a chart or advance its freshness.
-                with ChinaFetchBudget() as budget:
+                with ChinaFetchBudget() as budget, timed_stage("poster_repair"):
                     self._complete_movie_posters(movies, settings, device_config, budget)
                 repaired = [movie.to_dict() for movie in movies]
                 if repaired != cache.get("movies"):
@@ -491,7 +492,7 @@ class BoxOfficeTopMovies(BasePlugin):
             except TaskCancelled:
                 raise
             except Exception as exc:
-                logger.warning("Box office refresh failed: %s", exc)
+                logger.warning("Box office refresh failed. | reason=%s", type(exc).__name__)
                 if source_cache_ready or self._legacy_mainland_fallback_ready(cache, settings, dimensions, items_count, device_config):
                     movies = [BoxOfficeMovie.from_dict(item) for item in cache.get("movies", [])]
                     source_label = cache.get("source_label") or source_label
@@ -552,12 +553,15 @@ class BoxOfficeTopMovies(BasePlugin):
                 if (cache.get("version") == STATE_VERSION
                         and cache.get("cache_key") == self._cache_key(settings, None, items_count, device_config)):
                     self._reuse_official_media(movies, cache.get("movies") or [])
-                self._complete_official_posters(movies, settings, device_config, budget)
-                self._enrich_official_with_maoyan(movies, budget)
+                with timed_stage("posters"):
+                    self._complete_official_posters(movies, settings, device_config, budget)
+                with timed_stage("maoyan"):
+                    self._enrich_official_with_maoyan(movies, budget)
                 # Maoyan's most-expected films ride on the same budget, read once every few hours.
-                self._upcoming_reading = upcoming.refresh(
-                    self, budget, cache, self._source_now(),
-                    [movie.extra.get("official_chinese_title") or movie.title for movie in movies])
+                with timed_stage("upcoming"):
+                    self._upcoming_reading = upcoming.refresh(
+                        self, budget, cache, self._source_now(),
+                        [movie.extra.get("official_chinese_title") or movie.title for movie in movies])
                 return movies, label
         movies, label = self._load_movies(settings, items_count)
         self._poster_movies = movies
@@ -852,14 +856,16 @@ class BoxOfficeTopMovies(BasePlugin):
                 with ChinaFetchBudget():
                     return self._load_movies(settings, items_count)
             url = settings.get("mainlandRealtimeUrl") or ZGDYPW_REALTIME_URL
-            html_text = self._fetch_text(url)
-            metadata = official_metadata(html_text, self._source_now())
-            movies = self._parse_zgdypw_realtime(html_text, url)[:items_count]
-            if not movies:
-                raise RuntimeError("Official China chart did not produce movies")
-            for movie in movies:
-                validate_comprehensive_metrics(movie.extra.get("today_box_wan"), movie.extra.get("box_rate"))
-                movie.extra["source_metadata"] = dict(metadata)
+            with timed_stage("mainland_fetch"):
+                html_text = self._fetch_text(url)
+            with timed_stage("mainland_parse"):
+                metadata = official_metadata(html_text, self._source_now())
+                movies = self._parse_zgdypw_realtime(html_text, url)[:items_count]
+                if not movies:
+                    raise RuntimeError("Official China chart did not produce movies")
+                for movie in movies:
+                    validate_comprehensive_metrics(movie.extra.get("today_box_wan"), movie.extra.get("box_rate"))
+                    movie.extra["source_metadata"] = dict(metadata)
             # Maoyan's available schema has no verified source time/service-fee
             # contract. Legacy mode remains available; do not mix its data here.
             return movies, ZGDYPW_SOURCE_LABEL
@@ -1603,6 +1609,8 @@ class BoxOfficeTopMovies(BasePlugin):
         small_font = self._font(max(11, height // 42))
         metric_font = self._font(max(16, height // 27), bold=True)
         copy = self._chart_copy(settings, source_label, len(movies))
+        if stale and self._is_china_chart(settings, source_label):
+            copy.update(subtitle=f"历史榜 TOP {len(movies)}", primary_metric_label="当日占比")
 
         title_drawn = False
         if self._is_china_chart(settings, source_label):

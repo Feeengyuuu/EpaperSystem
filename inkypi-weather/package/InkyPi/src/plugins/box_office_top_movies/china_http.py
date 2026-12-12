@@ -19,19 +19,30 @@ logger = logging.getLogger(__name__)
 def fetch_in_child(payload, cancel_event):
     """No rendering or writes: return bounded bytes and safe error categories."""
     context = TaskContext(cancel_event, payload["deadline"])
+    timing = {}
+
+    def received_headers(_response, **_kwargs):
+        # This includes connection setup and server latency through the final response headers.
+        timing["headers_seconds"] = time.monotonic() - started
+
     try:
         with create_single_attempt_http_client() as client:
+            started = time.monotonic()
             result = client.request_bytes(
                 "GET", payload["url"], context=context, max_bytes=payload["max_bytes"],
-                timeout=payload["timeout"], **payload["kwargs"],
+                timeout=payload["timeout"], hooks={"response": received_headers}, **payload["kwargs"],
             )
-            return {"status": result.status, "body": result.data, "headers": dict(result.headers), "url": result.url}
+            if "headers_seconds" in timing:
+                timing["body_seconds"] = time.monotonic() - started - timing["headers_seconds"]
+            return {"status": result.status, "body": result.data, "headers": dict(result.headers),
+                    "url": result.url, "timing": timing}
     except HttpStatusError as error:
-        return {"http_error": error.status}
+        return {"http_error": error.status, "timing": timing}
     except HttpClientError as error:
-        return {"transport_error": isinstance(error.__cause__, (requests.ConnectionError, requests.Timeout))}
+        return {"transport_error": isinstance(error.__cause__, (requests.ConnectionError, requests.Timeout)),
+                "timing": timing}
     except (requests.ConnectionError, requests.Timeout):
-        return {"transport_error": True}
+        return {"transport_error": True, "timing": timing}
 
 
 class IsolatedChinaHttpClient:
@@ -101,6 +112,10 @@ class IsolatedChinaHttpClient:
                 raise TaskCancelled("China HTTP instance changed")
             raise HttpClientError("China HTTP worker failed: " + str(result.error_code))
         value = result.value
+        timing = value.get("timing") or {}
+        if timing:
+            logger.info("China HTTP transfer. | headers_seconds=%.3f body_seconds=%.3f",
+                        timing["headers_seconds"], timing.get("body_seconds", -1))
         if "http_error" in value:
             raise HttpStatusError("GET", url, value["http_error"])
         if "transport_error" in value:

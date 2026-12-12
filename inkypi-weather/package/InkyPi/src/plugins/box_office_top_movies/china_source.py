@@ -1,8 +1,11 @@
 """One deadline for mainland source data and optional enrichment."""
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import timedelta, timezone
 import json
+import logging
 import re
+import time
 
 import requests
 
@@ -15,6 +18,25 @@ from plugins.box_office_top_movies.china_http import IsolatedChinaHttpClient
 ACTIVE_BUDGET = ContextVar("china_box_office_budget", default=None)
 SHANGHAI = timezone(timedelta(hours=8))
 METRIC_SCOPE = "comprehensive_including_service_fee"
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def timed_stage(name):
+    """Account for local work and optional stages even when a worker exceeds its budget."""
+    budget = ACTIVE_BUDGET.get()
+    context = getattr(budget, "context", None)
+    clock = context.clock if context is not None else time.monotonic
+    started = clock()
+    outcome = "complete"
+    try:
+        yield
+    except Exception as exc:
+        outcome = type(exc).__name__
+        raise
+    finally:
+        logger.info("Mainland box office stage=%s outcome=%s elapsed_seconds=%.3f budget_remaining_seconds=%.3f",
+                    name, outcome, clock() - started, context.remaining_seconds() if context is not None else -1)
 
 
 class ChinaFetchBudget:

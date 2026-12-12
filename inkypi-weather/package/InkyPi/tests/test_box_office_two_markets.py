@@ -104,6 +104,37 @@ def test_official_china_chart_draws_both_markets_unless_switched_off(page, monke
     assert len(single) == 1 and len(calls["america"]) == 1
 
 
+def test_no_china_cache_keeps_the_weekly_chart_and_recovers_next_time(page, monkeypatch):
+    plugin, _america, calls = page()
+    china = iter((None, snapshot(china_movies(), "中国电影票房")))
+    monkeypatch.setattr(plugin, "_market_snapshot", lambda *a: next(china))
+    drawn = _drawn_texts(monkeypatch)
+    with plugin.generate_image(SETTINGS, DummyDeviceConfig()) as partial:
+        texts = [str(text) for _, text in drawn]
+        assert any("内地数据暂不可用" in text for text in texts)
+        assert any("The Numbers" in text for text in texts)
+        assert partial.info["inkypi_media_total"] == 5
+        assert read_source_provenance(partial) is SourceProvenance.STALE_CACHE
+        assert partial.info["inkypi_skip_cache"]
+    with plugin.generate_image(SETTINGS, DummyDeviceConfig()) as recovered:
+        assert read_source_provenance(recovered) is SourceProvenance.LIVE
+    assert len(calls["america"]) == 2
+
+
+def test_yesterdays_china_chart_shows_its_own_day_without_live_labels(page, monkeypatch):
+    movies = china_movies()
+    movies[0].extra.update(today_box_wan="108.75", source_metadata={
+        "source_updated_at": "2026-10-23T15:57:00+00:00", "national_sales": "888.00万"})
+    plugin, _, _ = page(china=snapshot(movies, "中国电影票房", SourceProvenance.STALE_CACHE))
+    drawn = _drawn_texts(monkeypatch)
+    with plugin.generate_image(SETTINGS, DummyDeviceConfig()) as image:
+        texts = [str(text) for _, text in drawn]
+        assert any("10/23 23:57" in text for text in texts)
+        assert not any("今日" in text or "实时" in text for text in texts)
+        assert {"当日大盘", "当日占比", "当日票房"} <= set(texts)
+        assert image.info["inkypi_skip_cache"]
+
+
 def test_the_page_stays_up_and_reports_stale_while_north_america_is_unavailable(page):
     plugin, _america, _calls = page(america_result=RuntimeError("offline"))
 
