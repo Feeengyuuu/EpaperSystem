@@ -5,6 +5,8 @@ import logging
 import time
 from zoneinfo import ZoneInfo
 
+from runtime.long_task_executor import current_task_context
+from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import create_single_attempt_http_client
 
 logger = logging.getLogger(__name__)
@@ -130,10 +132,13 @@ def load_calendar(plugin, settings, tz, now, session):
     force = plugin._force_refresh_requested(settings)
     cache_only = plugin._bool_setting(settings, "_inkypi_ewc_cache_only", False)
     deadline = time.monotonic() + 50
+    context = current_task_context()
     updated = set()
     used = {}
 
     def snapshot(token, ttl, forced):
+        if context is not None:
+            context.raise_if_cancelled()
         old = snapshots.get(token) or {}
         fetched = _stamp(old.get("fetched_at"))
         retry = _stamp(old.get("retry_until"))
@@ -159,6 +164,8 @@ def load_calendar(plugin, settings, tz, now, session):
                 )
             finally:
                 plugin._record_nba_scoreboard_call(settings, now)
+            if context is not None:
+                context.raise_if_cancelled()
             response.raise_for_status()
             payload = response.json(object_hook=_compact_decoded_game)
             events = payload.get("events") if isinstance(payload, dict) else None
@@ -175,6 +182,8 @@ def load_calendar(plugin, settings, tz, now, session):
             updated.add(token)
             used[token] = (result, True)
             return result
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("NBA scoreboard shard unavailable: dates=%s reason=%s status=%s retained=%s",
                            token, type(exc).__name__, getattr(response, "status_code", None), bool(fetched))

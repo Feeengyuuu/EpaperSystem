@@ -175,6 +175,8 @@ class _ArtSearch:
             if self.appid is not None:
                 try:
                     self._assets = self._fetch_assets(self.appid)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     self.download_failed = True
                     logger.warning("Steam store art lookup failed for app %s: %s", self.appid, exc)
@@ -494,12 +496,16 @@ class SteamDailyArt(BasePlugin):
         for protected in bank.protected_records(profile):
             try:
                 bank.check_media(protected)
+            except TaskCancelled:
+                raise
             except RuntimeError as media_error:
                 try:
                     self._check_data_deadline(deadline)
                     recovered = self._download_image(protected["image_url"])
                     self._check_data_deadline(deadline)
                     bank.recover_media(profile, protected, recovered)
+                except TaskCancelled:
+                    raise
                 except Exception as recovery_error:
                     raise RuntimeError("Steam protected media recovery failed") from recovery_error
                 logger.info("Recovered protected Steam media after: %s", media_error)
@@ -541,6 +547,8 @@ class SteamDailyArt(BasePlugin):
                         {**item, "image_url": image_url, "artwork_id": identity},
                         rendered,
                     )
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Steam DATA deadline is exhausted") from exc
@@ -681,6 +689,8 @@ class SteamDailyArt(BasePlugin):
             return None
         try:
             return self._download_image(url)
+        except TaskCancelled:
+            raise
         except Exception as e:
             if self._is_not_found_error(e):
                 self._remember_optional_media_negative(url)
@@ -1920,6 +1930,8 @@ class SteamDailyArt(BasePlugin):
                 continue
             try:
                 return url, self._download_logo(url)
+            except TaskCancelled:
+                raise
             except Exception as e:
                 if self._is_not_found_error(e):
                     self._remember_optional_media_negative(url)

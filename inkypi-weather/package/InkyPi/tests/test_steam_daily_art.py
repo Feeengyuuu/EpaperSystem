@@ -538,6 +538,23 @@ def active_profile(state, instance_uuid="steam-art-instance"):
     return state["profiles"][fingerprint]
 
 
+def test_cancelled_bank_candidate_does_not_try_the_next_game(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    attempts = []
+
+    def cancel(item, *_args):
+        attempts.append(item["id"])
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(plugin, "_fetch_featured_categories", lambda _: steam_featured_payload(5))
+    monkeypatch.setattr(plugin, "_render_item", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image(every_refresh_settings(), FakeDeviceConfig())
+    assert len(attempts) == 1
+
+
 def test_every_refresh_data_hydrates_bank_without_consuming_selection(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path, monkeypatch)
     settings = every_refresh_settings()

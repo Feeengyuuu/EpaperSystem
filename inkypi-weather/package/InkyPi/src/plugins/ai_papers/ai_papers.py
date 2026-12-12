@@ -208,10 +208,10 @@ class AiPapers(BasePlugin):
         misses = None if cache_only else self._misses(now)
         payload = self._payload(settings, now, allow_network=not cache_only, context=context, misses=misses)
         images = self._images(payload, allow_network=not cache_only, context=context, misses=misses)
-        payload["chinese"] = self._translations(payload["papers"], device_config, allow_network=not cache_only,
-                                                context=context, settings=settings)
-        _checkpoint(context)
         try:
+            payload["chinese"] = self._translations(payload["papers"], device_config, allow_network=not cache_only,
+                                                    context=context, settings=settings)
+            _checkpoint(context)
             image = render.render_page(self.get_dimensions(device_config), payload, settings, now, images)
         finally:
             for picture in images.values():

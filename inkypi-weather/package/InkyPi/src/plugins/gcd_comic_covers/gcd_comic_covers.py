@@ -275,6 +275,8 @@ class GcdComicCovers(BasePlugin):
                 continue
             try:
                 bank.check_media(protected_record)
+            except TaskCancelled:
+                raise
             except RuntimeError as media_error:
                 try:
                     recovered_image = self._download_cover_image(
@@ -332,6 +334,8 @@ class GcdComicCovers(BasePlugin):
                     else self._candidate_pool(settings, today)
                 )
                 ordered = self._candidate_order(candidates, deepcopy(document), today)
+            except TaskCancelled:
+                raise
             except Exception:
                 profile["last_provider_attempt_at"] = provider_attempted_at
                 profile["last_provider_status"] = "error"
@@ -763,6 +767,8 @@ class GcdComicCovers(BasePlugin):
                     image_unavailable_cover = cover
                 errors.append(f"{candidate.get('issue_id')}: {exc}")
                 logger.warning("GCD cover candidate failed for issue %s: %s", candidate.get("issue_id"), exc)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 if detail_unavailable_cover is None and self._has_candidate_metadata(candidate):
                     detail_unavailable_cover = self._cover_from_candidate_metadata(candidate)
@@ -832,6 +838,8 @@ class GcdComicCovers(BasePlugin):
                     image_unavailable_cover = cover
                 errors.append(f"{candidate.get('issue_id')}: {exc}")
                 logger.warning("GCD cover candidate failed for issue %s: %s", candidate.get("issue_id"), exc)
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 if detail_unavailable_cover is None and self._has_candidate_metadata(candidate):
                     detail_unavailable_cover = self._cover_from_candidate_metadata(candidate)
@@ -984,6 +992,8 @@ class GcdComicCovers(BasePlugin):
                     settings,
                     today,
                 )
+        except TaskCancelled:
+            raise
         except Exception as exc:
             source_errors.append(exc)
             logger.warning(
@@ -1001,6 +1011,8 @@ class GcdComicCovers(BasePlugin):
                 )
             else:
                 gcd_candidates = self._gcd_candidate_pool(settings, today)
+        except TaskCancelled:
+            raise
         except Exception as exc:
             source_errors.append(exc)
             logger.warning(
@@ -1052,6 +1064,8 @@ class GcdComicCovers(BasePlugin):
                     successful_fetches += 1
                     self._write_month_cache(target_date.year, target_date.month, fetched, target_date.day)
                     candidates.extend(fetched)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     provider_errors.append(exc)
                     logger.warning(
@@ -1343,6 +1357,8 @@ class GcdComicCovers(BasePlugin):
             raise
         except HttpClientError as exc:
             raise GcdCoverImageUnavailable(f"cover image request failed: {exc}", candidate, detail, cover_url) from exc
+        except TaskCancelled:
+            raise
         except Exception as exc:
             raise GcdCoverImageUnavailable(f"cover image could not be decoded: {exc}", candidate, detail, cover_url) from exc
 
@@ -1401,6 +1417,8 @@ class GcdComicCovers(BasePlugin):
                     numbers = {str(number) for number in numbers if "[" not in str(number)} \
                         if isinstance(numbers, list) else set()
                     detail["series_issues"] = str(len(numbers)) if numbers else ""
+            except TaskCancelled:
+                raise
             except Exception as exc:
                 logger.warning("Could not fetch GCD series detail for issue %s: %s", issue_id, exc)
 

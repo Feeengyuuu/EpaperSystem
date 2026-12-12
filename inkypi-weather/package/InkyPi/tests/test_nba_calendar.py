@@ -14,6 +14,7 @@ from plugins.sports_dashboard.nba_calendar import load_calendar
 import plugins.sports_dashboard.nba_calendar as calendar_module
 from plugins.base_plugin.render_provenance import SourceProvenance
 from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 import plugins.sports_dashboard.sports_dashboard as sports_module
 from tests.test_sports_dashboard import FakeDeviceConfig, _sample_nba_scoreboard_payload
 
@@ -43,6 +44,33 @@ class ESPN:
                 return payload
 
         return Response()
+
+
+@pytest.mark.parametrize("cancel", [TaskCancelled, TaskDeadlineExceeded])
+def test_cancelled_calendar_counts_one_attempt_without_backoff_or_followup(tmp_path, monkeypatch, cancel):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_sports_dashboard_cache_dir", lambda: tmp_path)
+    now = datetime(2026, 11, 17, 18, tzinfo=timezone.utc)
+    session = ESPN({"20261117": cancel("cancelled in request")})
+    with pytest.raises(cancel, match="cancelled in request"):
+        load_calendar(plugin, {"nbaLookbackDays": 0, "nbaLookaheadDays": 1}, timezone.utc, now, session)
+    assert len(session.calls) == 1
+    assert plugin._read_json_file(plugin._nba_scoreboard_state_path())["count"] == 1
+    assert not (tmp_path / "nba_calendar.json").exists()
+
+
+def test_cancelled_scoreboard_is_not_downgraded_to_stale_or_empty(tmp_path, monkeypatch):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_sports_dashboard_cache_dir", lambda: tmp_path)
+    monkeypatch.setattr(plugin, "_nba_scoreboard_cache_key", lambda *_: "same")
+    plugin._write_json_file(plugin._nba_scoreboard_cache_path(), {"cache_key": "same", "scoreboard": {"events": []}})
+
+    def cancel(*_):
+        raise TaskCancelled("stop polling")
+
+    monkeypatch.setattr(plugin, "_fetch_nba_scoreboard_payload", cancel)
+    with pytest.raises(TaskCancelled, match="stop polling"):
+        plugin._load_nba_events({"forceRefresh": True}, timezone.utc)
 
 
 def test_calendar_compaction_preserves_display_fields_without_analytics():

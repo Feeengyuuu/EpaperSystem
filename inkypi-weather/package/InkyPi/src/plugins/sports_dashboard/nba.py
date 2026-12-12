@@ -16,6 +16,8 @@ class NBAMixin:
             if events is None:
                 events = self._parse_nba_espn_events(payload, timezone_info)
             return events, source_state
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("NBA scoreboard fetch failed: %s", exc)
         return [], "NBA NO DATA"
@@ -173,6 +175,8 @@ class NBAMixin:
 
         try:
             payload = self._fetch_nba_scoreboard_payload(settings, timezone_info, cache_key, now_utc)
+        except TaskCancelled:
+            raise
         except Exception:
             old = fallback_cache() if has_compatible_cache else {}
             if old:
@@ -1015,6 +1019,8 @@ class NBAMixin:
 
         try:
             payload = self._fetch_nba_odds_payload(settings, api_key, cache_key, now_utc, provider)
+        except TaskCancelled:
+            raise
         except Exception:
             if has_compatible_cache:
                 return cache["odds_events"], "NBA ODDS STALE", cache.get("fetched_at")

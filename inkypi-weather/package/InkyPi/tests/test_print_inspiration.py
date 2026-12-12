@@ -16,6 +16,25 @@ NOW = datetime(2026, 11, 6, 14, 20, tzinfo=sources.LOCAL_TZ)
 COVER = "https://makerworld.bblmw.com/makerworld/model/US84481648c4b3be/design/8eac1f8389ec30b4.png"
 
 
+def test_cancelled_translation_closes_every_thumbnail(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = PrintInspiration({"id": "print_inspiration"})
+    pictures = {key: Image.new("RGB", (8, 8)) for key in ("lead", "avatar")}
+    monkeypatch.setattr(plugin, "_payload", lambda *a, **kw: {"week": [], "makes": [], "classics": []})
+    monkeypatch.setattr(plugin, "_images", lambda *a, **kw: pictures)
+
+    def cancel(*_args, **_kwargs):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(plugin, "_translations", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image({"_inkypi_theme": {"mode": "day"}, "_theme_render_only": True}, {})
+    for picture in pictures.values():
+        with pytest.raises(ValueError, match="closed"):
+            picture.load()
+
+
 def hit(model_id="3532319", title="Christmas Tree Ornament Train to Hogwarts", **fields):
     """A design as MakerWorld's search lists it."""
     return {"id": int(model_id) if model_id.isdigit() else model_id, "title": title, "cover": COVER,

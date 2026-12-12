@@ -16,6 +16,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from plugins.ai_papers import render, sources, translate  # noqa: E402
 from runtime.refresh_contracts import TaskContext  # noqa: E402
 
+def test_cancelled_translation_closes_every_thumbnail(monkeypatch):
+    from plugins.ai_papers.ai_papers import AiPapers
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = AiPapers({"id": "ai_papers"})
+    pictures = {key: Image.new("RGB", (8, 8)) for key in ("lead", "avatar")}
+    monkeypatch.setattr(plugin, "_payload", lambda *a, **kw: {"papers": []})
+    monkeypatch.setattr(plugin, "_images", lambda *a, **kw: pictures)
+
+    def cancel(*_args, **_kwargs):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(plugin, "_translations", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image({"_inkypi_theme": {"mode": "day"}, "_theme_render_only": True}, {})
+    for picture in pictures.values():
+        with pytest.raises(ValueError, match="closed"):
+            picture.load()
+
+
 NOW = datetime(2026, 10, 29, 23, 30, tzinfo=sources.PACIFIC)
 AVATAR = "https://cdn-avatars.huggingface.co/v1/production/uploads/a/logo.png"
 

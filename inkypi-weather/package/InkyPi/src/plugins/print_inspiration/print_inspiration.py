@@ -175,11 +175,11 @@ class PrintInspiration(BasePlugin):
         _checkpoint(context)
         payload = self._payload(settings, now, allow_network=not cache_only, context=context)
         images = self._images(payload, allow_network=not cache_only, context=context)
-        shown = payload["week"][:render.CARDS + 1] + payload["makes"] + payload["classics"]
-        payload["chinese"] = self._translations(shown, device_config, allow_network=not cache_only,
-                                                context=context, settings=settings)
-        _checkpoint(context)
         try:
+            shown = payload["week"][:render.CARDS + 1] + payload["makes"] + payload["classics"]
+            payload["chinese"] = self._translations(shown, device_config, allow_network=not cache_only,
+                                                    context=context, settings=settings)
+            _checkpoint(context)
             image = render.render_page(self.get_dimensions(device_config), payload, settings, now, images)
         finally:
             for picture in images.values():

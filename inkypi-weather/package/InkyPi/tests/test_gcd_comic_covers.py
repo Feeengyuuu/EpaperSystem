@@ -182,6 +182,28 @@ class MissingImageLoader:
         return None
 
 
+@pytest.mark.parametrize("cancel_source", ["comic_vine", "gcd"])
+def test_cancelled_mixed_search_never_queries_another_source_or_returns_partial_results(tmp_path, monkeypatch, cancel_source):
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    calls = []
+
+    def fetch(source):
+        def candidates(*_args, **_kwargs):
+            calls.append(source)
+            if source == cancel_source:
+                raise TaskCancelled("stop")
+            return [{"issue_id": "test"}]
+        return candidates
+
+    for source in ("comic_vine", "gcd"):
+        monkeypatch.setattr(plugin, f"_{source}_candidate_pool", fetch(source))
+    with pytest.raises(TaskCancelled):
+        plugin._candidate_pool({"sourceMode": "mixed"}, date(2026, 11, 11))
+    assert calls[-1] == cancel_source
+
+
 def make_plugin(tmp_path, monkeypatch):
     plugin = GcdComicCovers({"id": "gcd_comic_covers"})
     plugin.image_loader = StaticLoader()

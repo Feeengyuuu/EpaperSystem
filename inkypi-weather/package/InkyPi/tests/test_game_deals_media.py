@@ -2,9 +2,31 @@ from io import BytesIO
 from types import SimpleNamespace
 
 from PIL import Image
+import pytest
 
 from plugins.game_deals.media import STEAM_HEADER, load_covers, load_hero_cover
 from plugins.game_deals.source import normalize_deals
+
+
+def test_cancelled_hero_closes_the_other_covers(tmp_path, monkeypatch):
+    from plugins.game_deals import game_deals, render
+    from runtime.refresh_contracts import TaskCancelled
+
+    plugin = game_deals.GameDeals({"id": "game_deals"})
+    picture = Image.new("RGB", (8, 8))
+    monkeypatch.setattr(plugin, "cache_dir", lambda **kwargs: tmp_path)
+    monkeypatch.setattr(game_deals.DealRepository, "load", lambda *a, **kw: SimpleNamespace(deals=[{}]))
+    monkeypatch.setattr(game_deals, "load_covers", lambda *a, **kw: {"first": picture})
+    monkeypatch.setattr(render, "pick_hero", lambda _: 0)
+
+    def cancel(*_args, **_kwargs):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(game_deals, "load_hero_cover", cancel)
+    with pytest.raises(TaskCancelled):
+        plugin.generate_image({}, None)
+    with pytest.raises(ValueError, match="closed"):
+        picture.load()
 
 
 def row():

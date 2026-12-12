@@ -32,14 +32,14 @@ class GameDeals(BasePlugin):
                                    cached_only=cached_only, force=force)
         covers = load_covers(snapshot.deals, root / "covers", http=http, context=context,
                              cached_only=cached_only)
-        hero_index = pick_hero(list(snapshot.deals[:10]))
-        if hero_index is not None:
-            # The day's best value gets its Steam store header for the large card.
-            hero = snapshot.deals[hero_index]
-            hero_cover = load_hero_cover(hero, root / "covers", http=http, context=context, cached_only=cached_only)
-            if hero_cover is not None:
-                covers[f"hero:{hero['game_id']}"] = hero_cover
         try:
+            hero_index = pick_hero(list(snapshot.deals[:10]))
+            if hero_index is not None:
+                # The day's best value gets its Steam store header for the large card.
+                hero = snapshot.deals[hero_index]
+                hero_cover = load_hero_cover(hero, root / "covers", http=http, context=context, cached_only=cached_only)
+                if hero_cover is not None:
+                    covers[f"hero:{hero['game_id']}"] = hero_cover
             theme = settings.get("_inkypi_theme") or self.resolve_theme(settings, device_config)
             image = render_page(snapshot, covers, dimensions=self.get_dimensions(device_config),
                                 theme=theme, now=now)
