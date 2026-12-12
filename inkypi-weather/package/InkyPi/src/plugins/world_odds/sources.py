@@ -136,7 +136,7 @@ def normalize_polymarket_event(event, category):
 
     A multi-market event's outcomes are its markets (each one's Yes price); a single market's are
     its own outcomes (Yes / No, or the two sides of a match). The likeliest come first. ``change``
-    and ``week`` are the moves over a day and a week (None where the market gives no week)."""
+    and ``week`` are the moves over a day and a week (None where a move is unknown)."""
     markets = [market for market in event.get("markets") or [] if isinstance(market, dict)
                and not market.get("closed") and market.get("active", True)]
     outcomes = []
@@ -147,16 +147,17 @@ def normalize_polymarket_event(event, category):
             if prices and name:
                 # A candidate's own picture (a portrait, a party's mark) when the event gives one.
                 image = safe_image_url(market.get("image") or market.get("icon"))
-                outcomes.append({"name": name, "chance": prices[0], "change": _float(market.get("oneDayPriceChange")),
+                outcomes.append({"name": name, "chance": prices[0], "change": _move(market.get("oneDayPriceChange")),
                                  "week": _move(market.get("oneWeekPriceChange")),
                                  "image": image if image != safe_image_url(event.get("image")) else None,
                                  "token": _token(market, 0), "volume_24h": _float(market.get("volume24hr"))})
     elif markets:
         market = markets[0]
-        change, week = _float(market.get("oneDayPriceChange")), _move(market.get("oneWeekPriceChange"))
+        change, week = _move(market.get("oneDayPriceChange")), _move(market.get("oneWeekPriceChange"))
         for index, (name, chance) in enumerate(zip(_labels(market), _prices(market))):
-            outcomes.append({"name": name, "chance": chance, "change": change if index == 0 else -change,
-                             "week": None if week is None else (week if index == 0 else -week),
+            outcomes.append({"name": name, "chance": chance,
+                             "change": change if index == 0 or change is None else -change,
+                             "week": week if index == 0 or week is None else -week,
                              "image": None, "token": _token(market, index),
                              "volume_24h": _float(market.get("volume24hr"))})
     outcomes = [outcome for outcome in outcomes
@@ -190,8 +191,7 @@ def _token(market, index):
 
 def _valid_point(stamp, price):
     # The chart formats Unix seconds on its axis. Reject milliseconds and invalid prices.
-    return (type(stamp) is int and 0 < stamp < 10**10
-            and type(price) in (int, float) and 0 <= price <= 1)
+    return type(stamp) is int and 0 < stamp < 10**10 and valid_chance(price)
 
 
 def fetch_history(token, context):
@@ -281,8 +281,40 @@ def fetch_polymarket(context):
     return {"events": events}
 
 
+def valid_chance(value):
+    return type(value) in (float, int) and 0 <= value <= 1
+
+
+def _number(value):
+    return type(value) in (float, int) and _float(value, None) is not None
+
+
+def _quoted_outcomes(row):
+    outcomes = row.get("outcomes")
+    if not isinstance(outcomes, list):
+        return []
+    return [item for item in outcomes if isinstance(item, dict) and valid_chance(item.get("chance"))
+            and isinstance(item.get("name"), str) and item["name"]]
+
+
+def quoted_events(data):
+    """Disk readings bypass provider normalization. Drop a damaged quote, keeping its peers."""
+    events = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(events, list):
+        return []
+    available = []
+    for event in events:
+        if not isinstance(event, dict) or not all(isinstance(event.get(key), str) and event[key]
+                                                  for key in ("id", "title", "category")):
+            continue
+        outcomes = _quoted_outcomes(event)
+        if outcomes:
+            available.append({**event, "outcomes": outcomes, "volume_24h": _float(event.get("volume_24h"))})
+    return available
+
+
 def valid_polymarket(data):
-    return bool((data or {}).get("events"))
+    return bool(quoted_events(data))
 
 
 def lead_and_categories(events):
@@ -475,8 +507,39 @@ def fetch_kalshi(context):
     return {"board": board, "failed_series": failed}
 
 
+def quoted_board(data):
+    board = data.get("board") if isinstance(data, dict) else None
+    if not isinstance(board, dict):
+        return {}
+    available = {}
+    for series, row in board.items():
+        if not isinstance(row, dict) or not isinstance(row.get("label"), str):
+            continue
+        kind = row.get("kind")
+        if kind == "decision":
+            outcomes = [item for item in _quoted_outcomes(row) if item["name"] in FED_ORDER]
+            if not outcomes:
+                continue
+            row = {**row, "outcomes": outcomes}
+        elif kind in ("yes", "index") and not valid_chance(row.get("chance")):
+            continue
+        elif kind == "index":
+            if not _number(row.get("low")) or (row.get("high") is not None and not _number(row["high"])):
+                continue
+        elif kind != "yes" and not _number(row.get("median")):
+            continue
+        # A damaged chart point must not hide a valid independently stored headline value.
+        for key in ("ranges", "ladder"):
+            if key in row:
+                points = row[key] if isinstance(row[key], list) else []
+                row = {**row, key: [pair for pair in points if isinstance(pair, list) and len(pair) == 2
+                                    and _number(pair[0]) and valid_chance(pair[1])]}
+        available[series] = row
+    return available
+
+
 def valid_kalshi(data):
-    return bool((data or {}).get("board"))
+    return bool(quoted_board(data))
 
 
 def utc_now():

@@ -106,7 +106,9 @@ def money_text(value):
 
 def chance_text(chance):
     """0.455 -> "46%", 0.004 -> "<1%", 0.996 -> ">99%"."""
-    percent = float(chance or 0) * 100
+    if not sources.valid_chance(chance):
+        return "—"
+    percent = chance * 100
     if percent < 1:
         return "<1%"
     if percent > 99:
@@ -259,7 +261,9 @@ def _chip(canvas, x, middle, text, fill, size=10, icon=None):
 def _change(canvas, x, middle, change, *, anchor="rm", size=10, prefix=""):
     """A move in percentage points (the day's, or with ``prefix`` "周" the week's): a small
     triangle and the points, after the prefix, ending (or starting) at x. Returns its width."""
-    points = round(float(change or 0) * 100)
+    if type(change) not in (int, float) or not -1 <= change <= 1:
+        return 0
+    points = round(float(change) * 100)
     lead = canvas.width(prefix, size, bold=False) + 2 if prefix else 0
     if points == 0:
         label = f"{prefix}持平" if prefix else "持平"
@@ -419,7 +423,7 @@ def _lead(canvas, payload, images):
         # The day's move beside the name, the week's under it beside the 24h volume (a market
         # younger than a week has none).
         week = outcome.get("week")
-        _change(canvas, rows_right, middle - (5 if weekly else 0), outcome["change"])
+        _change(canvas, rows_right, middle - (5 if weekly else 0), outcome.get("change"))
         if week is not None:
             _change(canvas, rows_right, middle + 8, week, size=9, prefix="周")
 
@@ -617,7 +621,7 @@ def _tile(canvas, box, event, images):
     mark = _outcome_mark(canvas, event, lead, images, left + 10, middle, 17, color)
     canvas.text((left + 10 + mark, middle), lead["name"], 12, anchor="lm", width=right - left - 104 - mark)
     canvas.text((right - 40, middle), chance_text(lead["chance"]), 17, color, anchor="rm")
-    _change(canvas, right - 8, middle, lead["change"])
+    _change(canvas, right - 8, middle, lead.get("change"))
     if len(outcomes) > 1:
         second = outcomes[1]
         middle = bottom - 10
@@ -626,7 +630,7 @@ def _tile(canvas, box, event, images):
         canvas.text((left + 10 + (mark + 3 if mark else 0), middle), second["name"], 10, "muted", anchor="lm", bold=False,
                     width=right - left - 104 - mark)
         canvas.text((right - 40, middle), chance_text(second["chance"]), 11, "muted", anchor="rm")
-        _change(canvas, right - 8, middle, second["change"], size=9)
+        _change(canvas, right - 8, middle, second.get("change"), size=9)
 
 
 def _tiles(canvas, payload, images):
@@ -666,7 +670,7 @@ def _fed(canvas, row, top, left, right, spark=None):
         canvas.draw.rounded_rectangle((x, top + 41, x + 9, top + 50), radius=2, fill=FED_COLORS[outcome["name"]])
         x += 13
         x += canvas.text((x, top + 46), f"{outcome['name']} {chance_text(outcome['chance'])}", 12, anchor="lm") + 4
-        x += _change(canvas, x, top + 46, outcome["change"], anchor="lm") + 10
+        x += _change(canvas, x, top + 46, outcome.get("change"), anchor="lm") + 10
     money = _fitted(canvas, [f"24h {money_text(row['volume_24h'])}" if row.get("volume_24h") else "",
                              f"持仓 {money_text(row['open_interest'])}" if row.get("open_interest") else ""], 10,
                     (right - left) // 2, keep=0)

@@ -34,6 +34,7 @@ def test_a_multi_outcome_event_lists_its_markets_likeliest_first():
 
 @pytest.mark.parametrize("bad", [None, "unquoted", "NaN", "Infinity", -0.2, 1.5, False])
 def test_missing_quotes_do_not_turn_into_zero_or_shift_a_tokens_position(bad):
+    assert chance_text(bad) == "—"
     market = {"outcomes": ["Yes", "No"], "outcomePrices": [bad, "0.55"], "clobTokenIds": ["5", "6"],
               "oneDayPriceChange": 0.12}
     event = {"title": "Example", "markets": [market]}
@@ -45,6 +46,54 @@ def test_missing_quotes_do_not_turn_into_zero_or_shift_a_tokens_position(bad):
     assert [(o["name"], chance_text(o["chance"])) for o in rows] == [("Zero", "<1%")]
     assert sources.normalize_polymarket_event({"title": "Example", "markets": [
         dict(market, outcomePrices=42)]}, "经济") is None
+
+
+def test_cached_missing_quotes_keep_the_other_options_and_valid_series_without_rewriting(monkeypatch, tmp_path):
+    import time
+
+    from plugins.world_odds.world_odds import WorldOdds
+    from runtime.refresh_contracts import TaskContext
+
+    monkeypatch.setenv("WORLD_ODDS_CACHE_DIR", str(tmp_path))
+    plugin = WorldOdds({"id": "world_odds"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30)
+    event = sources.normalize_polymarket_event(
+        {"title": "Example", "markets": [{"outcomes": ["First", "Second"], "outcomePrices": [1, 0]}]}, "政治"
+    )
+    assert [item["change"] for item in event["outcomes"]] == [None, None]
+    board = {
+        "KXRECSSNBER": {"label": "年内经济衰退", "kind": "yes", "chance": 0.2, "change": 0},
+        "KXGDP": {"label": "GDP", "kind": "percent", "median": 1.5, "ladder": [[1, .7], [2, .3]]},
+        "KXCPIYOY": {"label": "CPI", "kind": "percent", "median": 2.5, "ladder": [[2, .7], [3, .3]]},
+        "KXFEDDECISION": {"label": "美联储议息", "kind": "decision",
+                          "outcomes": [{"name": "维持", "chance": .7}, {"name": "降息25", "chance": .3}]},
+    }
+    monkeypatch.setattr(sources, "fetch_polymarket", lambda ctx: {"events": [event]})
+    monkeypatch.setattr(sources, "fetch_kalshi", lambda ctx: {"board": board})
+    plugin._payload({}, NOW, allow_network=True, context=context)
+    originals = {}
+    for feed in ("polymarket", "kalshi"):
+        path = next(tmp_path.rglob(f"{feed}-*.json"))
+        value = json.loads(path.read_text(encoding="utf-8"))
+        if feed == "polymarket":
+            value["data"]["events"][0]["outcomes"][0]["chance"] = None
+        else:
+            value["data"]["board"]["KXRECSSNBER"]["chance"] = None
+            value["data"]["board"]["KXCPIYOY"]["ladder"][0][1] = None
+            value["data"]["board"]["KXFEDDECISION"]["outcomes"][0]["chance"] = False
+        path.write_text(json.dumps(value), encoding="utf-8")
+        originals[path] = path.read_bytes()
+
+    payload = plugin._payload({}, NOW, allow_network=False, context=context)
+    assert [(row["name"], row["chance"]) for row in payload["lead"]["outcomes"]] == [("Second", 0)]
+    assert set(payload["board"]) == {"KXGDP", "KXCPIYOY", "KXFEDDECISION"}
+    assert payload["board"]["KXCPIYOY"]["ladder"] == [[3, .3]]
+    assert payload["board"]["KXCPIYOY"]["median"] == 2.5
+    assert payload["board"]["KXFEDDECISION"]["outcomes"] == [{"name": "降息25", "chance": .3}]
+    assert "KXRECSSNBER" in payload["kalshi"]["data"]["failed_series"]
+    with render_page((800, 480), payload, {}, NOW, {}) as page:
+        assert page.size == (800, 480)
+    assert all(path.read_bytes() == before for path, before in originals.items())
 
 
 def test_a_binary_event_shows_yes_and_no_with_opposite_moves():

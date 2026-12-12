@@ -76,7 +76,7 @@ class WorldOdds(BasePlugin):
                                        validate=sources.valid_kalshi, timeout_seconds=30),
                                 now, allow_network=allow_network, context=context, force=force),
         }
-        lead, tiles = sources.lead_and_categories((results["polymarket"].get("data") or {}).get("events"))
+        lead, tiles = sources.lead_and_categories(sources.quoted_events(results["polymarket"].get("data")))
         histories = {}
         history_delayed = False
         for outcome in ((lead or {}).get("outcomes") or [])[:CHARTED_OUTCOMES]:
@@ -90,7 +90,14 @@ class WorldOdds(BasePlugin):
             if (result.get("data") or {}).get("points"):
                 histories[token] = result["data"]["points"]
                 history_delayed |= result["state"] == STALE_CACHE
-        board = (results["kalshi"].get("data") or {}).get("board") or {}
+        data = results["kalshi"].get("data") or {}
+        board = sources.quoted_board(data)
+        if board:
+            dropped = data["board"].keys() - board.keys()
+            failed = data.get("failed_series")
+            if isinstance(failed, list):
+                dropped.update(key for key in failed if isinstance(key, str))
+            results["kalshi"]["data"] = {**data, "board": board, "failed_series": sorted(dropped)}
         return {**results, "lead": lead, "tiles": tiles, "histories": histories, "board": board,
                 "history_delayed": history_delayed,
                 "sparks": self._sparks(book, board, now, allow_network=allow_network, context=context, force=force),
