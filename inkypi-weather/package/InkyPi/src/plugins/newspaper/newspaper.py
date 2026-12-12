@@ -729,8 +729,7 @@ class Newspaper(BasePlugin):
             transaction.rollback()
             raise
 
-        provenance = self._record_provenance(record, bank.local_timezone)
-        image.info["inkypi_source_provenance"] = "live" if record["record_key"] in captured_keys else provenance
+        provenance = self._attach_edition(image, record, bank.local_timezone)
         trusted = (
             SourceProvenance.LIVE
             if record["record_key"] in captured_keys
@@ -743,6 +742,7 @@ class Newspaper(BasePlugin):
         if force_refresh and profile.get("last_provider_status") == "error":
             trusted = SourceProvenance.STALE_CACHE
             image.info["inkypi_skip_cache"] = True
+        image.info["inkypi_source_provenance"] = trusted.value
         return attach_source_provenance(image, trusted)
 
     def presentation_mode(self, settings):
@@ -806,10 +806,7 @@ class Newspaper(BasePlugin):
             if mode in {"day", "night"}:
                 image.info["inkypi_theme_mode"] = mode
         record = bank.selection_record(profile, selection)
-        image.info["inkypi_source_provenance"] = self._record_provenance(
-            record,
-            bank.local_timezone,
-        )
+        self._attach_edition(image, record, bank.local_timezone)
         if pending is None:
             bank.set_pending(document, profile, request, selection)
         return PresentationPreparation(
@@ -999,10 +996,7 @@ class Newspaper(BasePlugin):
         mode = theme.get("mode")
         if mode in {"day", "night"}:
             image.info["inkypi_theme_mode"] = mode
-        image.info["inkypi_source_provenance"] = self._record_provenance(
-            record,
-            bank.local_timezone,
-        )
+        self._attach_edition(image, record, bank.local_timezone)
         return image
 
     def _generate_stateless_preview(self, settings, device_config):
@@ -1046,12 +1040,17 @@ class Newspaper(BasePlugin):
         )
         return image
 
-    def _record_provenance(self, record, local_timezone=timezone.utc):
-        return (
+    def _attach_edition(self, image, record, local_timezone):
+        # The bank's normalized PNG does not carry the original provider metadata.
+        # Use its record even on a later day or when another paper was requested.
+        if record.get("edition_date"):
+            image.info["inkypi_newspaper_edition_date"] = record["edition_date"]
+        image.info["inkypi_source_provenance"] = (
             "fresh_cache"
             if record_is_fresh(record, self._now_utc(), local_timezone)
             else "stale_cache"
         )
+        return image.info["inkypi_source_provenance"]
 
     def _now_utc(self):
         return datetime.now(timezone.utc)

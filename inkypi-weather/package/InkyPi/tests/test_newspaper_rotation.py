@@ -808,6 +808,63 @@ def test_newspaper_daily_pool_uses_the_configured_device_timezone(monkeypatch):
     assert bank.ready_records(profile, prune=False)[0]["provenance"] == "fresh_cache"
 
 
+def test_morning_outage_keeps_last_edition_until_successful_display_and_honours_cooldown(monkeypatch):
+    plugin = make_plugin("morning-outage")
+    device = DeviceConfig("America/Los_Angeles")
+    settings = bound_settings(mediaSources="Paper A|newspaper|ny_nyt\nPaper B|newspaper|dc_wp")
+    clock = datetime(2026, 7, 22, 19, 0, tzinfo=timezone.utc)
+    published = 22
+    attempts = []
+    monkeypatch.setattr(plugin, "_now_utc", lambda: clock)
+
+    def download(url, **_kwargs):
+        attempts.append(url)
+        if published and f"/jpg{published}/" in url:
+            return _jpeg_payload(), url, {"content-type": "image/jpeg"}
+        raise newspaper_module.HttpStatusError("GET", url, 404)
+
+    def profile():
+        state = newspaper_bank.read_state(plugin._presentation_state_path())
+        return state["profiles"][state["instance_profiles"]["newspaper-instance"]]
+
+    monkeypatch.setattr(plugin, "_download_provider_bytes", download)
+    plugin.generate_image(settings, device).close()
+    original = profile()
+    assert {record["edition_date"] for record in original["records"]} == {"2026-07-22"}
+    attempts.clear()
+    clock = datetime(2026, 7, 23, 14, 5, tzinfo=timezone.utc)
+    published = None
+    with plugin.generate_image(settings, device) as stale:
+        assert read_source_provenance(stale) is SourceProvenance.STALE_CACHE
+        old_date = stale.info.get("inkypi_newspaper_edition_date")
+    assert len(attempts) == 4
+    clock += timedelta(minutes=5)
+    plugin.generate_image(settings, device).close()
+    assert not plugin.prepare_presentation(settings, device, request=request(), resolved_theme_context=None).changed
+    assert len(attempts) == 4
+    assert profile()["seen_ids"] == original["seen_ids"]
+    assert profile()["current_selection"] == original["current_selection"]
+
+    clock += timedelta(minutes=11)
+    published = 23
+    with plugin.generate_image(settings, device) as restored:
+        assert read_source_provenance(restored) is SourceProvenance.LIVE
+        new_date = restored.info.get("inkypi_newspaper_edition_date")
+    assert len(attempts) == 8
+    prepared = plugin.prepare_presentation(settings, device, request=request(), resolved_theme_context=None)
+    assert prepared.changed and profile()["current_selection"] == original["current_selection"]
+    plugin.reconcile_presentation_receipt(settings, receipt())
+    committed = profile()
+    assert committed["current_selection"]["record_key"] != original["current_selection"]["record_key"]
+    plugin.reconcile_presentation_receipt(settings, receipt())
+    assert profile() == committed
+    assert old_date == "2026-07-22"
+    assert new_date == prepared.image.info["inkypi_newspaper_edition_date"] == "2026-07-23"
+    with plugin.generate_image({**settings, "_theme_render_only": True}, device) as redraw:
+        assert redraw.info["inkypi_newspaper_edition_date"] == new_date
+    assert len(attempts) == 8
+
+
 def test_newspaper_cross_day_refill_returns_new_daily_media_not_protected_stale_current(
     monkeypatch,
 ):
