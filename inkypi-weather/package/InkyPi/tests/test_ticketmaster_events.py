@@ -1,6 +1,6 @@
 import json
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -926,6 +926,59 @@ def _day_payload(total, segments, start="10:00:00", day="2026-10-25"):
                      "_embedded": {"venues": [{"name": "Venue", "city": {"name": "San Jose"}}],
                                    "attractions": [{"name": "Act", "upcomingEvents": {"_total": 3 + 10 * index}}]}})
     return {"_embedded": {"events": rows}, "page": {"totalElements": total}}
+
+
+@pytest.mark.parametrize("days,offset", [(7, 7), (14, 7), (30, 29), (60, 59), (60, 60)])
+def test_long_event_window_uses_local_days_and_keeps_the_week_strip_separate(days, offset):
+    plugin = TicketmasterEvents({"id": "ticketmaster_events"})
+    now = datetime(2026, 10, 28, 23, 30, tzinfo=ZoneInfo("America/Los_Angeles"))
+    event_date = (now.date() + timedelta(days=offset)).isoformat()
+    windows = []
+
+    def fetch(params):
+        if "onsaleStartDateTime" in params:
+            return {}
+        start, end = params["localStartDateTime"].split(",")
+        windows.append((start, end))
+        if start[:10] <= event_date <= end[:10] and "city" in params:
+            return _day_payload(1, ["Music"], day=event_date)
+        return {}
+
+    plugin._fetch_ticketmaster_json = fetch
+    settings = {"daysAhead": str(days), "postalCode": "94539"}
+    if offset >= days:
+        with pytest.raises(RuntimeError, match="no displayable"):
+            plugin._load_overview(settings, "key", now)
+    else:
+        events, week, _ = plugin._load_overview(settings, "key", now)
+        assert [event.local_date for event in events] == [event_date]
+        assert [item["count"] for item in week["days"]] == [0] * 7
+    last_day = now.date() + timedelta(days=days - 1)
+    assert max(end for _, end in windows) == f"{last_day}T23:59:59"
+    assert len(windows) <= (21 if days == 7 else 11)
+
+
+def test_extended_list_pages_past_a_week_of_repeated_shows_without_duplicates():
+    plugin = TicketmasterEvents({"id": "ticketmaster_events"})
+    now = datetime(2026, 10, 25, 9, 30, tzinfo=timezone.utc)
+    calls = []
+
+    def fetch(params):
+        calls.append(params)
+        if "onsaleStartDateTime" in params:
+            return {}
+        start, end = params["localStartDateTime"].split(",")
+        if start.startswith("2026-11-01"):
+            return _day_payload(1, ["Sports"], day="2026-11-03")
+        if start.startswith("2026-10-25"):
+            row = _day_payload(1, ["Music"])["_embedded"]["events"][0]
+            return {"_embedded": {"events": [row] * 30}}
+        return {}
+
+    plugin._fetch_ticketmaster_json = fetch
+    events, _, _ = plugin._load_overview({"daysAhead": "14"}, "key", now)
+    assert [event.local_date for event in events] == ["2026-10-25", "2026-11-03"]
+    assert len(calls) == 10
 
 
 def test_the_week_loader_counts_each_day_and_lists_sales_opening_soon():

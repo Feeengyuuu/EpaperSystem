@@ -523,14 +523,31 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
         classification = ((row.get("classifications") or [{}])[0] or {})
         return category_key(*(_classification_name(classification.get(name)) for name in ("segment", "genre", "subGenre")))
 
+    def _extended_list(self, settings, api_key, now, last_day):
+        """Pick a location over the full horizon, even if the first week is empty."""
+        window = {"localStartDateTime": f"{now:%Y-%m-%dT%H:%M}:00,{last_day}T23:59:59",
+                  "size": str(DAY_ROWS)}
+        for params in self._request_param_candidates(settings, api_key, DAY_ROWS):
+            query = self._day_params(params, window)
+            data = self._fetch_ticketmaster_json(query)
+            rows = ((data or {}).get("_embedded") or {}).get("events") or []
+            if rows:
+                return query, rows
+        raise RuntimeError("Ticketmaster Discovery API returned no displayable events.")
+
     def _load_overview(self, settings, api_key, now):
         """(events, week, on_sale): the soonest events, each of the next WEEK_DAYS days' count and
         mix of kinds, and the events whose public sale opens soon. The first response with events
         selects the location for later days and the on-sale list. Until then, each day retries the
         preferred locations; a failed later day or on-sale list is left out rather than failing the page."""
         today = now.date()
-        base, rows, days = None, [], []
-        for offset in range(WEEK_DAYS):
+        horizon = self._bounded_int(settings.get("daysAhead"), WEEK_DAYS, 1, 180)
+        last_day = today + timedelta(days=horizon - 1)
+        base, rows, days, extended = None, [], [], []
+        if horizon > WEEK_DAYS:
+            # At most three location probes, seven counts and one extra page beyond this week.
+            base, extended = self._extended_list(settings, api_key, now, last_day)
+        for offset in range(min(horizon, WEEK_DAYS)):
             day = today + timedelta(days=offset)
             start = f"{now:%H:%M}:00" if not offset else "00:00:00"
             window = {"localStartDateTime": f"{day:%Y-%m-%d}T{start},{day:%Y-%m-%d}T23:59:59", "size": str(DAY_ROWS)}
@@ -549,7 +566,7 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
             except (TaskCancelled, TaskDeadlineExceeded):
                 raise
             except Exception as exc:
-                if not offset:
+                if not offset and not extended:
                     raise
                 logger.warning("Ticketmaster day %s unavailable. | error_type: %s", day, type(exc).__name__)
                 days.append({"date": day.isoformat(), "count": None, "segments": {}})
@@ -565,6 +582,26 @@ class TicketmasterEvents(WeekPageMixin, BoxOfficeTopMovies):
             total = self._safe_int(((data or {}).get("page") or {}).get("totalElements"), len(day_rows))
             days.append({"date": day.isoformat(), "count": total, "segments": segments,
                          "kind_counts": kinds, "sample_count": len(day_rows)})
+        if extended:
+            # Dense, repeated listings can fill the first result page without filling the board.
+            later = today + timedelta(days=WEEK_DAYS)
+            rows.extend(extended)
+            if len(extended) >= DAY_ROWS and len(self._events_from_discovery(
+                    {"_embedded": {"events": rows}}, LIST_EVENTS)) < LIST_EVENTS:
+                window = {"localStartDateTime": f"{later}T00:00:00,{last_day}T23:59:59", "size": str(DAY_ROWS)}
+                try:
+                    data = self._fetch_ticketmaster_json(self._day_params(base, window))
+                    rows.extend(((data or {}).get("_embedded") or {}).get("events") or [])
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    logger.warning("Ticketmaster extended listings unavailable (%s)", type(exc).__name__)
+
+            def when(row):
+                start = (row.get("dates") or {}).get("start") or {}
+                return str(start.get("localDate") or ""), str(start.get("localTime") or "")
+
+            rows = sorted((row for row in rows if today.isoformat() <= when(row)[0] <= last_day.isoformat()), key=when)
         events = self._featured_first(self._events_from_discovery({"_embedded": {"events": rows}}, LIST_EVENTS), now)
         if not events:
             raise RuntimeError("Ticketmaster Discovery API returned no displayable events.")
