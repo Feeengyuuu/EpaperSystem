@@ -962,5 +962,5 @@ def test_plate_logos_keep_their_print_by_night_and_dark_lettering_takes_the_ink(
     plate = render._logo(canvas, True, "somafm", 16)
     assert plate.tobytes() == render._logo(canvas, False, "somafm", 16).tobytes()
     inked = render._logo(canvas, True, "eater_sf", 16)
-    visible = [pixel[:3] for pixel in inked.getdata() if pixel[3] > 200]
+    visible = [pixel[:3] for pixel in inked.get_flattened_data() if pixel[3] > 200]
     assert visible and min(min(pixel) for pixel in visible) > 200

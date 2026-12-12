@@ -58,6 +58,17 @@ def parse_datetime(value):
     return parsed.astimezone(timezone.utc)
 
 
+def unix_sample_time(value, now):
+    """Return a usable source timestamp, never a new timestamp for an unknown reading."""
+    if isinstance(value, bool):
+        return None
+    try:
+        stamp = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return stamp if 0 < stamp <= now else None
+
+
 def age_seconds(entry, now=None, key="fetched_at"):
     if not isinstance(entry, dict):
         return None

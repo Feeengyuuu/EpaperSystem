@@ -10,6 +10,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 sys.path.insert(0, str(SRC))
 
 import plugins.lol_info.lol_info as lol_info_module  # noqa: E402
+from plugins.base_plugin.render_provenance import SourceProvenance, read_source_provenance  # noqa: E402
 from plugins.lol_info.lol_info import (  # noqa: E402
     LOCAL_ASSET_IMAGE_LIMITS,
     LoLInfo,
@@ -161,6 +162,7 @@ def test_lol_theme_only_render_uses_expired_cache_and_injected_context(
     assert image.getpixel((0, 0)) == settings["_inkypi_theme"]["palette"]["background"]
     assert provider_cache_path.read_bytes() == provider_cache_bytes
     assert old_image.read_bytes() == canonical_png_bytes
+    assert read_source_provenance(image) == SourceProvenance.STALE_CACHE
 
 
 def test_mock_generate_image_renders_branded_dashboard(tmp_path):

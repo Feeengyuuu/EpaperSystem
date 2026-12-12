@@ -122,6 +122,18 @@ class SourceBook:
         namespace = cache_namespace_for_directory(self.directory, self.budget)
         namespace.put_bytes(self._path(source).name, encoded)
 
+    def _publish(self, source, payload, context):
+        # Only a storage I/O failure can leave a validated, bounded reading usable
+        # for this render. Invalid JSON, size limits and cache policy still reject it.
+        try:
+            self.write(source, payload)
+        except OSError as error:
+            self.checkpoint(context)
+            logger.warning("%s cache write failed (%s); using current reading in memory",
+                           source.name, type(error).__name__)
+            return {**payload, "state": LIVE, "persisted": False, "error": "cache_write"}
+        return {**payload, "state": LIVE, "persisted": True, "error": ""}
+
     @staticmethod
     def _age(payload, now):
         fetched = parse_utc(payload.get("fetched_at"))
@@ -157,8 +169,7 @@ class SourceBook:
                     self.checkpoint(context)
                     payload = {"schema": self.schema, "identity": self._identity(source),
                                "fetched_at": now.astimezone(timezone.utc).isoformat(), "data": data}
-                    self.write(source, payload)
-                    return {**payload, "state": LIVE, "error": ""}
+                    return self._publish(source, payload, context)
                 except TaskDeadlineExceeded:
                     # Only this source ran out of its slice; the page keeps going.
                     context.raise_if_cancelled()

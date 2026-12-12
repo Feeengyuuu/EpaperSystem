@@ -24,6 +24,7 @@ from plugins.base_plugin.render_provenance import (
     attach_source_provenance,
 )
 from plugins.context_cache import write_context
+from utils.plugin_cache import unix_sample_time
 from plugins.live_radar import comic_art, placeholder_art, stage_lights
 from plugins.live_radar.readable_fonts import readable_font
 from plugins.sports_dashboard.render_fonts import render_font_scope
@@ -440,7 +441,8 @@ class LiveRadar(BasePlugin):
         provenance = SourceProvenance.LOCAL_FALLBACK
 
         cached_results = cache_entry.get("results") if isinstance(cache_entry, dict) else None
-        cache_is_fresh = now_ts - float(cache_entry.get("fetched_at") or 0) < cache_seconds if cache_entry else False
+        fetched = unix_sample_time(cache_entry.get("fetched_at"), now_ts) if isinstance(cache_entry, dict) else None
+        cache_is_fresh = fetched is not None and now_ts - fetched < cache_seconds
         cache_has_success = self._results_have_success(cached_results)
         if isinstance(cached_results, list) and (
             theme_render_only or (cache_has_success and not force_refresh and cache_is_fresh)
@@ -503,11 +505,17 @@ class LiveRadar(BasePlugin):
                     provenance = SourceProvenance.LOCAL_FALLBACK
 
         generated_at = datetime.now(timezone.utc)
+        measured = fetched if from_cache else now_ts
+        observed_at = datetime.fromtimestamp(measured, timezone.utc) if measured is not None else None
+        if from_cache and provenance != SourceProvenance.FRESH_CACHE:
+            warning = "STALE CACHE" if cache_has_success else "FETCH ERROR"
         try:
             cards = self._merge_results(rooms, results)
-            self._write_context(cards, generated_at, cache_seconds, from_cache, warning)
+            if not theme_render_only and provenance in (SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE):
+                self._write_context(cards, observed_at, cache_seconds, from_cache, warning)
             theme = self._theme(settings, device_config)
             layout = {
+                "observed_at": observed_at,
                 "max_live_cards": self._int_setting(settings, "maxLiveCards", 3, 1, 3),
                 "max_offline_cards": self._int_setting(settings, "maxOfflineCards", 3, 1, 5),
                 "show_snapshots": show_snapshots,
@@ -1997,8 +2005,10 @@ class LiveRadar(BasePlugin):
                 avatar_cache_seconds=avatar_cache_seconds,
             )
 
-        footer_parts = [generated_at.astimezone().strftime("%H:%M")]
-        if from_cache:
+        observed_at = layout.get("observed_at", generated_at)
+        fmt = "%m/%d %H:%M" if warning == "STALE CACHE" else "%H:%M"
+        footer_parts = [observed_at.astimezone().strftime(fmt) if observed_at else "--:--"]
+        if from_cache and not warning:
             footer_parts.append("cache")
         if warning:
             footer_parts.append(warning.lower())

@@ -22,6 +22,7 @@ from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.refresh_on_display_presentation import RefreshOnDisplayPresentationMixin
 from plugins.base_plugin.render_provenance import SourceProvenance, attach_source_provenance
 from plugins.context_cache import write_context
+from utils.plugin_cache import unix_sample_time
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import get_base_ui_font
 from utils.http_client import get_http_client
@@ -360,23 +361,21 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
         settings = settings or {}
         dimensions = self.get_dimensions(device_config)
 
-        if self._bool_setting(settings.get("_theme_render_only"), False):
+        theme_only = self._bool_setting(settings.get("_theme_render_only"), False)
+        if theme_only:
             snapshot = self._get_cached_snapshot_for_theme(settings)
-            snapshot["airports"] = self._airport_status(time.time(), allow_network=False)
-            snapshot["metar"] = self._metar_status(time.time(), allow_network=False)
-            snapshot["taf"] = self._taf_status(time.time(), allow_network=False)
-            snapshot_time = self._snapshot_time(snapshot, device_config)
-            return attach_source_provenance(
-                self._render(snapshot, dimensions, settings, snapshot_time, device_config),
-                SourceProvenance.FRESH_CACHE,
-            )
-
-        now = self._now(device_config)
-        snapshot = self._get_snapshot(settings, device_config, now)
-        snapshot["airports"] = self._airport_status(time.time(), allow_network=True)
-        snapshot["metar"] = self._metar_status(time.time(), allow_network=True)
-        snapshot["taf"] = self._taf_status(time.time(), allow_network=True)
-        self._write_radar_context(snapshot, now)
+        else:
+            now = self._now(device_config)
+            snapshot = self._get_snapshot(settings, device_config, now)
+        now_ts = time.time()
+        snapshot["airports"] = self._airport_status(now_ts, allow_network=not theme_only)
+        snapshot["metar"] = self._metar_status(now_ts, allow_network=not theme_only)
+        snapshot["taf"] = self._taf_status(now_ts, allow_network=not theme_only)
+        if snapshot.get("from_cache"):
+            now = self._snapshot_time(snapshot, device_config)
+            limit = self._int_setting(settings, "cacheSeconds", 240, 0, 1800)
+            if not 0 <= now_ts - now.timestamp() < limit:
+                snapshot["warning"] = "STALE CACHE"
         warning = str(snapshot.get("warning") or "").upper()
         if warning == "STALE CACHE":
             provenance = SourceProvenance.STALE_CACHE
@@ -386,6 +385,8 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
             provenance = SourceProvenance.FRESH_CACHE
         else:
             provenance = SourceProvenance.LIVE
+        if not theme_only and provenance in (SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE):
+            self._write_radar_context(snapshot, now)
         return attach_source_provenance(
             self._render(snapshot, dimensions, settings, now, device_config),
             provenance,
@@ -527,7 +528,10 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
                 "Theme-only redraw requires a matching FlightRadar source cache."
             )
         snapshot["from_cache"] = True
-        snapshot["warning"] = "THEME CACHE"
+        now_ts = time.time()
+        fetched = unix_sample_time(cached.get("fetched_at"), now_ts)
+        limit = self._int_setting(settings, "cacheSeconds", 240, 0, 1800)
+        snapshot["warning"] = "THEME CACHE" if fetched and now_ts - fetched < limit else "STALE CACHE"
         snapshot["statuses"] = [
             SourceStatus(
                 "cache",
@@ -571,12 +575,13 @@ class FlightRadar(RefreshOnDisplayPresentationMixin, BasePlugin):
         cache_file = self._cache_file(cache_key)
         cached = self._read_json(cache_file)
         now_ts = time.time()
+        fetched = unix_sample_time(cached.get("fetched_at"), now_ts)
 
         if (
             not force_refresh
             and cache_seconds > 0
             and cached.get("schema") == CACHE_SCHEMA_VERSION
-            and now_ts - float(cached.get("fetched_at") or 0) < cache_seconds
+            and fetched is not None and now_ts - fetched < cache_seconds
             and isinstance(cached.get("snapshot"), dict)
         ):
             snapshot = dict(cached["snapshot"])

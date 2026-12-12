@@ -1886,7 +1886,7 @@ def test_generate_image_renders_card_wall_without_network():
     assert image.size == (800, 480)
     assert image.mode == "RGB"
     assert _page_tint_of(image.getpixel((0, 0)), (0, 0, 0))
-    assert any(pixel != (0, 0, 0) for pixel in image.crop((10, 10, 790, 470)).getdata())
+    assert any(pixel != (0, 0, 0) for pixel in image.crop((10, 10, 790, 470)).get_flattened_data())
 
 
 def test_theme_uses_original_day_palette_over_conflicting_legacy_alias():
@@ -1973,6 +1973,8 @@ def test_theme_only_stale_status_cache_rerenders_without_provider_calls():
         raise AssertionError("theme-only redraw must not call a provider")
 
     plugin._fetch_statuses = fail_provider
+    published = []
+    plugin._write_context = lambda *args: published.append(args)
     day = _canonical_theme(
         "day",
         background=(242, 237, 226),
@@ -1996,6 +1998,8 @@ def test_theme_only_stale_status_cache_rerenders_without_provider_calls():
     night_image = plugin.generate_image({**settings, "_theme_render_only": True, "_inkypi_theme": night}, FakeDeviceConfig(mode="day"))
 
     assert calls == {"statuses": 1}
+    assert not published
+    assert read_source_provenance(day_image) == SourceProvenance.STALE_CACHE
     assert _page_tint_of(day_image.getpixel((0, 0)), comic_art.PAPER)
     assert _page_tint_of(night_image.getpixel((0, 0)), night["palette"]["background"])
     assert hashlib.sha256(day_image.tobytes()).digest() != hashlib.sha256(night_image.tobytes()).digest()
@@ -2062,7 +2066,7 @@ def test_theme_only_render_reads_stale_cover_and_avatar_disk_cache_without_http(
     image = plugin.generate_image(settings, FakeDeviceConfig(mode="night"))
 
     assert http_calls == []
-    pixels = set(image.getdata())
+    pixels = set(image.get_flattened_data())
     assert cover_color in pixels
     assert avatar_color in pixels
 
@@ -2213,7 +2217,7 @@ def test_section_title_wordmark_assets_are_transparent_measured_strips():
             alpha = image.getchannel("A")
             assert alpha.getextrema()[0] == 0
             assert alpha.getbbox() is not None
-            visible_pixels = sum(1 for value in alpha.getdata() if value > 0)
+            visible_pixels = sum(1 for value in alpha.get_flattened_data() if value > 0)
             assert visible_pixels < image.width * image.height * 0.45
 
 
@@ -2503,7 +2507,7 @@ def test_generate_image_returns_error_panel_when_render_crashes():
     )
 
     assert image.size == (800, 480)
-    assert len(set(image.crop((20, 20, 780, 180)).getdata())) > 2
+    assert len(set(image.crop((20, 20, 780, 180)).get_flattened_data())) > 2
 
 
 def test_generate_image_requests_avatars_by_default():
@@ -2574,8 +2578,8 @@ def test_generate_image_draws_cover_snapshot_band():
     )
 
     snapshot_band = image.crop((30, 112, 770, 160))
-    assert len(set(snapshot_band.getdata())) > 8
-    assert any(r != g or g != b for r, g, b in snapshot_band.getdata())
+    assert len(set(snapshot_band.get_flattened_data())) > 8
+    assert any(r != g or g != b for r, g, b in snapshot_band.get_flattened_data())
 
 
 def test_snapshot_header_fills_available_area_without_letterboxing():
@@ -2628,8 +2632,8 @@ def test_large_live_card_draws_avatar_in_lower_left():
     plugin._draw_card(image, draw, (20, 20, 250, 170), card, theme, large=True, show_snapshot=True)
 
     avatar_area = image.crop((38, 145, 60, 167))
-    assert (220, 40, 90) in set(avatar_area.getdata())
-    assert any(r != g or g != b for r, g, b in avatar_area.getdata())
+    assert (220, 40, 90) in set(avatar_area.get_flattened_data())
+    assert any(r != g or g != b for r, g, b in avatar_area.get_flattened_data())
 
 
 def test_card_detail_text_size_nudge_is_uniform(monkeypatch):
@@ -2922,8 +2926,8 @@ def test_compact_card_draws_avatar_image():
     plugin._draw_compact_card(image, draw, (10, 10, 250, 52), card, theme)
 
     avatar_area = image.crop((24, 18, 58, 52))
-    assert len(set(avatar_area.getdata())) > 2
-    assert any(r != g or g != b for r, g, b in avatar_area.getdata())
+    assert len(set(avatar_area.get_flattened_data())) > 2
+    assert any(r != g or g != b for r, g, b in avatar_area.get_flattened_data())
 
 
 def test_compact_card_draws_offline_doodle_at_native_size():
@@ -2988,7 +2992,7 @@ def test_offline_doodles_use_only_solid_panel_colours_and_stay_in_their_box(mode
         image.paste(theme["panel"], (10, 8, 160, 32))
         plugin._draw_offline_doodle(image, ImageDraw.Draw(image), (10, 8, 150, 24), theme, _doodle_card(index))
 
-        assert set(image.getdata()) <= allowed
+        assert set(image.get_flattened_data()) <= allowed
         assert image.crop((0, 0, 170, 8)).getcolors() == [(170 * 8, sentinel)]
         assert image.crop((160, 0, 170, 40)).getcolors() == [(10 * 40, sentinel)]
 
@@ -3057,7 +3061,7 @@ def test_status_tile_says_how_many_are_live_and_stays_in_its_box(mode):
     plugin._draw_live_status_tile(image, DrawSpy(ImageDraw.Draw(image)), (10, 10, 188, 53), theme, 10)
 
     assert texts == ["10 位在线", "全部已显示"]
-    inside = set(image.crop((10, 10, 198, 63)).getdata())
+    inside = set(image.crop((10, 10, 198, 63)).get_flattened_data())
     assert (0, 255, 0) in inside and sentinel not in inside
     assert image.getpixel((9, 30)) == image.getpixel((198, 30)) == image.getpixel((50, 63)) == sentinel
 
@@ -3088,8 +3092,8 @@ def test_live_queue_section_fits_two_columns_of_remaining_live_rows():
     visible = plugin._draw_live_queue_section(image, draw, (10, 10, 380, 128), "LIVE TOO", cards, theme, 8)
 
     assert visible == 8
-    assert len(set(image.crop((16, 38, 386, 134)).getdata())) > 2
-    assert len(set(image.crop((210, 38, 386, 134)).getdata())) > 2
+    assert len(set(image.crop((16, 38, 386, 134)).get_flattened_data())) > 2
+    assert len(set(image.crop((210, 38, 386, 134)).get_flattened_data())) > 2
 
 
 def test_snapshot_mini_candidates_prefer_cover_cards_and_skip_visible_live():
@@ -3289,10 +3293,10 @@ def test_snapshot_mini_section_draws_cover_thumbnails():
     visible = plugin._draw_snapshot_mini_section(image, draw, (10, 10, 220, 100), "SNAPSHOT MINI", cards, theme)
 
     assert visible == 1
-    assert (24, 180, 240) in set(image.crop((18, 42, 52, 62)).getdata())
-    assert (24, 180, 240) in set(image.crop((112, 58, 126, 72)).getdata())
-    assert (240, 80, 32) not in set(image.crop((18, 82, 40, 104)).getdata())
-    assert (240, 80, 32) in set(image.crop((140, 58, 158, 78)).getdata())
+    assert (24, 180, 240) in set(image.crop((18, 42, 52, 62)).get_flattened_data())
+    assert (24, 180, 240) in set(image.crop((112, 58, 126, 72)).get_flattened_data())
+    assert (240, 80, 32) not in set(image.crop((18, 82, 40, 104)).get_flattened_data())
+    assert (240, 80, 32) in set(image.crop((140, 58, 158, 78)).get_flattened_data())
 
 
 def test_snapshot_mini_card_keeps_single_tall_thumbnail_landscape():
@@ -3663,7 +3667,7 @@ def test_live_queue_tile_skips_title_and_divider_without_room_for_content(owner,
     (name_x, _name_y), name, _fill, font = texts[0]
     name_end = math.ceil(name_x + draw.textlength(name, font=font))
     # An omitted title must not leave an orphan divider in the available strip.
-    assert set(image.crop((name_end + 1, _strip_top() + 3, 100, 61)).getdata()) <= {theme["panel"]}
+    assert set(image.crop((name_end + 1, _strip_top() + 3, 100, 61)).get_flattened_data()) <= {theme["panel"]}
 
 
 @pytest.mark.parametrize("platform", ["bilibili", "douyu", "twitch", "kick", "picarto"])
@@ -3913,7 +3917,7 @@ def test_snapshot_mini_card_uses_platform_text_and_uptime_instead_of_live_dot():
     finally:
         live_radar_module.time.time = original_time
 
-    meta_pixels = set(image.crop((160, 58, 220, 80)).getdata())
+    meta_pixels = set(image.crop((160, 58, 220, 80)).get_flattened_data())
     assert theme["live_muted"] in meta_pixels
     assert any(text == "TW" and fill == theme["live_muted"] for _xy, text, fill in seen["texts"])
     assert any(text == "1h 02m" and fill == LIVE_STATUS_DOT for _xy, text, fill in seen["texts"])
@@ -4666,7 +4670,7 @@ def test_status_tile_without_anyone_live_has_no_live_dot():
     plugin._draw_live_status_tile(image, DrawSpy(ImageDraw.Draw(image)), (10, 10, 188, 53), theme, 0)
 
     assert texts == ["\u6682\u65e0\u76f4\u64ad"]
-    assert (0, 255, 0) not in set(image.getdata())
+    assert (0, 255, 0) not in set(image.get_flattened_data())
 
 
 def _cover_aspects(plugin, live_count, dimensions, orientation="horizontal"):

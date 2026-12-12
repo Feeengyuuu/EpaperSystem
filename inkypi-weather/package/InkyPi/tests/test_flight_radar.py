@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from PIL import Image, ImageDraw
 
 import plugins.flight_radar.flight_radar as flight_radar_module
+from plugins.base_plugin.render_provenance import SourceProvenance, read_source_provenance
 from plugins.flight_radar.flight_radar import DEFAULT_TRACK_HISTORY_POINTS, FlightRadar, SourceStatus
 
 
@@ -505,6 +506,38 @@ def test_flight_theme_only_uses_matching_snapshot_and_never_writes_or_calls_prov
     assert image.size == (800, 480)
     assert image.getpixel((0, 100)) == _canonical_theme("night")["palette"]["background"]
     assert cache_file.read_bytes() == source_bytes
+    assert read_source_provenance(image) == SourceProvenance.STALE_CACHE
+
+
+def test_outage_does_not_publish_old_flights_as_a_current_reading(monkeypatch, tmp_path):
+    plugin = _plugin()
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(plugin, "_cache_file", lambda key: tmp_path / "flights.json")
+    snapshot = _sample_snapshot()
+    plugin._write_json(tmp_path / "flights.json", {
+        "schema": flight_radar_module.CACHE_SCHEMA_VERSION,
+        "fetched_at": 1, "snapshot": snapshot})
+    for method in ("_airport_status", "_metar_status", "_taf_status"):
+        monkeypatch.setattr(plugin, method, lambda *a, **k: {})
+
+    def offline(*args):
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(plugin, "_fetch_sources", offline)
+    published = []
+    monkeypatch.setattr(flight_radar_module, "write_context", lambda *a, **kw: published.append(kw))
+    shown = []
+
+    def render(snapshot, size, settings, now, device_config):
+        shown.append((snapshot["warning"], now.isoformat()))
+        return Image.new("RGB", size)
+
+    monkeypatch.setattr(plugin, "_render", render)
+    for theme_only in (False, True):
+        with plugin.generate_image({"_theme_render_only": theme_only}, FakeDeviceConfig()) as page:
+            assert read_source_provenance(page) == SourceProvenance.STALE_CACHE
+    assert not published
+    assert shown == [("STALE CACHE", snapshot["generated_at"])] * 2
 
 
 def test_flight_theme_only_cold_or_incompatible_snapshot_fails_closed_without_provider(

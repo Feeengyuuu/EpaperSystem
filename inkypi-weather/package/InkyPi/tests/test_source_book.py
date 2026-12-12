@@ -50,6 +50,36 @@ def test_live_fetch_is_cached_then_served_fresh(tmp_path):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("has_cache", [False, True])
+def test_storage_error_keeps_valid_measurement_without_renewing_disk_cache(tmp_path, monkeypatch, caplog, has_cache):
+    book = _book(tmp_path)
+    if has_cache:
+        book.load(_source(lambda ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+
+    def no_space(*_args, **_kwargs):
+        raise OSError("private path should stay out of logs")
+
+    monkeypatch.setattr(cache_manager.CacheNamespace, "put_bytes", no_space)
+    moment = NOW + timedelta(minutes=15)
+    source = _source(lambda ctx: {"value": 2})
+    reading = book.load(source, moment, allow_network=True, context=_context())
+    assert (reading["state"], reading["data"]) == (LIVE, {"value": 2})
+    assert reading["persisted"] is False and reading["error"] == "cache_write"
+    assert reading["fetched_at"] == moment.isoformat()
+    assert "feed cache write failed" in caplog.text and "private path" not in caplog.text
+    after_restart = _book(tmp_path).load(source, moment, allow_network=False, context=_context())
+    assert after_restart["state"] == (STALE_CACHE if has_cache else UNAVAILABLE)
+    assert after_restart["data"] == ({"value": 1} if has_cache else {})
+    assert after_restart["fetched_at"] == (NOW.isoformat() if has_cache else None)
+
+
+def test_invalid_or_oversized_payload_still_fails_closed(tmp_path):
+    book = _book(tmp_path)
+    for bad in ({"value": float("nan")}, {"value": "x" * (book.max_bytes + 1)}, []):
+        result = book.load(_source(lambda ctx: bad), NOW, allow_network=True, context=_context())
+        assert result["state"] == UNAVAILABLE
+
+
 def test_load_takes_the_file_its_caller_just_read_instead_of_reading_it_again(tmp_path, monkeypatch):
     book = _book(tmp_path)
     spec = _source(lambda _ctx: {"value": 2})

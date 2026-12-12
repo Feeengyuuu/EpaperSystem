@@ -25,6 +25,7 @@ from plugins.lol_info.pro_render import ProRenderMixin
 from plugins.lol_info.pro_tracker import ProTrackerMixin
 from plugins.base_plugin.render_provenance import SourceProvenance, attach_source_provenance
 from plugins.context_cache import write_context
+from utils.plugin_cache import unix_sample_time
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import coerce_bool, get_base_ui_font
 from utils.cache_manager import touch_in_use
@@ -160,28 +161,26 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
             and bool(cache.get("data"))
         )
 
+        cached_at = unix_sample_time(cache.get("updated_ts"), now)
+        cache_fresh = cached_at is not None and now - cached_at < refresh_minutes * 60
         cache_valid = (
             not force_refresh
             and source_cache_valid
-            and now - float(cache.get("updated_ts", 0) or 0) < refresh_minutes * 60
+            and cache_fresh
             and cache.get("image_path")
             and Path(cache["image_path"]).exists()
         )
 
         try:
             provenance = SourceProvenance.LIVE
-            if theme_render_only:
+            if theme_render_only or cache_valid:
                 if not source_cache_valid:
                     raise RuntimeError(
                         "LoLInfo theme-only render requires matching cached source data."
                     )
                 data = cache.get("data") or {}
-                data_updated_ts = float(cache.get("updated_ts", now) or now)
-                provenance = SourceProvenance.FRESH_CACHE
-            elif cache_valid:
-                data = cache.get("data") or {}
-                data_updated_ts = float(cache.get("updated_ts", now) or now)
-                provenance = SourceProvenance.FRESH_CACHE
+                data_updated_ts = cached_at
+                provenance = SourceProvenance.FRESH_CACHE if cache_fresh else SourceProvenance.STALE_CACHE
             else:
                 use_mock_data = self._enabled(effective_settings.get("useMockData"), default=False)
                 data = self._sample_payload() if use_mock_data else self._fetch_dashboard_data(effective_settings, device_config)
@@ -222,6 +221,8 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
             if not theme_render_only:
                 self._write_context(data, data_updated_ts, refresh_minutes)
             return attach_source_provenance(image, provenance)
+        except TaskCancelled:
+            raise
         except RiotAccountMissing as exc:
             if not pick or skipped >= MISSING_ACCOUNT_SKIPS:
                 raise RuntimeError(f"LoLInfo 生成失败：Riot ID {exc} 不存在") from exc
@@ -235,7 +236,6 @@ class LoLInfo(ProTrackerMixin, ProRenderMixin, RefreshOnDisplayPresentationMixin
                 raise RuntimeError(f"LoLInfo theme-only render failed: {exc}") from exc
             if cache.get("image_path") and Path(cache["image_path"]).exists():
                 logger.warning("Using stale LoLInfo cache.")
-                self._write_context(cache.get("data") or {}, cache.get("updated_ts", now), refresh_minutes)
                 return attach_source_provenance(
                     safe_open_image(cache["image_path"]).convert("RGB"),
                     SourceProvenance.STALE_CACHE,
