@@ -298,7 +298,18 @@ def test_optional_icon_storage_failure_keeps_main_provenance_and_cache_isolation
 
     plugin = planet_now.PlanetNow({"id": "planet_now"})
     feeds = {"trends": {"items": [ARTICLE]}}
-    book = SimpleNamespace(load=lambda source, *_a, **_kw: {"data": feeds.get(source.name, {}), "state": "live"})
+    health_attempts = []
+
+    def refuse_health_write(source, reading):
+        health_attempts.append(source.name)
+        assert set(reading["data"]) == {"earth_photo", "mars"}
+        raise OSError("optional photo status could not be saved")
+
+    book = SimpleNamespace(
+        schema=planet_now.CACHE_SCHEMA, read=lambda source: None, write=refuse_health_write,
+        load=lambda source, *_a, **_kw: {"data": feeds.get(source.name, {}), "state": "live",
+                                         "fetched_at": NOW.isoformat()},
+    )
     monkeypatch.setattr(plugin, "_book", lambda: book)
     monkeypatch.setattr(planet_now, "load_thumbnails", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(planet_now, "get_http_client", lambda: Http())
@@ -320,6 +331,7 @@ def test_optional_icon_storage_failure_keeps_main_provenance_and_cache_isolation
     monkeypatch.setattr(remote_thumbnails, "cache_namespace_for_directory", denied)
     monkeypatch.setattr(icons, "atomic_write_json", denied)
     payload, images = plugin._refresh({}, NOW, allow_network=True, context=_context())
+    assert health_attempts == ["photo_health"]
     assert paths and images == {} and payload["trends"]["data"]["items"] == [ARTICLE]
     assert payload["provenance"] == combined_provenance([{"state": "live"}] * 3)
 
