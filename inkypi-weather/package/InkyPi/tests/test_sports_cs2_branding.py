@@ -393,6 +393,38 @@ def test_bundled_dracula_logo_matches_the_provider_name_offline_and_reports_its_
     assert branding["event_logo_source"] == "LOCAL"
 
 
+@pytest.mark.parametrize("theme", ["day", "night"])
+@pytest.mark.parametrize("edition, day", [("Closed Qualifier season 2 2026", 13), ("Season 2 2026", 19)])
+def test_punto_gamers_cup_renders_the_host_mark_offline(monkeypatch, theme, edition, day):
+    from pathlib import Path
+
+    from plugins.sports_dashboard import common
+    from plugins.sports_dashboard.cs2_branding import local_event_branding
+    from plugins.sports_dashboard.cs2_cards import event_identity
+    from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+
+    start = datetime(2026, 12, day, 21, tzinfo=timezone.utc)
+    # The feed supplies a league and a series name but no artwork on either.
+    identity = event_identity({"league": {"name": "Punto Gamers Cup"}, "serie": {"full_name": edition}}, start)
+    card = {"series": "CS", "auto_follow": True, "main": {**identity, "start": start}, **identity}
+    assert not card["event_logo_url"] and not card["event_logo_url_dark"]
+    assert Path(local_event_branding(card)["event_logo_path"]).name == "e6cef38087d050cb8307.png"
+    assert not local_event_branding({**card, "event_name": card["event_name"].replace("2 2026", "3 2026")})
+
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *_: pytest.fail("unexpected remote logo"))
+    monkeypatch.setattr(plugin, "_draw_cs2_event_badge", lambda *_: pytest.fail("text badge replaced the logo"))
+    palette = common.DAY_COLORS if theme == "day" else common.DEEP_NIGHT_COLORS
+    token = common._ACTIVE_COLORS.set(palette)
+    try:
+        with Image.new("RGB", (96, 74), palette["panel"]) as canvas:
+            assert plugin._draw_valve_focus_event_logo(canvas, (8, 8, 87, 65), card)
+            assert canvas.getpixel((48, 37)) != palette["panel"]
+            assert canvas.getpixel((8, 8)) == palette["panel"]
+    finally:
+        common._ACTIVE_COLORS.reset(token)
+
+
 @pytest.mark.parametrize("theme, expected", [("day", "f647ebc34fd0249303e4.png"), ("night", "79369b2b013a726f0f6e.png")])
 def test_blast_seasons_by_name_find_their_numbered_edition_and_its_rivals_mark(theme, expected):
     from pathlib import Path

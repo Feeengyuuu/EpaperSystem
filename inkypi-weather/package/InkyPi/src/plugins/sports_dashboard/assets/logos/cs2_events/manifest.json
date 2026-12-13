@@ -968,6 +968,30 @@
       "asset_scope": "Official series mark; the catalog currently supplies the generic ESL organizer icon",
       "event_logo_path": "df893254334970fb21ee.png",
       "event_logo_path_dark": "df893254334970fb21ee.png"
+    },
+    {
+      "id": "pandascore:series:11286",
+      "name": "Punto Gamers Cup Closed Qualifier season 2 2026",
+      "path": "https://gamersclub.com.br/tournaments/csgo/10508",
+      "start": "2026-12-13T19:00:00+00:00",
+      "end": "2026-12-21T03:00:00+00:00",
+      "event_logo_url": "https://puntogamers.ar/favicon_io/android-chrome-192x192.png",
+      "asset_source": "https://puntogamers.ar/",
+      "asset_scope": "Official Punto Gamers emblem used on the Cup website. The adjacent match caption identifies the edition.",
+      "retrieved_at": "2026-12-13",
+      "event_logo_path": "e6cef38087d050cb8307.png"
+    },
+    {
+      "id": "puntogamers:2026-s2:playoffs",
+      "name": "Punto Gamers Cup Season 2 2026",
+      "path": "https://puntogamers.ar/reglamento",
+      "start": "2026-12-19T00:00:00+00:00",
+      "end": "2026-12-21T03:00:00+00:00",
+      "event_logo_url": "https://puntogamers.ar/favicon_io/android-chrome-192x192.png",
+      "asset_source": "https://puntogamers.ar/",
+      "asset_scope": "Official Punto Gamers emblem used on the Cup website. The adjacent match caption identifies the edition.",
+      "retrieved_at": "2026-12-13",
+      "event_logo_path": "e6cef38087d050cb8307.png"
     }
   ],
   "assets": [
@@ -1670,6 +1694,16 @@
         347
       ],
       "url": "https://liquipedia.net/commons/images/b/b4/BLAST_Rivals_2026_darkmode.png"
+    },
+    {
+      "file": "e6cef38087d050cb8307.png",
+      "sha256": "e6cef38087d050cb8307224d5f9e445dd4e66c316d2bb4469f4cc2f73545fa89",
+      "bytes": 22723,
+      "size": [
+        192,
+        192
+      ],
+      "url": "https://puntogamers.ar/favicon_io/android-chrome-192x192.png"
     }
   ]
 }
