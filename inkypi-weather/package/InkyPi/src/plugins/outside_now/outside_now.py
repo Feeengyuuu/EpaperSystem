@@ -139,9 +139,10 @@ class OutsideNow(BasePlugin):
         return load(f"matches-{key}", "matches", {"column": column},
                     lambda ctx: sources.fetch_matches(column, now, ctx), sources.valid_matches, timeout=timeout)
 
-    def competition_panel(self, settings, now, candidates, *, allow_network, context, consumer):
-        """Read only as far as the first usable sport in the rotation. Share 赛场's caches
-        and enrich just the featured match, without fetching anything else on the page."""
+    def competition_panel(self, settings, now, candidates, *, allow_network, context, consumer, select_rows):
+        """Share 赛场's feeds, then enrich only the fixtures the dashboard can display."""
+        from . import player_photos
+
         load, book = self._loader(settings, now, allow_network=allow_network, context=context, reserve_seconds=1)
         columns = {key: column for column, (key, _tag) in sources.COMPETITIONS.items()}
         try:
@@ -152,8 +153,15 @@ class OutsideNow(BasePlugin):
                     continue
                 rows = sources.competition_matches(key, feed["data"]["matches"], now)
                 if rows:
-                    model = {"matches": rows, "details": {}, "heads": {}}
-                    self._fill_match_extras(load, model, rows[:1])
+                    rows = select_rows(rows)
+                    model = {"matches": rows, "details": {}, "heads": player_photos.for_matches(rows)}
+                    # Listed CBA results can show scoring leaders. Upcoming
+                    # games need rankings only when featured. Keep the shared
+                    # detail cap and one portrait lookup per individual sport.
+                    extras = rows
+                    if key in sources.DETAILED:
+                        extras = [rows[0], *(row for row in rows[1:] if row["bucket"] == "result")]
+                    self._fill_match_extras(load, model, extras, roster=player_photos.PLAYERS.get(key, {}))
                     return model, feed
             return None, None
         finally:
@@ -199,7 +207,7 @@ class OutsideNow(BasePlugin):
         book.log_summary(PLUGIN_ID, context)
 
     @staticmethod
-    def _fill_match_extras(load, model, matches):
+    def _fill_match_extras(load, model, matches, *, roster=()):
         """What the picked rows of 赛场 can be filled in with, asked only for those rows: the club
         games' records and scorers, and the players' portraits. Either failing leaves the rows plain."""
         asked = sources.detail_requests(matches)
@@ -207,12 +215,13 @@ class OutsideNow(BasePlugin):
             result = load("match-details", "details", {"matches": asked},
                           lambda ctx: sources.fetch_match_details(asked, ctx), sources.valid_details, timeout=12)
             model["details"] = (result.get("data") or {}).get("details") or {}
-        wanted = sources.head_requests(matches)
+        # Never let a name-only lookup undo a conflicting flag in the verified roster.
+        wanted = {name: sport for name, sport in sources.head_requests(matches).items() if name not in roster}
         if wanted:
             result = load("match-heads", "heads", {"players": sorted(wanted.items())},
                           lambda ctx: sources.fetch_heads(wanted, ctx), sources.valid_heads)
-            model["heads"] = {player: url for player, url in ((result.get("data") or {}).get("heads") or {}).items()
-                              if sources.safe_head(url)}
+            model["heads"].update({player: url for player, url in ((result.get("data") or {}).get("heads") or {}).items()
+                                   if player in wanted and sources.safe_head(url)})
 
     # --- 湾区之窗's frames --------------------------------------------------------------------------
 
@@ -352,8 +361,15 @@ class OutsideNow(BasePlugin):
                        for scorer in (detail.get("scorers") or {}).values()]
             images.update(load_thumbnails([url for url in scorers if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
                                           safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
-            images.update(load_thumbnails(list(model.get("heads", {}).values()), art, size=HEAD_PIXELS, budget=ART_BUDGET,
-                                          safe_url=sources.safe_head, max_bytes=256 * 1024, **options))
+            if model.get("heads"):
+                from . import player_photos
+
+                heads = list(dict.fromkeys(model["heads"].values()))
+                for check, alpha in ((player_photos.safe_photo, True), (sources.safe_head, False)):
+                    urls = [url for url in heads if check(url)]
+                    if urls:
+                        images.update(load_thumbnails(urls, art, size=HEAD_PIXELS, budget=ART_BUDGET,
+                                                      safe_url=check, keep_alpha=alpha, max_bytes=256 * 1024, **options))
         return images
 
     def _images(self, model, now, *, allow_network, context):

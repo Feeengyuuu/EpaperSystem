@@ -8,7 +8,7 @@ from PIL import Image, ImageChops
 import pytest
 
 from plugins.base_plugin.render_provenance import SourceProvenance
-from plugins.outside_now import outside_now, render, sources
+from plugins.outside_now import outside_now, player_photos, render, sources
 from plugins.outside_now.outside_now import OutsideNow
 from plugins.sports_dashboard import arena, arena_render, display_rotation as rotation
 from plugins.sports_dashboard.common import DAY_COLORS, DEEP_NIGHT_COLORS, _ACTIVE_COLORS
@@ -135,20 +135,137 @@ def test_disabled_rotation_and_pinned_football_do_not_open_a_new_feed(plugin, mo
     assert result[2] == ("worldcup" if mode == "auto" else mode)
 
 
-def test_only_the_feature_gets_details_and_only_the_top_left_changes(plugin, monkeypatch):
+def test_cba_requests_feature_and_visible_results_and_only_the_top_left_changes(plugin, monkeypatch):
     settings = {**_display(plugin), "footballPanelMode": "auto", "worldCupTopHeight": 208, "worldCupLeftWidth": 556}
     wanted = []
     monkeypatch.setattr(plugin, "_worldcup_schedule_summary", lambda *_: None)
     monkeypatch.setattr(plugin, "_load_club_route_summary", lambda *_: pytest.fail("unneeded league request"))
-    monkeypatch.setattr(sources, "fetch_matches", lambda *_: {"matches": [_match(), _match(2)]})
+    games = [_future(1, 1), _future(2, 2), _future(3, 3), _match(4), _match(5)]
+    monkeypatch.setattr(sources, "fetch_matches", lambda *_: {"matches": games})
     monkeypatch.setattr(sources, "fetch_match_details", lambda matches, ctx: wanted.extend(matches) or {"details": {}})
     device = _WorkerDeviceConfig({"timezone": "America/Los_Angeles", "resolution": [800, 480]})
     with Image.new("RGB", (800, 480), (27, 19, 47)) as base:
         page, provenance = plugin.render_isolated_region(settings, device, region="football", now=NOW, base_image=base)
         with page:
             assert ImageChops.difference(page, base).getbbox() == (0, 0, 556, 212)  # includes the separator
-            assert wanted == [["100008:1", False]]
+            assert wanted == [["100008:1", True], ["100008:4", False]]
             assert provenance is SourceProvenance.LIVE
+
+
+def _flag(code):
+    return f"https://sports3.gtimg.com/nationalFlag/{code}.png/0"
+
+
+def test_official_photos_require_sport_name_and_flag_and_preserve_doubles_order():
+    left = {"competition": "wtt", "home": "雨果", "home_badge": _flag(16)}
+    wrong_team = {**left, "home_badge": _flag(26)}
+    wrong_sport = {**left, "competition": "snooker"}
+    assert not player_photos.for_matches([wrong_sport])
+    assert not player_photos.for_matches([left, wrong_team])
+    assert not player_photos.for_matches([wrong_team, left])
+    assert not player_photos.for_matches([{**left, "home": "雨果二世"}])
+    OutsideNow._fill_match_extras(lambda *_a, **_kw: pytest.fail("must not guess a namesake"),
+                                  {"heads": {}}, [wrong_team], roster=player_photos.PLAYERS["wtt"])
+    pair = {"competition": "bwf", "home": "冯彦哲/黄东萍", "home_badge": _flag(26)}
+    urls = player_photos.for_matches([pair])
+    assert [url.rsplit("/", 1)[1] for url in urls.values()] == ["65267.png", "89426.png"]
+    with Image.new("RGB", (15, 15), "red") as img:
+        images = {urls["黄东萍"]: img, pair["home_badge"]: img}
+        art, portraits = render.side_art(pair, "home", {"heads": urls}, images, (0, 0, 0))
+        assert len(art) == 1 and not portraits
+
+
+def test_cba_result_keeps_both_team_marks_and_adds_the_scoring_leaders(plugin, monkeypatch):
+    match = _match(2, home_badge="team1", away_badge="team2", home="南京同曦宙光", away="上海久事")
+    rows = sources.competition_matches("cba", [_future(1, 1), match], NOW)
+    scorers = {"home": {"name": "郭昊文", "points": 16, "icon": "player1"},
+               "away": {"name": "李添荣", "points": 22, "icon": "player2"}}
+    model = {"matches": rows, "heads": {}, "details": {match["id"]: {"scorers": scorers}}}
+    seen = []
+    original = render.portrait
+
+    def track(picture, side):
+        seen.append(picture.getpixel((0, 0)))
+        return original(picture, side)
+
+    monkeypatch.setattr(render, "portrait", track)
+    with Image.new("RGB", (36, 36), "red") as red, Image.new("RGB", (36, 36), "blue") as blue:
+        pictures = {"player1": red, "player2": blue, "team1": blue, "team2": red}
+        with arena_render.render_panel(plugin, SIZE, model, NOW, pictures, NOW) as panel:
+            assert seen == [(255, 0, 0), (0, 0, 255)]
+            with panel.crop((280, 0, 350, 208)) as home, panel.crop((486, 0, 556, 208)) as away:
+                assert (0, 0, 255) in home.get_flattened_data()
+                assert (255, 0, 0) in away.get_flattened_data()
+
+
+def test_athletes_come_from_visible_matches_only_and_survive_cache_only_redraws(plugin, monkeypatch):
+    settings = _display(plugin, previous="CBA")
+    matches = [
+        _match(1, home="雨果", away="户上隼辅", home_badge=_flag(16), away_badge=_flag(18)),
+        _match(2, home="王艺迪", away="孙颖莎", home_badge=_flag(26), away_badge=_flag(26)),
+        _match(3, home="雨果", away="新选手", home_badge=_flag(16), away_badge=_flag(18)),
+        _match(4, home="王艺迪", away="雨果", home_badge=_flag(26), away_badge=_flag(16)),
+        *[_match(i, home=f"屏外选手{i}") for i in range(5, 9)],
+    ]
+    monkeypatch.setattr(sources, "fetch_matches", lambda *_: {"matches": matches})
+    wiki, pictures = [], []
+
+    def download(urls, _cache_dir, *, safe_url, cached_only, **options):
+        for url in urls:
+            assert safe_url(url) == url
+            if "worldtabletennis.com" in url:
+                assert options["keep_alpha"]
+                assert not safe_url(url + "?other")
+                assert not safe_url(url.replace("worldtabletennis.com", "example.org"))
+                pictures.append((url, cached_only))
+        return {}
+
+    monkeypatch.setattr(sources, "fetch_heads", lambda wanted, _: wiki.append(wanted) or {"heads": {}})
+    monkeypatch.setattr(outside_now, "load_thumbnails", download)
+    for cached in (False, True):
+        panel, *_ = arena.try_panel(plugin, {**settings, "cached_render_only": cached}, SIZE, NOW)
+        panel.close()
+        urls = [u for u, only in pictures if only == cached]
+        assert len(urls) == len(set(urls)) == 4
+        assert {url.rsplit("/", 1)[1].split("_")[0] for url in urls} == {"115641", "133694", "124110", "131163"}
+    assert wiki == [{"新选手": "wtt"}]
+
+
+@pytest.mark.parametrize("competition, home, away, count", [
+    ("wtt", "王艺迪", "孙颖莎", 2),
+    ("snooker", "张安达", "张家玮", 2),
+    ("bwf", "冯彦哲/黄东萍", "吉凯尔/德尔吕", 4),
+])
+def test_schedule_has_its_own_portraits_without_needing_flags(plugin, monkeypatch, competition, home, away, count):
+    result = _match(2, home=home, away=away, home_score=2, away_score=0)
+    rows = sources.competition_matches(competition, [_match(1), result], NOW)
+    players = sources.head_requests(rows[1:])
+    model = {"matches": rows, "heads": {key: key for key in players}, "details": {}}
+    layout = arena_render.panel_layout(SIZE, rows)
+    used = []
+    place = render.place_art
+
+    def record(canvas, arts, x, y, **kw):
+        w = place(canvas, arts, x, y, **kw)
+        if x > layout.split and arts:
+            used.extend(a.width for a in arts)
+        return w
+
+    monkeypatch.setattr(render, "place_art", record)
+    with Image.new("RGB", (80, 100), "navy") as picture:
+        with arena_render.render_panel(plugin, SIZE, model, NOW, dict.fromkeys(players, picture), NOW) as panel:
+            assert panel.size == SIZE
+    assert len(used) == count
+    assert min(used) >= 15
+
+
+@pytest.mark.parametrize("background_alpha", [0, 1])
+def test_cutout_portrait_retains_alpha_and_top_of_head(background_alpha):
+    with Image.new("RGBA", (100, 160), (0, 0, 0, background_alpha)) as picture:
+        picture.paste((200, 45, 34, 255), (24, 3, 76, 160))
+        with render.portrait(picture, 32) as tile:
+            assert tile.getpixel((0, 16))[3] <= 1
+            assert tile.getpixel((16, 2))[3] > 200
 
 
 @pytest.mark.parametrize("failure", [OSError, TaskDeadlineExceeded, TaskCancelled])

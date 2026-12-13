@@ -69,17 +69,22 @@ def try_panel(plugin, settings, dimensions, now):
         from plugins.outside_now.outside_now import OutsideNow
         from .arena_render import panel_layout, render_panel
 
+        layout = None
+
+        def select_rows(rows):
+            # Reserve a row for each schedule section before looking up any photos.
+            nonlocal layout
+            layout = panel_layout(dimensions, rows)
+            return [layout.main, *(row for section in layout.sections for row in section.rows)]
+
         source = OutsideNow({"id": "outside_now"})
         model, feed = source.competition_panel(
             {"forceRefresh": plugin._force_refresh_requested(settings)}, now, candidates,
-            allow_network=not cached_only, context=context, consumer="sports_dashboard",
+            allow_network=not cached_only, context=context, consumer="sports_dashboard", select_rows=select_rows,
         )
         parent.raise_if_cancelled()
         if model is None:
             return None
-        layout = panel_layout(dimensions, model["matches"])
-        # Only fetch artwork for matches that fit, after reserving space for results.
-        model["matches"] = [layout.main, *(row for section in layout.sections for row in section.rows)]
         key = model["matches"][0]["competition"].upper()
         provenance = combined_provenance([feed])
         fetched = parse_utc(feed["fetched_at"])

@@ -19,7 +19,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageOps, ImageStat
 
 from utils.content_fonts import content_font
 from utils.fonts import load_font
@@ -319,6 +319,17 @@ def _round_mask(side):
 
 def portrait(picture, side):
     """A person's picture cut square about the face (the upper middle of a portrait) with soft corners."""
+    if picture.mode == "RGBA" and picture.getextrema()[3][0] < 16:
+        # The WTT and WPBSA cutouts include the torso. Frame the face from
+        # just above the hairline, retaining transparency over the court.
+        span = max(1, round(min(picture.size) * 0.72))
+        left = (picture.width - span) // 2
+        # Some WPBSA backgrounds carry an alpha of 1 instead of 0.
+        bounds = picture.getchannel("A").point(lambda a: 255 if a >= 16 else 0).getbbox()
+        top = min(picture.height - span, max(0, bounds[1] - 2)) if bounds else 0
+        tile = picture.resize((side, side), Image.Resampling.LANCZOS, box=(left, top, left + span, top + span))
+        tile.putalpha(ImageChops.multiply(tile.getchannel("A"), _round_mask(side)))
+        return tile
     tile = ImageOps.fit(picture.convert("RGB"), (side, side), Image.Resampling.LANCZOS, centering=(0.5, 0.2))
     tile.putalpha(_round_mask(side))
     return tile
@@ -332,17 +343,25 @@ def flag(picture, box, rule):
     return art
 
 
+def side_portraits(match, side, model, images, size, max_width=None):
+    """Show both partners, in name order, or neither."""
+    if match["competition"] not in sources.SPORT_WORDS or not model.get("heads"):
+        return []
+    players = sources.side_players(match.get(side))
+    heads = [images.get(model["heads"].get(player)) for player in players]
+    if not heads or any(head is None for head in heads):
+        return []
+    face = size if len(heads) == 1 else round(size * PAIR / ART)
+    if max_width is not None and len(heads) == 2:
+        face = min(face, max_width * PAIR // (PAIR + PAIR_STEP))
+    return [portrait(head, face) for head in heads] if face > 0 else []
+
+
 def side_art(match, side, model, images, rule, *, size=ART, max_width=None):
-    """The pictures that stand for one side of a match, outermost first: its players' portraits when
-    every one of them has one, else its crest or flag."""
-    if match["competition"] in sources.SPORT_WORDS:
-        players = sources.side_players(match.get(side))
-        heads = [images.get((model.get("heads") or {}).get(player)) for player in players]
-        if heads and all(head is not None for head in heads):
-            face = size if len(heads) == 1 else round(size * PAIR / ART)
-            if max_width is not None and len(heads) == 2:
-                face = min(face, max_width * PAIR // (PAIR + PAIR_STEP))
-            return [portrait(head, face) for head in heads], True
+    """Prefer a complete set of portraits, falling back to a crest or flag."""
+    portraits = side_portraits(match, side, model, images, size, max_width)
+    if portraits:
+        return portraits, True
     badge = images.get(match.get(f"{side}_badge"))
     if badge is None:
         return [], False

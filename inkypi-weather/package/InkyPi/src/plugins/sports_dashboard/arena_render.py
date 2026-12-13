@@ -202,7 +202,8 @@ def _faceoff(canvas, box, match, model, images, now):
     top = title_y + 10
     bottom = y2 - (34 if quarters or meeting else (y2 - y1) // 5)
     has_notes = (match.get("home_last") or match.get("away_last") or detail.get("scorers")
-                 or detail.get("form") or detail.get("ranks") or model.get("heads"))
+                 or detail.get("form") or detail.get("ranks")
+                 or any(name in model.get("heads", {}) for name in sources.head_requests([match])))
     notes_h = 18 if has_notes and bottom - top >= 64 else 0
     name_y = bottom - notes_h - 10
     art_h = name_y - 12 - top
@@ -299,7 +300,7 @@ def panel_layout(dimensions, matches):
     return PanelLayout(main, header, top, bottom, split, tuple(sections))
 
 
-def _lineup(canvas, match, left, right, y, images, height, *, compact=False, time_label=None):
+def _lineup(canvas, match, left, right, y, model, images, height, portrait_box, *, time_label=None):
     center = (left + right) // 2
     home, away = match.get("home_score"), match.get("away_score")
     if match["bucket"] in ("live", "result") and home is not None and away is not None:
@@ -309,21 +310,59 @@ def _lineup(canvas, match, left, right, y, images, height, *, compact=False, tim
         canvas.text((center + 4, y), str(away), size, _ink(match, "away"), anchor="lm")
         canvas.rule((center - 2, y, center + 2, y), "ink", width=2)
     else:
-        label = time_label if compact and time_label else "VS"
+        label = time_label or "VS"
         half = 2 + canvas.text((center, y), label, 10, "muted", anchor="mm") / 2
+    top, bottom = portrait_box
+    margins = []
     for side, edge, direction in (("home", left, 1), ("away", right, -1)):
         inner = center - direction * (half + 2)
         room = abs(inner - edge)
-        badge = images.get(match.get(side + "_badge"))
-        size = min(19, height - 2, int(room - canvas.width(match[side], 10) - 3))
-        if badge is not None and size >= 12:
-            arts, _ = render.side_art(match, side, {}, images, canvas.color("rule"), size=size)
-            room -= render.place_art(canvas, arts, edge, y, right=direction < 0) + 3
+        # Photos use both lines of the row. Keep the score on its original
+        # centre even if only one side has pictures or a pair needs more room.
+        available = int(room - canvas.width(match[side], 9) - 3)
+        size = min(28, bottom - top - 3, available)
+        arts = render.side_portraits(match, side, model, images, size, available) if size >= 12 else []
+        portraits = bool(arts)
+        if portraits:
+            if direction < 0:
+                arts.reverse()  # The right edge is drawn first, but names read left to right.
+        else:
+            size = min(19, height - 2, int(room - canvas.width(match[side], 10) - 3))
+            if size >= 12 and match.get(side + "_badge") in images:
+                arts, _ = render.side_art(match, side, {}, images, canvas.color("rule"), size=size)
+        middle = (top + bottom) // 2 if portraits else y
+        used = render.place_art(canvas, arts, edge, middle, right=direction < 0) + 3 if arts else 0
+        margins.append(edge + direction * used if portraits else edge)
+        room -= used
         size = _fit(canvas, match[side], 12, room, minimum=9)
         canvas.text((inner, y), match[side], size, width=room, anchor="rm" if direction > 0 else "lm")
+    return margins
 
 
-def _fixture(canvas, match, box, images, now):
+def _scoring_leaders(canvas, match, model, images, left, right, middle, caption):
+    """A CBA result can keep the date and round between the two scoring leaders."""
+    scorers = (model.get("details", {}).get(match.get("id")) or {}).get("scorers") or {}
+    if not scorers:
+        return False
+    leaders = [scorers.get(side) or {} for side in ("home", "away")]
+    photos = [images.get(player.get("icon")) for player in leaders]
+    if any(photo is None for photo in photos):
+        return False
+    labels = [f"{player['name']} {player['points']}分" for player in leaders]
+    # A long name must never run into the stage or truncate the score.
+    room = (right - left - canvas.width(caption, 8, bold=False)) // 2
+    side = 13
+    size = min(_fit(canvas, label, 9, room - side - 6, minimum=8) for label in labels)
+    if max(canvas.width(label, size) for label in labels) + side + 6 > room:
+        return False
+    for i, (edge, direction) in enumerate(((left, 1), (right, -1))):
+        with render.portrait(photos[i], side) as picture:
+            render.place_art(canvas, [picture], edge, middle, right=direction < 0)
+        canvas.text((edge + direction * (side + 2), middle), labels[i], size, anchor="lm" if i == 0 else "rm")
+    return True
+
+
+def _fixture(canvas, match, box, model, images, now):
     left, top, right, bottom = box
     height = bottom - top + 1
     status = match["bucket"]
@@ -338,29 +377,33 @@ def _fixture(canvas, match, box, images, now):
     canvas.draw.rectangle((left + 1, top + 2, left + 5, bottom - 2), fill=canvas.color(color))
     left, right = left + 9, right - 7
     if height < 25:
-        _lineup(canvas, match, left, right, (top + bottom) // 2, images, height, compact=True, time_label=when)
+        _lineup(canvas, match, left, right, (top + bottom) // 2, model, images, height, (top, bottom), time_label=when)
         return
     meta_h = 12 if height >= 32 else 10
     meta_size = meta_h - 2
     stage = match.get("desc") or ""
     if status == "result":
-        # Like the original result card, the score comes first and the date sits below it.
-        y = top + (height - meta_h) // 2
         caption = f"{start:%m/%d %H:%M}   {stage}"
+        if match["competition"] == "cba" and height >= 30:
+            placed = _scoring_leaders(canvas, match, model, images, left, right, bottom - 7, caption)
+            if placed:
+                meta_h, meta_size = 14, 8
+    y = top + (height - meta_h) // 2 + (0 if status == "result" else meta_h - 1)
+    left, right = _lineup(canvas, match, left, right, y, model, images, height - meta_h, (top, bottom))
+    if status == "result":
+        # Like the original result card, the score comes first and the date sits below it.
         canvas.text(((left + right) // 2, bottom - meta_h // 2), caption, meta_size, "muted",
                     width=right - left, anchor="mm", bold=False)
     else:
-        y = top + meta_h + (height - meta_h) // 2 - 1
         line = top + meta_h // 2 + 1
         date_w = canvas.text((left, line), f"{start:%m/%d}", meta_size, "muted", anchor="lm")
         time_w = canvas.text((right, line), when, meta_size, "down" if status == "live" else "ink",
                              anchor="rm", width=(right - left) // 2)
         canvas.text((left + date_w + 6, line), stage, meta_size, "muted",
                     width=right - left - date_w - time_w - 12, anchor="lm", bold=False)
-    _lineup(canvas, match, left, right, y, images, height - meta_h)
 
 
-def _schedule(plugin, canvas, layout, images, now):
+def _schedule(plugin, canvas, layout, model, images, now):
     left, right = layout.split + 4, canvas.image.width - 13
     plugin._draw_vertical_split(canvas.draw, layout.split, layout.top - 5, layout.bottom)
     for section in layout.sections:
@@ -374,7 +417,7 @@ def _schedule(plugin, canvas, layout, images, now):
             text = "暂无后续赛程" if section.title == "UPCOMING" else "暂无近期赛果"
             canvas.text((left + 10, y + 8), text, 10, "muted", anchor="lm")
         for row in section.rows:
-            _fixture(canvas, row, (left, y, right, y + section.row_h - 1), images, now)
+            _fixture(canvas, row, (left, y, right, y + section.row_h - 1), model, images, now)
             y += section.row_h
     paint_list_backdrop(canvas.image, (left, layout.top - 4, right, layout.bottom),
                         BACKDROPS[layout.main["competition"]], COLORS["panel"], (COLORS["panel"],))
@@ -397,5 +440,5 @@ def render_panel(plugin, dimensions, model, now, images, fetched, *, layout=None
                         faceoff=True)
     _faceoff(canvas, box, match, model, images, now)
     if layout.sections:
-        _schedule(plugin, canvas, layout, images, now)
+        _schedule(plugin, canvas, layout, model, images, now)
     return canvas.image
