@@ -120,11 +120,11 @@ class OutsideNow(BasePlugin):
 
     # --- feeds -------------------------------------------------------------------------------------
 
-    def _loader(self, settings, now, *, allow_network, context):
+    def _loader(self, settings, now, *, allow_network, context, reserve_seconds=0):
         """load(name, kind, identity, fetch, validate, timeout): one feed through its own cache."""
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=128 * 1024,
-                          checkpoint=_checkpoint)
+                          checkpoint=_checkpoint, reserve_seconds=reserve_seconds)
 
         def load(name, kind, identity, fetch, validate, timeout=6):
             fresh, usable = FRESHNESS[kind]
@@ -134,14 +134,37 @@ class OutsideNow(BasePlugin):
 
         return load, book
 
+    @staticmethod
+    def _match_feed(load, now, column, key, timeout=8):
+        return load(f"matches-{key}", "matches", {"column": column},
+                    lambda ctx: sources.fetch_matches(column, now, ctx), sources.valid_matches, timeout=timeout)
+
+    def competition_panel(self, settings, now, candidates, *, allow_network, context, consumer):
+        """Read only as far as the first usable sport in the rotation. Share 赛场's caches
+        and enrich just the featured match, without fetching anything else on the page."""
+        load, book = self._loader(settings, now, allow_network=allow_network, context=context, reserve_seconds=1)
+        columns = {key: column for column, (key, _tag) in sources.COMPETITIONS.items()}
+        try:
+            for key in candidates:
+                _checkpoint(context)
+                feed = self._match_feed(load, now, columns[key], key, timeout=4)
+                if feed["state"] not in (LIVE, FRESH_CACHE):
+                    continue
+                rows = sources.competition_matches(key, feed["data"]["matches"], now)
+                if rows:
+                    model = {"matches": rows, "details": {}, "heads": {}}
+                    self._fill_match_extras(load, model, rows[:1])
+                    return model, feed
+            return None, None
+        finally:
+            book.log_summary(consumer, context)
+
     def _payload(self, settings, now, *, allow_network, context):
         load, book = self._loader(settings, now, allow_network=allow_network, context=context)
         pacific = now.astimezone(sources.PACIFIC)
         today = pacific.date()
         payload = {
-            "matches": {key: load(f"matches-{key}", "matches", {"column": column},
-                                  lambda ctx, column=column: sources.fetch_matches(column, now, ctx),
-                                  sources.valid_matches, timeout=8)
+            "matches": {key: self._match_feed(load, now, column, key)
                         for column, (key, _tag) in sources.COMPETITIONS.items()},
             "radio": {station: load(f"radio-{station}", "radio", {"station": station},
                                     lambda ctx, station=station: sources.fetch_station(station, now, ctx),
@@ -171,21 +194,25 @@ class OutsideNow(BasePlugin):
         return payload
 
     def _match_extras(self, settings, model, now, *, allow_network, context):
+        load, book = self._loader(settings, now, allow_network=allow_network, context=context)
+        self._fill_match_extras(load, model, model["matches"])
+        book.log_summary(PLUGIN_ID, context)
+
+    @staticmethod
+    def _fill_match_extras(load, model, matches):
         """What the picked rows of 赛场 can be filled in with, asked only for those rows: the club
         games' records and scorers, and the players' portraits. Either failing leaves the rows plain."""
-        load, book = self._loader(settings, now, allow_network=allow_network, context=context)
-        asked = sources.detail_requests(model["matches"])
+        asked = sources.detail_requests(matches)
         if asked:
             result = load("match-details", "details", {"matches": asked},
                           lambda ctx: sources.fetch_match_details(asked, ctx), sources.valid_details, timeout=12)
             model["details"] = (result.get("data") or {}).get("details") or {}
-        wanted = sources.head_requests(model["matches"])
+        wanted = sources.head_requests(matches)
         if wanted:
             result = load("match-heads", "heads", {"players": sorted(wanted.items())},
                           lambda ctx: sources.fetch_heads(wanted, ctx), sources.valid_heads)
             model["heads"] = {player: url for player, url in ((result.get("data") or {}).get("heads") or {}).items()
                               if sources.safe_head(url)}
-        book.log_summary(PLUGIN_ID, context)
 
     # --- 湾区之窗's frames --------------------------------------------------------------------------
 
@@ -312,11 +339,10 @@ class OutsideNow(BasePlugin):
 
     # --- pictures ------------------------------------------------------------------------------------
 
-    def _images(self, model, now, *, allow_network, context):
-        """{address: picture} for the crests, covers, the story's photo and the snow map the page
-        is about to draw. One that does not load only leaves its place without a picture."""
+    def arena_images(self, model, *, allow_network, context, reserve_seconds=0):
+        """Only the chosen matches' badges and portraits. The caller owns the returned pictures."""
         options = {"http": get_http_client(), "context": context, "user_agent": sources.USER_AGENT,
-                   "cached_only": not allow_network}
+                   "cached_only": not allow_network, "render_reserve_seconds": reserve_seconds}
         art = self._cache_subdir("art")
         badges = [match.get(side) for match in model["matches"] for side in ("home_badge", "away_badge")]
         with collect_thumbnails() as images:
@@ -328,6 +354,16 @@ class OutsideNow(BasePlugin):
                                           safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
             images.update(load_thumbnails(list(model.get("heads", {}).values()), art, size=HEAD_PIXELS, budget=ART_BUDGET,
                                           safe_url=sources.safe_head, max_bytes=256 * 1024, **options))
+        return images
+
+    def _images(self, model, now, *, allow_network, context):
+        """{address: picture} for the crests, covers, the story's photo and the snow map the page
+        is about to draw. One that does not load only leaves its place without a picture."""
+        options = {"http": get_http_client(), "context": context, "user_agent": sources.USER_AGENT,
+                   "cached_only": not allow_network}
+        art = self._cache_subdir("art")
+        with collect_thumbnails() as images:
+            images.update(self.arena_images(model, allow_network=allow_network, context=context))
             covers = [play.get("cover") for play in model["plays"].values() if sources.on_air(play, now)]
             images.update(load_thumbnails([url for url in covers if url], art, size=COVER_PIXELS, budget=ART_BUDGET,
                                           safe_url=sources.safe_cover, max_bytes=768 * 1024, **options))

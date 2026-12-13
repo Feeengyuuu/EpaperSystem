@@ -1346,10 +1346,11 @@ class WorldCupRenderMixin:
             alpha_threshold=8,
         )
 
-    def _draw_worldcup_mini_section_header(self, image, draw, x1, x2, y, title):
-        draw.rectangle((x1, y + 2, x1 + 8, y + 17), fill=COLORS["worldcup_accent"], outline=COLORS["border"], width=1)
-        draw.text((x1 + 13, y - 2), title, font=self._font(13, True), fill=COLORS["text"])
-        draw.line((x1, y + 19, x2, y + 19), fill=COLORS["border"], width=1)
+    def _draw_worldcup_mini_section_header(self, image, draw, x1, x2, y, title, *, accent=None, height=20):
+        draw.rectangle((x1, y + 2, x1 + 8, y + height - 3), fill=accent or COLORS["worldcup_accent"],
+                       outline=COLORS["border"], width=1)
+        draw.text((x1 + 13, y - 2), title, font=self._font(min(13, height - 3), True), fill=COLORS["text"])
+        draw.line((x1, y + height - 1, x2, y + height - 1), fill=COLORS["border"], width=1)
 
     def _draw_worldcup_recent_rows(
         self,

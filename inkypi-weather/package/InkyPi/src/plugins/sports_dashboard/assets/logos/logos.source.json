@@ -1,5 +1,77 @@
 {
   "logos": {
+    "cba": {
+      "source": "https://cbaleague.com/favicon.png",
+      "page": "https://cbaleague.com/",
+      "licence": "CBA League mark for identification. Rights remain with the owner.",
+      "source_sha256": "ea2f52683261be3be94734e9c3f630fbf1f988ebda83d926b6655d4c733ea3fc",
+      "processing": "Official league site icon, original transparent PNG.",
+      "size": [
+        64,
+        64
+      ],
+      "sha256": "ea2f52683261be3be94734e9c3f630fbf1f988ebda83d926b6655d4c733ea3fc"
+    },
+    "wtt": {
+      "source": "https://wttprod.blob.core.windows.net/images/logo/wtt_orange.png",
+      "page": "https://www.worldtabletennis.com/",
+      "licence": "World Table Tennis mark for identification. Rights remain with the owner.",
+      "source_sha256": "37a23142194c30389be8fd209637d9aef39a3c0266bd30fad92295a9d57cc095",
+      "processing": "Black wordmark from the official site. PNG scaled to 1/8 using Lanczos.",
+      "size": [
+        401,
+        102
+      ],
+      "sha256": "6095cfe18cad63712be228dd07542e3f9cb313d9fa8bbe2f9dbffaf83c14b36a"
+    },
+    "wtt_white": {
+      "source": "https://wttprod.blob.core.windows.net/images/logo/wtt_orange_inverse_new.png",
+      "page": "https://www.worldtabletennis.com/",
+      "licence": "World Table Tennis mark for identification. Rights remain with the owner.",
+      "source_sha256": "915b7ddf4a4a2f81439c39c9c5c44251a19be69ee86f1a40949a1ddffafefe4e",
+      "processing": "Official inverse wordmark. PNG scaled to 1/8 using Lanczos.",
+      "size": [
+        401,
+        102
+      ],
+      "sha256": "03aa4b3835f042292853622a5febfe74892d78865866375e646c5fdea0d9a858"
+    },
+    "bwf": {
+      "source": "https://bwfbadminton.com/wp-content/plugins/bwf-menu-system/images/bwf-logo.svg",
+      "page": "https://bwfbadminton.com/",
+      "licence": "Badminton World Federation mark for identification. Rights remain with the owner.",
+      "source_sha256": "240c848b0ce48bf8aa620fab42afeed0c33171c6d3ccb601be22c49e308a77cf",
+      "processing": "Official desktop navigation wordmark. SVG rendered to a transparent PNG at 4x the viewBox.",
+      "size": [
+        420,
+        104
+      ],
+      "sha256": "9293358405ef63c661fd1c369de85b6756c67314a5c68193e3ded777497c84e9"
+    },
+    "bwf_white": {
+      "source": "https://corporate.bwfbadminton.com/wp-content/themes/corporate/assets/img/bwf_logo.png",
+      "page": "https://corporate.bwfbadminton.com/",
+      "licence": "Badminton World Federation mark for identification. Rights remain with the owner.",
+      "source_sha256": "4b3fc988ea92478cb6c7dc1884498356f3e0476b0b6a19934e68b9e1d1c8f8b9",
+      "processing": "Original white footer wordmark on the federation website.",
+      "size": [
+        86,
+        21
+      ],
+      "sha256": "4b3fc988ea92478cb6c7dc1884498356f3e0476b0b6a19934e68b9e1d1c8f8b9"
+    },
+    "wst": {
+      "source": "https://wstshop.co.uk/cdn/shop/files/WSTLOGO.png?v=1764193388&width=120",
+      "page": "https://wstshop.co.uk/",
+      "licence": "World Snooker Tour mark for identification. Rights remain with the owner.",
+      "source_sha256": "6a76e89e9c38334e8803701c4df134272b5c30a79b9274d07349b0d67ccc5be8",
+      "processing": "Original transparent PNG from the official World Snooker Tour shop header. Filled triangle for small displays.",
+      "size": [
+        120,
+        120
+      ],
+      "sha256": "6a76e89e9c38334e8803701c4df134272b5c30a79b9274d07349b0d67ccc5be8"
+    },
     "nhl": {
       "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/National_Hockey_League_shield.svg/500px-National_Hockey_League_shield.svg.png",
       "page": "https://commons.wikimedia.org/wiki/File:National_Hockey_League_shield.svg",

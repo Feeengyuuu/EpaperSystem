@@ -297,6 +297,23 @@ def test_one_competition_alone_may_fill_the_rows_and_results_follow():
     assert rows[0]["home"] == "赵心童"
 
 
+@pytest.mark.parametrize("period,direction", [("0", 1), ("1", -1), ("2", -1)])
+def test_busy_match_day_retains_both_favourites_and_the_dashboard_timeline(period, direction):
+    payload = []
+    for i in range(1, 19):
+        # The later rounds involving China are further from now. Both pages
+        # need their own choices without adding another feed or a larger cache.
+        start = (NOW + timedelta(minutes=direction * i * 10)).astimezone(sources.BEIJING)
+        payload.append(_row(f"100979:{i}", "WTT女单决赛" if i > 5 else "WTT女单第1轮",
+                            f"{start:%Y-%m-%d %H:%M:%S}", period, f"球员{i}", "对手",
+                            flags=("26", "16") if i > 5 else ("8", "16")))
+    rows = _matches({"data": {"2026-12-11": payload}})
+    assert len(rows) == sources.KEPT_PER_STATE
+    assert all(row["china"] for row in sources.pick_matches({"wtt": rows}, NOW))
+    dashboard = sources.competition_matches("wtt", rows, NOW)
+    assert [row["id"] for row in dashboard[:5]] == [f"100979:{i}" for i in range(1, 6)]
+
+
 def test_each_side_carries_its_last_match_in_the_list():
     rows = {row["id"]: row for row in _matches({"code": 0, "data": {"2026-12-10": [
         _row("100979:1", "WTT总决赛女单1/8决赛", "2026-12-10 12:00:00", "2", "陈幸同", "孙颖莎", ("3", "4")),
@@ -426,6 +443,38 @@ def test_the_match_request_spans_beijings_yesterday_to_three_days_on(monkeypatch
     assert seen["url"] == sources.MATCHES and seen["max_bytes"] == sources.MATCH_MAX_BYTES
     assert seen["params"] == {"today": "2026-12-11", "startTime": "2026-12-10", "endTime": "2026-12-14",
                               "columnId": "100008", "index": 3, "isInit": "true"}
+
+
+def test_the_individual_sports_include_the_previous_round_across_beijing_midnight(monkeypatch):
+    params = {}
+
+    def fetch(url, context, **options):
+        params.update(options["params"])
+        return {"data": {"day": [
+            _row("1", "女单半决赛", "2026-12-09 22:15:00", "2", "甲", "乙", ("4", "1")),
+            _row("2", "女单决赛", "2026-12-10 23:15:00", "2", "甲", "丙", ("3", "4")),
+            _row("3", "男单决赛", "2026-12-11 23:15:00", 0, "丁", "戊"),
+        ]}}
+
+    monkeypatch.setattr(sources, "_get", fetch)
+    data = sources.fetch_matches("100979", NOW, _context())
+    assert params["startTime"] == "2026-12-09"
+    assert {row["id"] for row in data["matches"]} == {"2", "3"}
+    final = next(row for row in data["matches"] if row["id"] == "2")
+    assert final["home_last"] == {"opponent": "乙", "score": "4-1", "won": True}
+
+
+def test_cba_quarters_require_matching_lengths_and_totals():
+    rows = [["-", "22", "21", "21", "11", "75"], ["-", "18", "25", "24", "22", "89"]]
+    data = {"teamInfo": {"leftName": "南京", "rightName": "上海"}, "periodGoals": {"rows": rows}}
+    assert sources.normalize_match_stat({"data": data})["quarters"] == [[22, 21, 21, 11], [18, 25, 24, 22]]
+    rows[0][-1] = "74"
+    assert "quarters" not in sources.normalize_match_stat({"data": data})
+    rows[0][-1] = "75"
+    rows[1][2] = "-"
+    assert "quarters" not in sources.normalize_match_stat({"data": data})
+    rows[1] = ["-", "18", "18"]
+    assert "quarters" not in sources.normalize_match_stat({"data": data})
 
 
 # --- 电台此刻 --------------------------------------------------------------------------------------

@@ -339,8 +339,8 @@ def _beijing(value):
 
 def normalize_matches(payload, now):
     """Tencent's day-grouped list as {"matches": [...]}: what is being played, the next matches and
-    the latest results, each list cut to the ones the page could show (China's players and later
-    rounds first). ValueError for an answer that is no match list."""
+    the latest results. Keep the window page's favourites and the dashboard's nearest starts
+    and newest results in the same bounded cache. ValueError for an answer that is no match list."""
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, dict) or (isinstance(payload, dict) and payload.get("code") not in (0, "0", None)):
         raise ValueError("Tencent returned no match list")
@@ -352,7 +352,7 @@ def normalize_matches(payload, now):
                 continue
             start = _beijing(row.get("startTime"))
             home, away = _clean(row.get("leftName"), 24), _clean(row.get("rightName"), 24)
-            state = MATCH_STATES.get(str(row.get("matchPeriod") or "").strip(), "other")
+            state = MATCH_STATES.get(str(row.get("matchPeriod", "")).strip(), "other")
             if start is None or not home or not away or state == "other":
                 continue
             started = (now - start).total_seconds()
@@ -378,6 +378,15 @@ def normalize_matches(payload, now):
     def favour(match):
         return (-int(match["china"]), -match["stage"])
 
+    def keep(rows, newest_first):
+        if len(rows) <= KEPT_PER_STATE:
+            return rows
+        # The combined page can use up to four favourites. A single sport can
+        # need the focus plus four more in time order, even on a busy day.
+        nearest = sorted(rows, key=lambda m: m["start"], reverse=newest_first)[:MATCH_ROWS + 1]
+        priority = rows[:MATCH_ROWS] + nearest
+        return sorted(rows, key=lambda m: m not in priority)[:KEPT_PER_STATE]
+
     # Each side's last match in this list (the same event's round before, mostly): who, how it went.
     played = sorted((m for m in matches if m["state"] == "finished" and m["home_score"] is not None
                      and m["away_score"] is not None and m["home_score"] != m["away_score"]),
@@ -389,14 +398,16 @@ def normalize_matches(payload, now):
                                           and match[side] in (earlier["home"], earlier["away"])), None)
 
     live = sorted((m for m in matches if m["state"] == "live"), key=lambda m: (favour(m), m["start"]))
-    upcoming = sorted((m for m in matches if m["state"] == "upcoming"), key=lambda m: m["start"])
+    grace_edge = _iso(now - timedelta(seconds=STARTED_GRACE))
+    upcoming = sorted((m for m in matches if m["state"] == "upcoming" and m["start"] >= grace_edge),
+                      key=lambda m: m["start"])
     soon_edge = _iso(now + timedelta(seconds=SOON_SECONDS))
     soon = sorted((m for m in upcoming if m["start"] <= soon_edge), key=lambda m: (favour(m), m["start"]))
     later = [m for m in upcoming if m["start"] > soon_edge]
     result_edge = _iso(now - timedelta(seconds=RESULT_SECONDS))
     finished = sorted((m for m in matches if m["state"] == "finished" and m["start"] >= result_edge),
                       key=lambda m: (favour(m), [-ord(char) for char in m["start"]]))
-    kept = live[:KEPT_PER_STATE] + soon[:KEPT_PER_STATE] + later[:2] + finished[:KEPT_PER_STATE]
+    kept = keep(live, True) + keep(soon, False) + later[:MATCH_ROWS + 1] + keep(finished, True)
     return {"matches": kept}
 
 
@@ -408,22 +419,25 @@ def last_result(match, name):
 
 
 def fetch_matches(column, now, context):
-    """One competition's matches from Beijing's yesterday to three days on."""
+    """Include the previous round for individual sports even after midnight in Beijing."""
     today = now.astimezone(BEIJING).date()
-    params = {"today": today.isoformat(), "startTime": (today - timedelta(days=1)).isoformat(),
+    lookback = 2 if COMPETITIONS[column][0] in SPORT_WORDS else 1
+    params = {"today": today.isoformat(), "startTime": (today - timedelta(days=lookback)).isoformat(),
               "endTime": (today + timedelta(days=3)).isoformat(), "columnId": column, "index": 3, "isInit": "true"}
     return normalize_matches(_get(MATCHES, context, params=params, max_bytes=MATCH_MAX_BYTES), now)
 
 
 def valid_matches(data):
-    return isinstance(data, dict) and isinstance(data.get("matches"), list)
+    return (isinstance(data, dict) and isinstance(data.get("matches"), list)
+            and all(isinstance(row, dict) and isinstance(row.get("home"), str) and isinstance(row.get("away"), str)
+                    and isinstance(row.get("id", ""), str) and isinstance(row.get("stage", 1), int)
+                    and isinstance(row.get("start"), str)
+                    and all(row.get(field) is None or isinstance(row[field], int) for field in ("home_score", "away_score"))
+                    for row in data["matches"]))
 
 
-def pick_matches(by_competition, now, rows=MATCH_ROWS):
-    """The rows 赛场 shows, from {competition key: [match, ...]}: what is live first, then what
-    starts within twelve hours, then the day's latest results; at most two rows a competition while
-    another still has something to show. With room left (or nothing at all) each competition's next
-    scheduled match follows, marked "next". Each row is the match with its "competition" and "bucket"."""
+def _match_buckets(by_competition, now):
+    """The same time windows and preferred players for both the combined and single-sport pages."""
     now = now.astimezone(timezone.utc)
     buckets = {"live": {}, "soon": {}, "result": {}, "next": {}}
     for key, matches in by_competition.items():
@@ -449,6 +463,15 @@ def pick_matches(by_competition, now, rows=MATCH_ROWS):
     for per_competition in buckets.values():
         for key in per_competition:
             per_competition[key] = [match for _order, match in sorted(per_competition[key], key=lambda item: item[0])]
+    return buckets
+
+
+def pick_matches(by_competition, now, rows=MATCH_ROWS):
+    """The rows 赛场 shows, from {competition key: [match, ...]}: what is live first, then what
+    starts within twelve hours, then the day's latest results; at most two rows a competition while
+    another still has something to show. With room left (or nothing at all) each competition's next
+    scheduled match follows, marked "next". Each row is the match with its "competition" and "bucket"."""
+    buckets = _match_buckets(by_competition, now)
     buckets["next"] = {key: matches[:1] for key, matches in buckets["next"].items()}
     chosen, counts = [], {}
     for cap in (PER_COMPETITION, rows):
@@ -470,6 +493,35 @@ def pick_matches(by_competition, now, rows=MATCH_ROWS):
     return sorted(chosen, key=lambda match: (rank[match["bucket"]],
                                              match["start"] if match["bucket"] != "result" else "",
                                              [-ord(char) for char in match["start"]]))
+
+
+def competition_matches(key, matches, now):
+    """The dashboard's timeline, in focus order. Preserve both sides of the
+    schedule until layout assigns room to each, even on a busy match day."""
+    buckets = _match_buckets({key: matches}, now)
+
+    def start(row):
+        return parse_time(row["start"])
+
+    live = buckets["live"].get(key, [])
+    upcoming = buckets["soon"].get(key, []) + buckets["next"].get(key, [])
+    recent = buckets["result"].get(key, [])
+    # Break equal start times using the existing player and round preferences.
+    upcoming.sort(key=lambda row: (start(row), not row.get("china"), -(row.get("stage") or 1)))
+    recent.sort(key=start, reverse=True)
+    live.sort(key=start, reverse=True)
+    seen = set()
+    rows = []
+    for match in live + upcoming + recent:
+        identity = match.get("id") or (match["start"], match["home"], match["away"])
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if match["bucket"] == "soon" and start(match) < now:
+            # The start passed, but the provider has not confirmed a live score.
+            match = {**match, "bucket": "pending"}
+        rows.append(match)
+    return rows
 
 
 MATCH_STAT = "https://matchweb.sports.qq.com/kbs/matchStat"
@@ -500,7 +552,8 @@ def _team_results(rows, team):
 
 def normalize_match_stat(payload):
     """What kbs/matchStat adds to a club match: {"form": {side: [win, ...]}, "meetings": [home's
-    wins, away's wins] over their last games, "scorers": {side: {"name", "points", "icon"}}}, each
+    wins, away's wins] over their last games, "scorers": {side: {"name", "points", "icon"}},
+    "quarters": [home's points per period, away's points per period]}, each
     only when the answer carries it. ValueError for an answer about no match."""
     data = payload.get("data") if isinstance(payload, dict) else None
     info = data.get("teamInfo") if isinstance(data, dict) else None
@@ -508,6 +561,15 @@ def normalize_match_stat(payload):
         raise ValueError("Tencent returned no match statistics")
     names = {"home": str(info["leftName"]), "away": str(info["rightName"])}
     detail = {}
+    # The last column repeats the final score, the first is a team placeholder.
+    periods = data.get("periodGoals")
+    rows = periods.get("rows") if isinstance(periods, dict) else None
+    if (isinstance(rows, list) and len(rows) == 2 and all(isinstance(row, list) for row in rows)
+            and 3 <= len(rows[0]) == len(rows[1]) <= 10):
+        quarters = [[_int(value) for value in row[1:-1]] for row in rows]
+        if (all(value is not None and 0 <= value <= 99 for side in quarters for value in side)
+                and all(sum(side) == _int(row[-1]) for side, row in zip(quarters, rows))):
+            detail["quarters"] = quarters
     form = {}
     for block in data.get("finishMatches") if isinstance(data.get("finishMatches"), list) else []:
         head = block.get("head") if isinstance(block, dict) else None

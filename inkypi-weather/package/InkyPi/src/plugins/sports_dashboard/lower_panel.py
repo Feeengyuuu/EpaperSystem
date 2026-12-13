@@ -84,7 +84,7 @@ class LowerPanelMixin:
             self._write_f1_live_state(f1_selected, now, f1_source_state)
         kind = choice.get("kind")
         _lower_step_finished(f"chosen:{kind}/{choice.get('key') or kind}")
-        self._record_region_choice("lower", now, [choice.get("key") or kind])
+        self._record_region_choice("lower", now, [choice.get("key") or kind], settings)
         try:
             if kind == "wall":
                 self._draw_lower_live_wall(image, draw, box, choice["games"], now, settings)

@@ -4,6 +4,7 @@ import types as _types
 from .common import *
 from .common import SportsDashboardCommonMixin, _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
 from . import common as _common_module
+from . import arena
 from . import worldcup as _worldcup_module
 from . import worldcup_render as _worldcup_render_module
 from . import csl as _csl_module
@@ -178,6 +179,8 @@ class SportsDashboard(
             current_dt,
         ):
             sources.append("club_football")
+        if self._live_state_active(arena.live_state_path(self), arena.LIVE_VERSION, current_dt):
+            sources.append("arena")
         if self._live_state_active(self._lpl_live_state_path(), LPL_LIVE_STATE_VERSION, current_dt):
             sources.append("lpl")
         if self._live_state_active(self._msi_live_state_path(), MSI_LIVE_STATE_VERSION, current_dt):
@@ -212,6 +215,8 @@ class SportsDashboard(
         ]
 
     def _live_image_refresh_enabled(self, settings, source, current_dt=None):
+        if source == "arena":
+            return self._football_panel_mode(settings) in {"auto", "club"} and arena.enabled(self, settings)
         if source == "nba":
             return self._bool_setting(settings, "nbaLiveRefreshEnabled", True)
         if source == "worldcup":
@@ -294,6 +299,8 @@ class SportsDashboard(
         return bool(starts_at and ends_at and starts_at <= current <= ends_at)
 
     def _live_image_refresh_interval(self, settings, source):
+        if source == "arena":
+            return arena.REFRESH_SECONDS
         if source == "nba":
             return self._int_setting(settings, "nbaLiveRefreshIntervalSeconds", 60, 60, 900)
         if source == "worldcup":

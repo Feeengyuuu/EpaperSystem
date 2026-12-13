@@ -23,6 +23,7 @@ from plugins.base_plugin.render_provenance import (
     read_source_provenance,
 )
 from plugins.sports_dashboard.cache_io import read_json_file, write_json_file
+from plugins.sports_dashboard import arena
 from plugins.sports_dashboard.ncaa_localization import NCAA_ADDITIONAL_SCHOOLS
 from plugins.sports_dashboard.render_fonts import render_font, render_font_scope
 from plugins.sports_dashboard.score_fonts import fit_score, score_font, stat_font
@@ -2815,7 +2816,7 @@ class SportsDashboardCommonMixin:
             fetched_at,
         )
         focus_league = str(((selected or {}).get("focus") or {}).get("league_code") or "CLUB").upper()
-        self._record_region_choice("football", now, [focus_league])
+        self._record_region_choice("football", now, [focus_league], settings)
         sections = self._build_club_football_event_sections(
             by_league,
             selected,
@@ -2964,41 +2965,19 @@ class SportsDashboardCommonMixin:
                 timezone_info,
                 now,
             )
-            panel_kind = self._select_football_panel_kind(
-                mode,
-                now,
-                worldcup_summary,
-            )
-            if panel_kind != "worldcup":
-                csl_summary = self._load_csl_route_summary(
-                    settings,
-                    device_config,
-                    timezone_info,
-                    now,
-                )
-                club_summary = self._load_club_route_summary(
-                    settings,
-                    device_config,
-                    timezone_info,
-                    now,
-                )
-                panel_kind = self._select_football_panel_kind(
-                    mode,
-                    now,
-                    worldcup_summary,
-                    csl_summary,
-                    club_summary,
-                )
-        else:
-            panel_kind = self._select_football_panel_kind(
-                mode,
-                now,
-                worldcup_summary,
-                csl_summary,
-                club_summary,
-            )
+        panel_kind = self._select_football_panel_kind(mode, now, worldcup_summary)
+        # Respect a pinned CSL/World Cup and the automatic World Cup window. On
+        # another sport's turn, don't also fetch two unused football schedules.
+        if panel_kind == "club":
+            result = arena.try_panel(self, settings, dimensions, now)
+            if result is not None:
+                return result
+        if mode == "auto" and panel_kind != "worldcup":
+            csl_summary = self._load_csl_route_summary(settings, device_config, timezone_info, now)
+            club_summary = self._load_club_route_summary(settings, device_config, timezone_info, now)
+            panel_kind = self._select_football_panel_kind(mode, now, worldcup_summary, csl_summary, club_summary)
         if panel_kind != "club":
-            self._record_region_choice("football", now, ["CSL" if panel_kind == "csl" else "WORLDCUP"])
+            self._record_region_choice("football", now, ["CSL" if panel_kind == "csl" else "WORLDCUP"], settings)
         if panel_kind == "csl":
             panel, provenance, source = self._render_csl_slot(
                 settings,
@@ -3443,7 +3422,7 @@ class SportsDashboardCommonMixin:
         self, image, settings, device_config, timezone_info, now, left_width,
     ):
         esports_choice = self._prepare_right_esports_panel(settings, device_config, timezone_info, now)
-        self._record_region_choice("esports", now, [self._right_sidebar_candidate_key(esports_choice)])
+        self._record_region_choice("esports", now, [self._right_sidebar_candidate_key(esports_choice)], settings)
 
         if esports_choice.get("kind") == "valve":
             self._release_worlds_sidebar_pin()

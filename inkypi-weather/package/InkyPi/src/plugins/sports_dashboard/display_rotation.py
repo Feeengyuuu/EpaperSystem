@@ -53,7 +53,10 @@ def _journal(state):
     clean = {}
     for region in REGIONS:
         entries = []
-        for entry in journal.get(region) or []:
+        records = journal.get(region)
+        if not isinstance(records, list):
+            continue
+        for entry in records:
             if not isinstance(entry, dict):
                 continue
             render, recorded = _utc(entry.get("render")), _utc(entry.get("recorded"))
@@ -65,9 +68,7 @@ def _journal(state):
     return clean
 
 
-def shown_at_displays(state, displays):
-    """Per display (newest first): {region: keys} of the composite on the panel."""
-    journal = _journal(state)
+def _displayed_entries(journal, displays):
     composites = {}
     for region, entries in journal.items():
         for entry in entries:
@@ -80,9 +81,14 @@ def shown_at_displays(state, displays):
     shown = []
     for display in displays:
         finished = [item for item in complete if item[0] <= display]
-        parts = finished[-1][2] if finished else {}
-        shown.append({region: entry["keys"] for region, entry in parts.items()})
+        shown.append(finished[-1][2] if finished else {})
     return shown
+
+
+def shown_at_displays(state, displays):
+    """Per display (newest first): {region: keys} of the composite on the panel."""
+    return [{region: entry["keys"] for region, entry in parts.items()}
+            for parts in _displayed_entries(_journal(state), displays)]
 
 
 def recent_shown(state, settings, region):
@@ -91,7 +97,7 @@ def recent_shown(state, settings, region):
     return [parts.get(region, ()) for parts in shown_at_displays(state, displays)]
 
 
-def with_render(state, region, render_at, keys, *, recorded_at=None):
+def with_render(state, region, render_at, keys, *, recorded_at=None, settings=None):
     """A new state recording this region's choice for one render."""
     render = _utc(render_at)
     recorded = _utc(recorded_at or datetime.now(timezone.utc))
@@ -99,17 +105,27 @@ def with_render(state, region, render_at, keys, *, recorded_at=None):
     if region not in REGIONS or render is None or recorded is None:
         return state if isinstance(state, dict) else {}
     cutoff = recorded - RENDER_RETENTION
+    # A live interval can fit more than 48 renders between two real displays.
+    # Keep the last displayed composites within the same count and age limits
+    # so a background refresh cannot reset the top-left rotation to football.
+    displays = display_times(settings)[:SHOWN_DEPTH]
+    retained = set()
+    if displays and len(journal.get(region, ())) >= MAX_RENDERS_PER_REGION:
+        retained = {entry["render"] for parts in _displayed_entries(journal, displays) for entry in parts.values()}
     document = {}
     for name in REGIONS:
         entries = [entry for entry in journal.get(name, []) if entry["recorded"] >= cutoff]
         if name == region:
             entries = [entry for entry in entries if entry["render"] != render]
             entries.append({"render": render, "recorded": recorded, "keys": tuple(str(key) for key in keys or ())})
+        if len(entries) > MAX_RENDERS_PER_REGION:
+            entries.sort(key=lambda entry: (entry["render"] in retained, entry["recorded"]))
+            entries = entries[-MAX_RENDERS_PER_REGION:]
         entries.sort(key=lambda entry: entry["recorded"])
         document[name] = [
             {"render": entry["render"].isoformat(), "recorded": entry["recorded"].isoformat(),
              "keys": list(entry["keys"])}
-            for entry in entries[-MAX_RENDERS_PER_REGION:]
+            for entry in entries
         ]
     return {"version": STATE_VERSION, "renders": document}
 
@@ -131,7 +147,7 @@ class DisplayRotationMixin:
             state = {}
         return recent_shown(state, settings, region)
 
-    def _record_region_choice(self, region, now, keys):
+    def _record_region_choice(self, region, now, keys, settings=None):
         """Remember this render's choice for attributing later displays."""
         try:
             path = self._display_rotation_state_path()
@@ -139,6 +155,6 @@ class DisplayRotationMixin:
                 state = self._read_json_file(path)
             except _JOURNAL_ERRORS:
                 state = {}
-            self._write_json_file(path, with_render(state, region, now, keys))
+            self._write_json_file(path, with_render(state, region, now, keys, settings=settings))
         except _JOURNAL_ERRORS as exc:
             logger.debug("Sports display rotation was not recorded: %s", exc)

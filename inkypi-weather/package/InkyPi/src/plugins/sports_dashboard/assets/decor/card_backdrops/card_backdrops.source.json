@@ -1,6 +1,6 @@
 {
-  "origin": "football, basketball and esports scenes supplied by the owner on 2026-10-27; the rest generated the same day with image/gpt-image-2.5-sunburst (Creative Claw), styled on the owner's three scenes",
-  "processing": "scenes 480 px wide, list patterns 320 px square tiles, LANCZOS, 256-colour optimised PNG; generated scenes keep ink_kept of their ink (toward the cream ground) so their 10th-percentile luma is 140, as dense as the owner's",
+  "origin": "football, basketball and esports scenes supplied by the owner on 2026-10-27. Unless individually credited, other artwork was generated that day with image/gpt-image-2.5-sunburst (Creative Claw), styled on the owner's three scenes",
+  "processing": "scenes 480 px wide, list patterns 320 px square tiles, LANCZOS, 256-colour optimised PNG. Scenes with an ink_kept value retain that fraction of ink toward the cream ground so their 10th-percentile luma is 140, as dense as the owner's",
   "rendering": {
     "<sport>.png": "cover-fits the inner area of the sport's featured card, keeping the foot of the scene",
     "list_<sport>.png": "tiled and faded under a list column; only the paper and panel pixels take it"
@@ -23,6 +23,27 @@
         480,
         303
       ]
+    },
+    "table_tennis.png": {
+      "scene": "blue stands and a table with a low net, red paddle and ball",
+      "generator": "OpenAI imagegen, 2026-12-13, using basketball.png and football.png as style references",
+      "source_sha256": "39bf3764391142fd347b81f6f0bb05d49a243da52e254ba258ef076c9bb8440f",
+      "sha256": "ce75cf92562240fbcd54696019cc02e3a20fc8f53703b7fc29bb11a8b6b15e34",
+      "size": [480, 270]
+    },
+    "badminton.png": {
+      "scene": "emerald court, net, floodlights and feather shuttlecock",
+      "generator": "OpenAI imagegen, 2026-12-13, using basketball.png and football.png as style references",
+      "source_sha256": "7dee9f3fed34b9561f6041fa3491e775aecce1f7f5803e97833ac1bf0710f8d4",
+      "sha256": "9457ca147282cc3ce4e80ae585b94189fdd8c249608360a282785436f44478f7",
+      "size": [480, 270]
+    },
+    "snooker.png": {
+      "scene": "violet theatre, green baize with red balls, centre pocket and cue",
+      "generator": "OpenAI imagegen, 2026-12-13, using basketball.png and football.png as style references",
+      "source_sha256": "f96a94ec8acda48eaa4339e5917f87241378738b3c55134284bd4bedae6a15c1",
+      "sha256": "4768441d71a2da07bf481904f0bb0f173b0dea555064cb3577a16572bb94b69f",
+      "size": [480, 270]
     },
     "esports.png": {
       "scene": "blue and red arena: two crowds facing a central stage",
@@ -96,6 +117,27 @@
         320,
         320
       ]
+    },
+    "list_table_tennis.png": {
+      "motifs": "paddles, ping pong tables, trophies and ball trajectories (blue)",
+      "generator": "OpenAI imagegen, 2026-12-13, using list_basketball.png and list_football.png as style references",
+      "source_sha256": "105fe6a6850a5ff0b9c1e3c5196d54abc3e13268310d8a7398e45a99992fb715",
+      "sha256": "ca4abff96681eca6f0e08d6c8f5cbccd66f1b130d66338b9c57da8eec081ba76",
+      "size": [320, 320]
+    },
+    "list_badminton.png": {
+      "motifs": "shuttlecocks, rackets, nets, trophies and trajectories (green)",
+      "generator": "OpenAI imagegen, 2026-12-13, using list_basketball.png and list_football.png as style references",
+      "source_sha256": "7ba96784b202b912dfe9ef8920e00ddeee624e1a07b5d5380571f5156796f2ef",
+      "sha256": "514d3bae373a8cba9e4a8150d28f8b5e01b46f49954cf158c5e193dde6ead408",
+      "size": [320, 320]
+    },
+    "list_snooker.png": {
+      "motifs": "racks of balls, cues, chalk, snooker tables and trophies (violet)",
+      "generator": "OpenAI imagegen, 2026-12-13, using list_basketball.png and list_football.png as style references",
+      "source_sha256": "cfee574e5e971898fa6202368838c2dacad9ef426e10b14b37fbf0aedd97d9ef",
+      "sha256": "31f5b6d456b173e256f7ba2002733a73d1dc0e33396896bd36f92b7ad264b4ff",
+      "size": [320, 320]
     },
     "list_esports.png": {
       "motifs": "controllers, keys, headsets, crosshairs, minimaps, trophies (blue and red)",

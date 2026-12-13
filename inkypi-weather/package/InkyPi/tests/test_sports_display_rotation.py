@@ -60,6 +60,30 @@ def test_old_renders_are_pruned():
     assert state["renders"]["football"] == []
 
 
+def test_frequent_live_refreshes_keep_the_two_displays_within_the_journal_limit():
+    keys = {"football": ["CBA"], "lower": ["NBA"], "esports": ["LPL"]}
+    state = _render({}, T0, keys, T0 + timedelta(minutes=2))
+    state = _render(state, T0 + timedelta(hours=3), {**keys, "football": ["WTT"]},
+                    T0 + timedelta(hours=3, minutes=2))
+    settings = _settings(T0 + timedelta(minutes=4), T0 + timedelta(hours=3, minutes=4))
+    for i in range(rotation.MAX_RENDERS_PER_REGION + 12):
+        stamp = T0 + timedelta(hours=3, minutes=5 + i)
+        for region in rotation.REGIONS:
+            state = rotation.with_render(state, region, stamp, ["BWF"], recorded_at=stamp, settings=settings)
+    assert rotation.recent_shown(state, settings, "football") == [("WTT",), ("CBA",)]
+    assert rotation.recent_shown(state, settings, "lower") == [("NBA",), ("NBA",)]
+    assert all(len(rows) == rotation.MAX_RENDERS_PER_REGION for rows in state["renders"].values())
+    assert rotation.recent_shown(state, _settings(stamp), "football") == [("BWF",)]
+    late = stamp + rotation.RENDER_RETENTION + timedelta(seconds=1)
+    state = rotation.with_render(state, "football", late, ["PL"], recorded_at=late, settings=settings)
+    assert rotation.recent_shown(state, settings, "football") == [(), ()]
+
+
+def test_a_broken_region_in_the_journal_costs_only_the_rotation():
+    state = {"version": rotation.STATE_VERSION, "renders": {"football": 1}}
+    assert rotation.recent_shown(state, _settings(T0), "football") == [()]
+
+
 def test_the_plugin_records_and_reads_back_its_choices(tmp_path):
     plugin = SportsDashboard({"id": "sports_dashboard"})
     plugin._sports_dashboard_cache_dir = lambda: tmp_path

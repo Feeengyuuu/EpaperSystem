@@ -22,12 +22,13 @@ from utils.doodle_backdrop import exact_colour_mask
 
 CARD_BACKDROP_DIR = Path(__file__).resolve().parent / "assets" / "decor" / "card_backdrops"
 CARD_BACKDROP_KINDS = ("football", "basketball", "esports", "baseball", "gridiron", "golf", "motorsport", "hockey",
-                       "cs2", "dota2", "lol")
+                       "cs2", "dota2", "lol", "table_tennis", "badminton", "snooker")
 # Each esport's own arena behind its featured card: CS2's and Dota 2's (the Valve card, by series)
 # and League of Legends' for every LoL league; other esports keep the shared arena.
 VALVE_BACKDROP_KINDS = {"cs": "cs2", "ti": "dota2"}
 LOL_BACKDROP_KIND = "lol"
-LIST_BACKDROP_KINDS = ("football", "basketball", "esports", "baseball", "gridiron", "golf", "motorsport", "hockey")
+LIST_BACKDROP_KINDS = ("football", "basketball", "esports", "baseball", "gridiron", "golf", "motorsport", "hockey",
+                       "table_tennis", "badminton", "snooker")
 # The art for each lower-left sport, by its scorebug spec name.
 SPORT_BACKDROP_KINDS = {
     "NBA": "basketball",
@@ -63,7 +64,7 @@ def card_backdrop_box(x1, y1, x2, y2):
     return x1 + CARD_BACKDROP_STRIPE, y1 + inset, x2 - inset, y2 - inset
 
 
-def paint_card_backdrop(image, box, kind, panel, radius=3):
+def paint_card_backdrop(image, box, kind, panel, radius=3, *, faceoff=False):
     """Fill ``box`` (inclusive) with ``kind``'s scene toned for ``panel``.
 
     The right-hand corners follow the card's rounded outline. Returns False
@@ -76,7 +77,7 @@ def paint_card_backdrop(image, box, kind, panel, radius=3):
         scene = _card_backdrop_scene(kind, size, _rgb(panel))
     except OSError:
         return False
-    image.paste(scene, (int(box[0]), int(box[1])), _card_backdrop_mask(size, radius))
+    image.paste(scene, (int(box[0]), int(box[1])), _card_backdrop_mask(size, radius, faceoff))
     return True
 
 
@@ -154,12 +155,21 @@ def _night_tones(art, panel):
 
 
 @lru_cache(maxsize=8)
-def _card_backdrop_mask(size, radius):
+def _card_backdrop_mask(size, radius, faceoff):
     mask = Image.new("L", size, 0)
     draw = ImageDraw.Draw(mask)
     draw.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
     # The left edge meets the accent stripe square.
     draw.rectangle((0, 0, radius, size[1] - 1), fill=255)
+    if faceoff:
+        # Leave the floor and outermost stands vivid. Fade the scene gradually
+        # towards the two players so even long names can sit directly on it.
+        gradient = Image.new("L", (1, 10))
+        gradient.putdata([128, 68, 105, 145, 125, 90, 68, 46, 65, 255])
+        edges = Image.new("L", (max(3, size[0] // 6), 1), 0)
+        edges.putpixel((0, 0), 255)
+        edges.putpixel((edges.width - 1, 0), 255)
+        mask = ImageChops.darker(mask, ImageChops.lighter(gradient.resize(size), edges.resize(size)))
     return mask
 
 

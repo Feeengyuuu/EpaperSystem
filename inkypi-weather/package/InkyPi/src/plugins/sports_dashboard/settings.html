@@ -27,6 +27,15 @@
 </div>
 
 <div class="form-group">
+    <input type="hidden" name="arenaRotationEnabled" value="false">
+    <label class="form-label">
+        <input type="checkbox" id="arenaRotationEnabled" name="arenaRotationEnabled" value="true" checked>
+        Rotate football, CBA, table tennis, badminton and snooker in the top-left panel
+    </label>
+    <small>Each sport has its own panel. Applies to club leagues and Auto. Skips empty schedules and keeps the World Cup window.</small>
+</div>
+
+<div class="form-group">
     <label class="form-label">Tracked club leagues:</label>
     <input type="hidden" id="clubFootballEnabledLeagues" name="clubFootballEnabledLeagues" value="PL,PD,BL1,SA,FL1,MLS">
     <input type="hidden" id="clubFootballLeagueRegistryVersion" name="clubFootballLeagueRegistryVersion" value="2">
@@ -591,6 +600,8 @@
             document.getElementById('footballDataCacheHours').value = pluginSettings.footballDataCacheHours || '';
             document.getElementById('footballDataDailyLimit').value = pluginSettings.footballDataDailyLimit || '';
             document.getElementById('footballPanelMode').value = pluginSettings.footballPanelMode || 'auto';
+            document.getElementById('arenaRotationEnabled').checked =
+                !['0', 'false', 'no', 'off'].includes(String(pluginSettings.arenaRotationEnabled).trim().toLowerCase());
             const configuredClubFootballLeagues = new Set(
                 String(pluginSettings.clubFootballEnabledLeagues || clubFootballLeagueOrder.join(','))
                     .split(',')

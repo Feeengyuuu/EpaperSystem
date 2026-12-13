@@ -332,30 +332,35 @@ def flag(picture, box, rule):
     return art
 
 
-def side_art(match, side, model, images, rule):
+def side_art(match, side, model, images, rule, *, size=ART, max_width=None):
     """The pictures that stand for one side of a match, outermost first: its players' portraits when
     every one of them has one, else its crest or flag."""
     if match["competition"] in sources.SPORT_WORDS:
         players = sources.side_players(match.get(side))
         heads = [images.get((model.get("heads") or {}).get(player)) for player in players]
         if heads and all(head is not None for head in heads):
-            size = ART if len(heads) == 1 else PAIR
-            return [portrait(head, size) for head in heads], True
+            face = size if len(heads) == 1 else round(size * PAIR / ART)
+            if max_width is not None and len(heads) == 2:
+                face = min(face, max_width * PAIR // (PAIR + PAIR_STEP))
+            return [portrait(head, face) for head in heads], True
     badge = images.get(match.get(f"{side}_badge"))
     if badge is None:
         return [], False
     if match["competition"] in sources.SPORT_WORDS:
-        return [flag(badge, (ART, ART), rule)], False
-    return [ImageOps.contain(badge, (ART, ART), Image.Resampling.LANCZOS)], False
+        return [flag(badge, (size, size), rule)], False
+    return [ImageOps.contain(badge, (size, size), Image.Resampling.LANCZOS)], False
 
 
-def _place_art(canvas, arts, x, middle, *, right):
+def place_art(canvas, arts, x, middle, *, right=False, centered=False):
     """``arts`` from the row's edge at ``x`` inwards (a pair overlapping); the width they take."""
     if not arts:
         return 0
-    width = arts[0].width + PAIR_STEP * (len(arts) - 1)
+    step = round(arts[0].width * PAIR_STEP / PAIR)
+    width = arts[0].width + step * (len(arts) - 1)
+    if centered:
+        x -= width / 2
     for index, art in enumerate(arts):
-        offset = index * PAIR_STEP
+        offset = index * step
         _paste(canvas, art, (x - offset - art.width if right else x + offset, middle - art.height / 2))
     return width
 
@@ -393,7 +398,7 @@ def side_notes(match, side, model, images, portraits, rule):
     return notes
 
 
-def _notes_run(canvas, notes, x, y, room, *, right):
+def draw_notes(canvas, notes, x, y, room, *, right, center=None):
     """One side's notes on a line within ``room`` px of the row's edge at ``x``: the pictures at
     the edge, then the words as they read (on the right-hand side they end at the pictures); the
     last words give way when the line is short."""
@@ -407,6 +412,11 @@ def _notes_run(canvas, notes, x, y, room, *, right):
         return canvas.width(note[1] if words is None else words, size, bold=note[3])
 
     notes = list(notes)
+    if center is not None:
+        # Keep both doubles partners' names when a tighter gap or font will do.
+        for gap, size in ((4, 11), (2, 11), (2, 10), (2, 9)):
+            if sum(width(note) + gap for note in notes) - gap <= room:
+                break
     if notes and notes[-1][0] == "text":
         fixed = sum(width(note) + gap for note in notes[:-1])
         last = notes[-1]
@@ -415,6 +425,9 @@ def _notes_run(canvas, notes, x, y, room, *, right):
             notes.pop()
     while notes and sum(width(note) + gap for note in notes) - gap > room:
         notes.pop()
+    if center is not None and notes:
+        total = sum(width(note) + gap for note in notes) - gap
+        x = min(x, center + total / 2) if right else max(x, center - total / 2)
     arts = [note for note in notes if note[0] == "art"]
     rest = [note for note in notes if note[0] != "art"]
     cursor = x
@@ -472,14 +485,14 @@ def _match_row(canvas, match, box, now, images, model, night=False):
     # Each side: its picture at the row's edge, its name beside the score, its notes under the name.
     for side, edge, inner, is_right in (("home", left, inner_left, False), ("away", right, inner_right, True)):
         arts, portraits = side_art(match, side, model, images, canvas.color("rule"))
-        art_w = _place_art(canvas, arts, edge, top + 36, right=is_right)
+        art_w = place_art(canvas, arts, edge, top + 36, right=is_right)
         start = edge + (-(art_w + 6) if is_right else art_w + 6) if art_w else edge
         room = abs(inner - start)
         # A long club name goes a size down before it is cut.
         size = 14 if canvas.width(match[side], 14) <= room else 13
         canvas.text((inner, middle), canvas.fit(match[side], size, room), size, anchor="lm" if is_right else "rm")
         notes = side_notes(match, side, model, images, portraits, canvas.color("rule"))
-        _notes_run(canvas, notes, start, under, abs(centre - start) - centre_w / 2 - 4, right=is_right)
+        draw_notes(canvas, notes, start, under, abs(centre - start) - centre_w / 2 - 4, right=is_right)
 
 
 def _arena(canvas, night, model, now, images):
