@@ -1,0 +1,24 @@
+{
+  "source": "https://puntogamers.ar/",
+  "event": "Punto Gamers Cup Closed Qualifier Season 2",
+  "teams": {
+    "pandascore:139752": {
+      "name": "PAPAGAIO CS2.CAM",
+      "slug_file": "papagaio.png",
+      "source_url": "https://puntogamers.ar/cup-logos/manual-23-cs2cam.png",
+      "sha256": "abf5ac9d5228cc1d696d9c7502826e7c1fa3fa50aa936bd9dbd984c8ffbf9751"
+    },
+    "pandascore:139753": {
+      "name": "Villa San Carlos Team",
+      "slug_file": "villa-san-carlos-team.png",
+      "source_url": "https://puntogamers.ar/cup-logos/manual-25-mx6wsp8t.png",
+      "sha256": "293e2d50b3344021cfb8aca62f1c0a11654118cf1f8e19e2a6857f40ed0b6d89"
+    },
+    "pandascore:139754": {
+      "name": "FALCONETA BY ARENAPRO",
+      "slug_file": "la-falconeta.png",
+      "source_url": "https://puntogamers.ar/cup-logos/form-6TFj5zFwYq4QuB-k.png",
+      "sha256": "9cf74726cccbd2419b9237b12866f9e0467e9e2e81f97bcbe99d2c8f8ea1e05c"
+    }
+  }
+}

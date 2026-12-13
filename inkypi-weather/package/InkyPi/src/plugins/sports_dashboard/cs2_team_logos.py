@@ -95,7 +95,8 @@ def enrich_team_logos(plugin, card, settings, now, session, *, allow_network=Tru
         for side in ("a", "b"):
             name = str(event.get(f"team_{side}") or "").strip()
             key = normalized_name(name)
-            if not key or key == "tbd" or safe_logo_url(event.get(f"team_{side}_logo")):
+            if (not key or key == "tbd" or safe_logo_url(event.get(f"team_{side}_logo"))
+                    or safe_logo_url(event.get(f"team_{side}_logo_dark"))):
                 continue
             record = records.get(key)
             valid_until = utc_datetime(record.get("valid_until")) if isinstance(record, Mapping) else None
@@ -103,7 +104,9 @@ def enrich_team_logos(plugin, card, settings, now, session, *, allow_network=Tru
                 if record.get("logo_url"):
                     _apply(event, side, record)
                 continue
-            if not can_fetch or lookups >= MAX_LOOKUPS_PER_REFRESH:
+            # A bundled team mark is available even while an old negative
+            # lookup is cached. Save the bounded searches for missing teams.
+            if not can_fetch or lookups >= MAX_LOOKUPS_PER_REFRESH or plugin._cs2_bundled_team_logo_paths(name):
                 continue
             if client is None:
                 client = HttpClient(session=session, max_attempts=1)

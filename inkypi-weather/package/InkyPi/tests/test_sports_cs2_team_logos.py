@@ -69,6 +69,9 @@ def test_pandascore_night_logo_is_kept_beside_the_day_logo():
     ("Team Vitality", "vitality.png"),
     ("BetBoom Team", "betboom.png"),
     ("Aurora Gaming", "aurora.png"),
+    ("PAPAGAIO CS2.CAM", "papagaio.png"),
+    ("FALCONETA BY ARENAPRO", "la-falconeta.png"),
+    ("Villa San Carlos", "villa-san-carlos-team.png"),
 ])
 def test_bundled_cs2_logos_match_provider_names_never_provider_ids(name, expected):
     names = [Path(path).name for path in SportsDashboard._valve_local_team_logo_candidates(name, 4608, "CS")]
@@ -76,6 +79,33 @@ def test_bundled_cs2_logos_match_provider_names_never_provider_ids(name, expecte
     assert names and names[0] == expected
     assert not any(candidate.startswith("4608") for candidate in names)
     assert all(Path(path).is_file() for path in SportsDashboard._valve_local_team_logo_candidates(name, 4608, "CS"))
+
+
+@pytest.mark.parametrize("name, tag, team_id, filename", [
+    ("PAPAGAIO", "PPG", 139752, "papagaio.png"),
+    ("LA FALCONETA", "LFC", 139754, "la-falconeta.png"),
+    (" Villa San Carlos Team", "VSC", 139753, "villa-san-carlos-team.png"),
+])
+def test_cs2_tournament_marks_render_without_provider_urls(monkeypatch, name, tag, team_id, filename):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    event = {
+        "series": "CS", "source": "PandaScore", "team_b": name, "team_b_tag": tag,
+        "team_b_id": team_id, "team_b_logo": None, "team_b_logo_dark": None,
+    }
+    monkeypatch.setattr(plugin, "_draw_valve_team_badge", lambda *args: pytest.fail("unexpected acronym"))
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *args: pytest.fail("unexpected remote logo"))
+    for palette in (common.DAY_COLORS, common.DEEP_NIGHT_COLORS):
+        token = common._ACTIVE_COLORS.set(palette)
+        try:
+            for size in (40, 17):
+                with Image.new("RGB", (size, size), palette["panel"]) as canvas:
+                    plugin._draw_valve_team_icon(canvas, ImageDraw.Draw(canvas), event, "b", 0, 0, size)
+                    assert len(canvas.getcolors(size * size)) > 1
+        finally:
+            common._ACTIVE_COLORS.reset(token)
+    paths = plugin._valve_local_team_logo_candidates(name, team_id, "CS")
+    assert [Path(path).name for path in paths] == [filename]
+    assert not plugin._valve_local_team_logo_candidates("Unknown Club", team_id, "CS")
 
 
 def test_dota_team_logos_keep_their_numeric_files():
@@ -202,6 +232,20 @@ def test_missing_team_logos_come_from_hltv_once_and_are_cached(monkeypatch, tmp_
 
     assert second["main"]["team_a_logo"] == K27_DAY
     assert sorted(calls) == ["K27", "XMETA"], "found and missing teams are both remembered"
+
+
+def test_bundled_and_dark_only_teams_need_no_search_and_still_render_on_light(monkeypatch, tmp_path):
+    plugin = plugin_at(tmp_path)
+    monkeypatch.setattr(cs2_team_logos, "_search", lambda *args: pytest.fail("usable logo is already available"))
+    uri = "https://cdn.pandascore.co/images/team/image/123/night.png"
+    other = event("Night Only Team", team_a_logo_dark=uri, series="CS")
+    cs2_team_logos.enrich_team_logos(plugin, card_with(event("PAPAGAIO"), other), {}, NOW, SimpleNamespace())
+    seen = []
+    with Image.new("RGBA", (17, 17), "blue") as logo, Image.new("RGB", (17, 17), "white") as panel:
+        monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda url, size: seen.append(url) or logo)
+        plugin._draw_valve_team_icon(panel, ImageDraw.Draw(panel), other, "a", 0, 0, 17)
+        assert seen == [uri]
+        assert panel.getpixel((8, 8)) == (0, 0, 255)
 
 
 def test_team_logo_lookup_honours_the_hltv_setting_and_cache_only_renders(monkeypatch, tmp_path):

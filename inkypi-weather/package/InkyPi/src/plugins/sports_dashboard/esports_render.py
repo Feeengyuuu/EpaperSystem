@@ -942,7 +942,9 @@ class EsportsRenderMixin:
         name = str(event.get(f"team_{side}") or "TBD").strip() or "TBD"
         team_id = event.get(f"team_{side}_id")
         series = str(event.get("series") or "").strip().upper()
-        urls = [night_url, day_url] if sum(COLORS["panel"]) < sum(COLORS["text"]) else [day_url]
+        # Some teams publish only one variant. The panel contrast pass below
+        # also makes a white-on-transparent night mark readable in daylight.
+        urls = [night_url, day_url] if sum(COLORS["panel"]) < sum(COLORS["text"]) else [day_url, night_url]
         logo = None
         for url in dict.fromkeys(url for url in urls if url):
             logo = self._load_team_logo_for_render(url, int(size))
@@ -1070,11 +1072,16 @@ class EsportsRenderMixin:
 
     @staticmethod
     def _cs2_bundled_team_logo_paths(name):
-        filename = SportsDashboard._cs2_bundled_team_logo_index(LOCAL_CS2_TEAM_LOGO_DIR).get(
-            SportsDashboard._cs2_team_key(name)
-        )
-        path = os.path.join(LOCAL_CS2_TEAM_LOGO_DIR, filename) if filename else ""
-        return [path] if path and os.path.isfile(path) else []
+        # Keep tournament entries outside the top-level catalog rebuilt by
+        # download_cs2_team_logos.py. Match the registered name or provider slug.
+        key = SportsDashboard._cs2_team_key(name)
+        for directory in (LOCAL_CS2_TEAM_LOGO_DIR, os.path.join(LOCAL_CS2_TEAM_LOGO_DIR, "tournaments")):
+            filename = SportsDashboard._cs2_bundled_team_logo_index(directory).get(key)
+            if filename:
+                path = os.path.join(directory, filename)
+                if os.path.isfile(path):
+                    return [path]
+        return []
 
     @staticmethod
     def _valve_team_logo_slug(name):
