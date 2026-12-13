@@ -6,7 +6,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from utils.doodle_backdrop import paint_doodles
 from utils.image_badges import draw_image_badge
@@ -21,15 +21,12 @@ from .sale_ends import current_offers
 SIZE = (800, 480)
 LOCAL_ZONE = ZoneInfo("America/Los_Angeles")
 ASSETS = Path(__file__).with_name("assets")
-# The hero card on the left: its Steam header art (460x215, shrunk, never enlarged), then its name,
-# its price row (sale price, struck original, discount block), the reviews and the all-time low by
-# their official marks, and a line of Steam's verdict.
-HERO = (14, 74, 378, 442)
-# The art's top meets the list's first row; the name sits on a baseline a clear gap under the art,
-# the price row just under the name, and the verdict's line centres on the list's last row, so the
-# card and the list start and end together.
-HERO_ART = (14, 74, 378, 246)
-HERO_TITLE_BASELINE, HERO_PRICE = 284, (292, 362)
+# The cover reaches the page edge and occupies the old header and column rules.
+# The title stays inset, aligned with the price and review details below.
+HEADER_RULE_Y, COLUMN_RULE_X = 67, 388
+HERO = (14, HEADER_RULE_Y, 378, 442)
+HERO_ART = (0, HEADER_RULE_Y, COLUMN_RULE_X + 1, 284)
+HERO_PRICE = (292, 362)
 HERO_FACTS_MIDDLE, HERO_NOTE_MIDDLE = 390, 422
 HERO_BADGE_W, HERO_PRICE_SIZE = 112, 64
 # The card's right foot, beside the marks and the verdict: savings, deal rating, when the low was seen.
@@ -46,7 +43,7 @@ LIST_PRICE_W = 62
 # A row's name baseline and its marks' centre, from the row's top.
 ROW_TITLE_BASELINE, ROW_MARKS_MIDDLE = 18, 29
 # Quiet discount doodles (percent tags, snipped price tags, falling arrows, sale stickers) in the
-# badges' green under the hero's text and the list's names and prices; the art keeps the plain page.
+# badges' green under the hero's prices and the list's names and prices.
 DEAL_DOODLES = ASSETS / "doodles" / "deals.png"
 # The official marks' heights: Steam's logo in the header, CheapShark's shark and lettering in the
 # footer, and the review sources' marks in the hero and the rows.
@@ -153,6 +150,39 @@ def _placeholder(draw, box, size):
               anchor="mm")
 
 
+def _hero_background(cover, width, height):
+    """Keep both ends of a wide Steam header, including any lettering."""
+    if cover is None:
+        panel = Image.new("RGB", (width, height))
+        _placeholder(ImageDraw.Draw(panel), (0, 0, width, height), 30)
+        return panel
+    art_height = max(1, round(width * cover.height / cover.width))
+    if art_height >= height:
+        return ImageOps.fit(cover, (width, height), Image.Resampling.LANCZOS).convert("RGB")
+
+    # Blend just the bottom colours into the extra space, so no second copy
+    # of a logo shows through the fade on a short banner.
+    banner = cover.resize((width, art_height), Image.Resampling.LANCZOS).convert("RGB")
+    blend = min(14, art_height)
+    edge = banner.crop((0, art_height - blend, width, art_height))
+    panel = edge.filter(ImageFilter.GaussianBlur(8)).resize((width, height))
+    mask = Image.new("L", banner.size, 255)
+    mask.paste(ImageOps.flip(Image.linear_gradient("L")).resize((width, blend)), (0, art_height - blend))
+    panel.paste(banner, (0, 0), mask)
+    return panel
+
+
+def _hero_art(image, cover):
+    left, top, right, bottom = HERO_ART
+    width, height = right - left, bottom - top
+    panel = _hero_background(cover, width, height)
+    # A smoothstep fade only in the lower half keeps the title readable on bright art.
+    gradient = Image.linear_gradient("L").point(lambda v: round(232 * (v / 255) ** 2 * (3 - 2 * v / 255)))
+    shade = gradient.resize((width, 110))
+    panel.paste((4, 9, 13), (0, height - shade.height, width, height), shade)
+    image.paste(panel, (left, top))
+
+
 def _chip(draw, x, middle, label, fill, font, height, ink="white"):
     """A small solid chip with ``label`` centred in it, its left edge at ``x``; the x after it."""
     width = round(font.getlength(label)) + 2 * max(4, height // 3)
@@ -243,7 +273,7 @@ def _header(image, draw, now, ink, night):
     date = now.strftime("%m.%d")
     date_font = _font(31, True)
     draw.text((785 - date_font.getlength(date), 19), date, font=date_font, fill=ink, anchor="lt")
-    draw.line((14, 67, 785, 67), fill=ink, width=2)
+    draw.line((14, HEADER_RULE_Y, 785, HEADER_RULE_Y), fill=ink, width=2)
 
 
 def _price_row(image, draw, price_tags, deal, box, *, badge_w, original_size, badge_size, muted, stacked,
@@ -337,13 +367,12 @@ def _aside(image, draw, deal, right, ink, muted, mode="day", now=None):
 
 def _hero(image, draw, deal, cover, price_tags, mode, ink, muted, now=None):
     left, _top, right, _bottom = HERO
-    art = _fit_art(image, cover, HERO_ART)
-    if art is None:
-        art = (HERO_ART[0], HERO_ART[1] + 20, HERO_ART[2], HERO_ART[3] - 20)
-        _placeholder(draw, art, 30)
+    _hero_art(image, cover)
     name = deal.get("title_zh") or deal["title"]
-    line, title_font = _one_line(name, right - left, 28, 18)
-    draw.text((left, HERO_TITLE_BASELINE), line, font=title_font, fill=ink, anchor="ls")
+    text_width = right - left
+    line, title_font = _one_line(name, text_width, 30, 18)
+    title_at = (left, HERO_ART[3] - 12)
+    draw.text(title_at, line, font=title_font, fill="white", anchor="lb")
     facts = _price_row(image, draw, price_tags, deal, (left, HERO_PRICE[0], right, HERO_PRICE[1]),
                        badge_w=HERO_BADGE_W, original_size=20, badge_size=40, muted=muted, stacked=False,
                        price_size=HERO_PRICE_SIZE)
@@ -355,8 +384,8 @@ def _hero(image, draw, deal, cover, price_tags, mode, ink, muted, now=None):
                    now=now)
     note = _verdict(image, draw, deal, left, HERO_NOTE_MIDDLE, HERO_ASIDE_LEFT - 8,
                     ink if mode == "night" else None, muted)
-    return {"role": "hero", "title": deal["title"], "lines": [line], "text_width": right - left,
-            "title_widths": [title_font.getlength(line)], "box": HERO, "art_rect": art, "marks": marks,
+    return {"role": "hero", "title": deal["title"], "lines": [line], "text_width": text_width,
+            "title_widths": [title_font.getlength(line)], "box": HERO, "art_rect": HERO_ART, "marks": marks,
             "note": note, "aside": aside, **facts}
 
 
@@ -415,7 +444,7 @@ def render_page(snapshot, covers, *, dimensions=SIZE, theme=None, now=None):
             top = LIST_TOP + position * ROW_PITCH
             layout.append(_row(image, draw, deal, position + 2, top, covers.get(deal["game_id"]), price_tags,
                                mode, ink, muted, now))
-        draw.line((388, 72, 388, 440), fill=ink, width=1)
+        draw.line((COLUMN_RULE_X, HERO_ART[3], COLUMN_RULE_X, 440), fill=ink, width=1)
         for position in range(1, len(others)):
             y = LIST_TOP + position * ROW_PITCH - 1
             draw.line((LIST_LEFT, y, LIST_RIGHT, y), fill=muted, width=1)

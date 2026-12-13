@@ -1,8 +1,8 @@
 # Game Deals
 
-Displays up to ten currently discounted US Steam offers, five per column, with USD
-prices provided by CheapShark. This is a dynamic deal-rating feed, not a personalised wishlist.
-Prices and availability can change before the next scheduled fetch.
+Displays up to ten US Steam offers with USD prices from CheapShark. The featured
+deal fills the left column. Up to nine other deals appear in source order on the
+right. Prices and availability can change before the next scheduled fetch.
 
 - Source: `https://www.cheapshark.com/api/1.0/deals` with `storeID=1`, `onSale=1`,
   `pageSize=20`, `sortBy=Deal Rating`.
@@ -12,18 +12,16 @@ Prices and availability can change before the next scheduled fetch.
   of local backoff. No store redirect is followed by the device.
 - Official destination URLs use CheapShark's required `/redirect?dealID=...`
   form, retained in the data cache. There is no QR dependency on the display.
-- Each capsule carries small solid marks: Metacritic's score at its foot's left
-  (green from 75, yellow from 50, red below) and Steam's review share with a
-  thumb at its right (cobalt from 70%, amber from 40%, crimson below), both from
-  the `/deals` row (`metacriticScore`, `steamRatingText/Percent/Count`); at its
-  top left the all-time low: crimson 史低 at or under it, 近史低 within 10%,
-  else a graphite "史低 $x.xx" (曾免费 when it was once given away). The low is
+- The featured offer shows its review and price history marks below the price.
+  Each ranked row shows them beneath its title as space permits. Metacritic's
+  score and Steam's positive review share come from the `/deals` row. A red
+  badge indicates 史低 at or below the low or 近史低 within 10% of it. A graphite
+  badge shows the historical price or 曾免费 for a past giveaway. The low is
   `cheapestPriceEver` across every store CheapShark tracks, from one keyless
   `/games?ids=` request per offer refresh (about 1.2 KB per offer). Store names
   come from `/stores` (about 6 KB, kept 30 days in `stores.json`, retried after
   six hours on failure), so `store_name` is never "商店 N" for a known store.
-  Missing values hide their mark; either lookup failing only drops the marks;
-  capsules narrower than 100 px carry none.
+  Missing data only hides the affected marks.
 - Titles use Steam's Simplified Chinese store name when one exists. After each
   successful offer fetch, one keyless `IStoreBrowseService/GetItems` request
   (`language=schinese`, `country_code=US`) looks up the offers' `steamAppID`s.
@@ -31,9 +29,8 @@ Prices and availability can change before the next scheduled fetch.
   unlisted apps and offers without an app ID keep the English CheapShark title.
   Trademark signs are dropped. Found and absent names are cached for 30 days in
   `names-schinese.json` (at most 200 apps); a failed lookup only skips the
-  overlay and never fails the offer refresh. Covers, prices and badges are
-  unchanged; the existing title-plus-price centring can move the price row by
-  a pixel or two when the title font size changes.
+  overlay and never fails the offer refresh. Titles shrink to fit one line,
+  then use an ellipsis. Changing the title leaves prices and badges in place.
 
 Register the playlist instance with `refresh.interval=7200`,
 `settings.storeScope="steam"`, `settings.themeMode="auto"`, and
@@ -54,13 +51,12 @@ carry stale/local-fallback provenance and cannot replace the last-good image or
 claim a successful provider refresh.
 
 Covers use approved HTTPS Steam/CheapShark hosts, no redirects, a 512 KiB byte
-limit and at most 1024 by 1024 decoded pixels. Saved thumbnails are at most
-320 by 180. The display preserves each complete cover at its original aspect
-ratio, only shrinking it when needed to fit the 150 by 62 artwork column (a 231 by 87
-Steam capsule becomes 150 by 56). Each row keeps the title on one line (shrunk, then
-ellipsised) with the sale price, struck original price and discount badge beneath it. Smaller sources
-are never enlarged; uncovered space uses the page background with no added frame
-or black padding. Versioned cover keys replace earlier smaller
-thumbnails on the next data refresh. The media namespace retains at most
-4 MiB/48 files for 14 days.
+limit and at most 1024 by 1024 decoded pixels. The featured deal uses the Steam
+header (up to 460 by 215), falling back to its thumbnail. The art spans 389 by
+217 pixels from the left edge through the column divider. Wide banners keep both
+ends, with the bottom colours extended into a dark fade under the white title.
+The horizontal rule remains above the ranked list and the vertical rule resumes
+below the art. Ranked thumbnails (cached at up to 320 by 180) fit within 84 by 32
+pixels without cropping or enlargement. The media namespace retains at most
+4 MiB or 48 files for 14 days.
 Rendering is Pillow-only at the installed screen's 800 by 480 resolution.

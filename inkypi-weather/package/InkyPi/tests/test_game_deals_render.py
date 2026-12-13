@@ -79,11 +79,15 @@ def test_chinese_store_name_replaces_only_the_title_line():
     assert lines[english[0]["title"]] == "巫师2：国王刺客 加强版"
     assert lines[english[2]["title"]] == "无尽传奇2"
     assert all(max(card["title_widths"]) <= card["text_width"] for card in layout)
-    # The art and the price columns stay where they were; only the name changes.
+    # Only the lower part of the hero art carries the name. Thumbnails never do.
     for card, before in zip(layout, plain.info["game_deals_layout"]):
         assert card["box"] == before["box"] and card["art_rect"] == before["art_rect"]
         assert card["badge_left"] == before["badge_left"]
-        assert ImageChops.difference(named.crop(card["art_rect"]), plain.crop(card["art_rect"])).getbbox() is None
+        left, top, right, bottom = card["art_rect"]
+        if card["role"] == "hero":
+            bottom -= 50
+        area = left, top, right, bottom
+        assert ImageChops.difference(named.crop(area), plain.crop(area)).getbbox() is None
 
 
 def test_the_best_value_leads_and_the_other_nine_are_ranked_down_the_right():
@@ -118,29 +122,56 @@ def test_empty_and_unavailable_have_different_messages_and_no_invented_cards():
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_wide_cover_is_complete_proportional_and_surrounded_by_page_background(mode):
-    # Edge colors prove the complete 6:1 source survives; the square detects stretch.
+def test_wide_hero_keeps_both_edges_and_proportions_without_rules_on_top_or_right(mode):
+    # Edge colours prove the entire width survives. The square detects stretch.
     cover = Image.new("RGB", (600, 100), (0, 0, 255))
     source = ImageDraw.Draw(cover)
     source.rectangle((0, 0, 39, 99), fill=(0, 255, 0))
-    source.rectangle((250, 0, 349, 99), fill=(255, 0, 0))
+    source.rectangle((270, 20, 329, 79), fill=(255, 0, 0))
     source.rectangle((560, 0, 599, 99), fill=(255, 255, 0))
     snapshot = DealSnapshot(offers()[:1], NOW, "live", "steam")
     result = render_page(snapshot, {"0": cover}, theme={"mode": mode}, now=NOW)
-    frame = result.crop(HERO_ART)
-    background = result.getpixel((0, 0))
-    visible = ImageChops.difference(frame, Image.new("RGB", frame.size, background)).getbbox()
-    # The hero's art spans its card's width, its height following the source's ratio, centred.
-    assert visible[0] == 0 and visible[2] == frame.width
-    assert abs((visible[2] - visible[0]) / (visible[3] - visible[1]) - 6) < 0.2
-    artwork = frame.crop(visible)
-    assert artwork.getpixel((0, artwork.height // 2)) == (0, 255, 0)
-    assert artwork.getpixel((artwork.width - 1, artwork.height // 2)) == (255, 255, 0)
+    assert HERO_ART == (0, 67, 389, 284)
+    # The header rule remains intact above the ranked list, right up to the art.
+    ink = (250, 250, 240) if mode == "night" else (8, 12, 10)
+    assert result.crop((389, 67, 786, 69)).getcolors() == [(397 * 2, ink)]
+    artwork = result.crop(HERO_ART)
+    assert artwork.getpixel((0, 0)) == (0, 255, 0)
+    assert artwork.getpixel((artwork.width - 1, 0)) == (255, 255, 0)
+    assert result.getpixel((388, 105)) == (255, 255, 0)
+    assert result.getpixel((388, 320)) == ink
     # Subtract green so the yellow right edge does not count as the red square.
     mask = ImageChops.subtract(artwork.getchannel("R"), artwork.getchannel("G")).point(
         lambda value: 255 if value > 200 else 0)
     left, top, right, bottom = mask.getbbox()
     assert abs((right - left) - (bottom - top)) <= 2
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("size", [(460, 215), (231, 87), (140, 220), None])
+def test_feature_title_is_white_on_the_bottom_fade_and_clear_of_prices(mode, size):
+    deal = offers()[0]
+    covers = {"0": Image.new("RGB", size, "white")} if size else {}
+
+    def page(title):
+        snapshot = DealSnapshot((dict(deal, title=title), offers()[1]), NOW, "live", "steam")
+        return render_page(snapshot, covers, theme={"mode": mode}, now=NOW)
+
+    plain = page("")
+    named = page("王牌与冒险")
+    hero = named.info["game_deals_layout"][0]
+    assert hero["art_rect"] == HERO_ART
+    left, top, right, bottom = ImageChops.difference(named, plain).getbbox()
+    assert 10 <= left < right <= hero["box"][2]
+    assert HERO_ART[3] - 50 <= top < bottom <= HERO_ART[3] - 10 < hero["price_tag_box"][1]
+    assert (255, 255, 255) in set(named.crop((left, top, right, bottom)).get_flattened_data())
+    assert plain.crop((left, top, right, bottom)).convert("L").getextrema()[1] < 120
+    if size:
+        frame = plain.crop(HERO_ART)
+        edge = [frame.getpixel((0, y))[0] for y in range(frame.height)]
+        assert edge[:90] == [255] * 90
+        assert edge[-1] < 35 and all(0 <= a - b <= 4 for a, b in zip(edge, edge[1:]))
+        assert covers["0"].getcolors() == [(size[0] * size[1], (255, 255, 255))]
 
 
 def _thumb_frame(result, row):
@@ -275,9 +306,11 @@ def test_reviews_and_all_time_low_are_named_by_their_marks_beside_the_offer(mode
     assert hero["aside"][0] == ("saved", "立省 $297.00")
     assert second["marks"] == [("low", "史低 $1.49"), ("metacritic", "62"), ("steam_rating", "55%")]
     assert third["marks"] == []
-    # The art keeps its own pixels: no mark is drawn on it any more.
+    # The upper corners remain clear of badges. Only the lower area is shaded.
     left, top, right, bottom = hero["art_rect"]
-    assert {page.getpixel((x, y)) for x in (left + 3, right - 3) for y in (top + 3, bottom - 3)} == {(120, 120, 120)}
+    for x in (left + 3, right - 3):
+        assert page.getpixel((x, top + 3)) == (120, 120, 120)
+        assert max(page.getpixel((x, bottom - 3))) < 40
     # Metacritic's yellow roundel names the score in the second offer's row; the figures sit on the
     # page with no coloured chip (only the all-time low keeps one).
     row = second["box"]
