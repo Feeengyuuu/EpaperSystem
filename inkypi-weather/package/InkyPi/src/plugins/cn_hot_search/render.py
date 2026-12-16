@@ -21,6 +21,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
+from plugins.base_plugin.source_book import STALE_CACHE, UNAVAILABLE, parse_utc
 from utils.doodle_backdrop import paint_doodles
 from utils.flat_icons import draw_icon
 from utils.image_badges import draw_image_badge
@@ -549,6 +550,19 @@ def _row(canvas, box, y0, row_h, *, picture, tint, rank, title, move, meta):
     meta(text_x, y0 + row_h - 12, right - 8)
 
 
+def _platform_note(platform, payload, now):
+    reading = payload.get(platform) or {}
+    if reading.get("state") == UNAVAILABLE:
+        return "暂不可用"
+    if reading.get("state") != STALE_CACHE:
+        return NOTES[platform]
+    fetched = parse_utc(reading.get("fetched_at"))
+    if fetched is None:
+        return "缓存"
+    local = fetched.astimezone(now.tzinfo)
+    return f"缓存 {local:%H:%M}" if local.date() == now.date() else f"缓存 {local:%m/%d %H:%M}"
+
+
 def _platform_card(canvas, box, platform, payload, images, marks, now):
     left, top, right, bottom = box
     rows = ((payload.get("lists") or {}).get(platform) or [])[:ROWS_SHOWN]
@@ -557,7 +571,7 @@ def _platform_card(canvas, box, platform, payload, images, marks, now):
 
     def title(middle):
         _paste_logo(canvas, platform, left + 9, middle)
-        canvas.text((right - 9, middle), NOTES[platform], 10, "muted", anchor="rm", bold=False)
+        canvas.text((right - 9, middle), _platform_note(platform, payload, now), 10, "muted", anchor="rm", bold=False)
 
     row_top, row_h = _frame(canvas, box, BRANDS[platform], title, platform)
     if not rows:

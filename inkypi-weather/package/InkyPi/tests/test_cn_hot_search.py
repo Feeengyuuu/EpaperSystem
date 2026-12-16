@@ -181,6 +181,45 @@ def test_page_renders_without_pictures_in_both_grids(mode, weibo):
     assert image.getbbox() is not None
 
 
+@pytest.mark.parametrize("weibo", [True, False])
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_only_the_stale_list_swaps_its_live_claim_for_the_local_fetch_time(monkeypatch, weibo, mode):
+    from plugins.cn_hot_search import render
+
+    lists = {name: [{"rank": 1, "title": name}] for name in sources.PLATFORMS}
+    if weibo:
+        lists["weibo"] = [{"rank": 1, "title": "微博"}]
+    payload = {
+        "lists": lists, "topics": [], "history": {},
+        "baidu": {"state": "stale_cache", "fetched_at": "2026-10-29T03:10:00Z"},
+        "zhihu": {"state": "fresh_cache", "fetched_at": "2026-10-29T04:25:00Z"},
+    }
+    drawn = []
+    original = render.PageCanvas.text
+
+    def capture(self, xy, text, *args, **kwargs):
+        drawn.append(str(text))
+        return original(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(render.PageCanvas, "text", capture)
+    with render_page((800, 480), payload, {"_inkypi_theme": {"mode": mode}}, NOW, {}):
+        assert drawn.count("缓存 20:10") == 1
+        assert "实时热搜" not in drawn
+        assert "知乎热榜" in drawn
+
+
+def test_a_list_crossing_midnight_keeps_the_date_and_an_unknown_age_is_never_live():
+    from plugins.cn_hot_search.render import _platform_note
+
+    def note(state, stamp):
+        return _platform_note("baidu", {"baidu": {"state": state, "fetched_at": stamp}}, NOW)
+
+    assert note("stale_cache", "2026-10-28T06:50:00Z") == "缓存 10/27 23:50"
+    assert note("stale_cache", "broken") == "缓存"
+    assert note("unavailable", None) == "暂不可用"
+    assert note("fresh_cache", None) == note("live", None) == "实时热搜"
+
+
 def test_an_entry_without_a_picture_shows_an_illustration_of_its_topic():
     from plugins.cn_hot_search import topic_art
 
