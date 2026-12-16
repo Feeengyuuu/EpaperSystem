@@ -1427,8 +1427,12 @@ def _decode_media_blob(*, blob_path: Path, photo_size: tuple[int, int]) -> Image
                     "APOD decoded memory exceeds the safe limit"
                 )
             image.load()
-            decoded = image.copy()
             exif = image.getexif()
+            # For static JPEG and PNG the decoder already released its file.
+            # The caller owns the loaded pixels and closes them after rendering.
+            if image.format in {"JPEG", "PNG"} and not getattr(image, "is_animated", False) and image.fp is None:
+                return image
+            decoded = image.copy()
             if exif:
                 decoded.info["exif"] = exif.tobytes()
         return decoded

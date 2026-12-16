@@ -2355,6 +2355,68 @@ def test_apod_page_cover_crop_is_centered_and_every_photo_edge_is_content(
     )
 
 
+@pytest.mark.parametrize("mode", ["RGB", "RGBA", "L"])
+@pytest.mark.parametrize("orientation", [None, 1, 2, 5, 6, 8])
+def test_fit_photo_preserves_the_original_and_never_copies_an_unrotated_rgb_frame(monkeypatch, mode, orientation):
+    page = _apod_page_module()
+    with _quadrant_image((760, 544)).convert(mode) as source:
+        if orientation is not None:
+            source.getexif()[274] = orientation
+        before = source.tobytes()
+        expected = ImageOps.fit(ImageOps.exif_transpose(source).convert("RGB"), (580, 415), Image.Resampling.LANCZOS)
+        if mode == "RGB" and orientation in (None, 1):
+            def unexpected(*args, **kwargs):
+                pytest.fail("redundant full-resolution RGB copy")
+
+            monkeypatch.setattr(source, "convert", unexpected)
+            monkeypatch.setattr(source, "copy", unexpected)
+        with page.fit_photo(source, (580, 415)) as actual:
+            assert actual.tobytes() == expected.tobytes()
+        assert source.tobytes() == before and source.getexif().get(274) == orientation
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+def test_apod_loaded_single_image_owns_pixels_without_copying_the_frame(tmp_path, monkeypatch, fmt):
+    blob = tmp_path / "media"
+    raw = BytesIO()
+    with _quadrant_image((960, 640)) as image:
+        exif = image.getexif()
+        exif[274] = 6
+        image.save(raw, fmt, exif=exif)
+    blob.write_bytes(raw.getvalue())
+    with Image.open(BytesIO(raw.getvalue())) as ref:
+        expected = ref.tobytes()
+    real_copy = Image.Image.copy
+
+    def checked_copy(self):
+        if self.size == (960, 640):
+            pytest.fail("full APOD source copied after single-frame decode")
+        return real_copy(self)
+
+    monkeypatch.setattr(Image.Image, "copy", checked_copy)
+    decoded = apod_module._decode_media_blob(blob_path=blob, photo_size=(580, 415))
+    try:
+        # Moving the media should not invalidate the returned pixels or keep the file locked.
+        blob.rename(tmp_path / "rotated-away")
+        assert decoded.tobytes() == expected
+        assert decoded.getexif().get(274) == 6
+    finally:
+        decoded.close()
+
+
+def test_apod_animated_png_is_detached_as_one_frame(tmp_path):
+    blob = tmp_path / "animated.png"
+    with Image.new("RGB", (640, 480), "red") as first, Image.new("RGB", (640, 480), "blue") as last:
+        first.save(blob, format="PNG", save_all=True, append_images=[last])
+    decoded = apod_module._decode_media_blob(blob_path=blob, photo_size=(580, 415))
+    try:
+        blob.rename(tmp_path / "stored.png")
+        assert not getattr(decoded, "is_animated", False)
+        assert decoded.getpixel((50, 50)) == (255, 0, 0)
+    finally:
+        decoded.close()
+
+
 def test_apod_page_photo_fades_into_the_panel_and_darkens_under_the_caption():
     page = _apod_page_module()
     source = Image.new("RGB", (960, 640), PHOTO_BLUE)

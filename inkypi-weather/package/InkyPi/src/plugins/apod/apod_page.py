@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -220,13 +221,22 @@ def _measurement_signature(
 def fit_photo(source: Image.Image, photo_size: tuple[int, int]) -> Image.Image:
     """Apply EXIF orientation and one centered cover crop with no letterboxing."""
 
-    transposed = ImageOps.exif_transpose(source)
-    return ImageOps.fit(
-        transposed.convert("RGB"),
-        photo_size,
-        method=Image.Resampling.LANCZOS,
-        centering=(0.5, 0.5),
-    )
+    # Work on the caller's pixels until rotation or a mode conversion really
+    # needs a separate buffer. fit() always returns its own image.
+    with ExitStack() as stack:
+        photo = source
+        if source.getexif().get(274) in (2, 3, 4, 5, 6, 7, 8):
+            photo = ImageOps.exif_transpose(source)
+            stack.callback(photo.close)
+        if photo.mode != "RGB":
+            photo = photo.convert("RGB")
+            stack.callback(photo.close)
+        return ImageOps.fit(
+            photo,
+            photo_size,
+            method=Image.Resampling.LANCZOS,
+            centering=(0.5, 0.5),
+        )
 
 
 def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont:
