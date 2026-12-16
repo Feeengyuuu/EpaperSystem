@@ -225,10 +225,12 @@ def _steam_charts_offline_and_out_of_the_checkout(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _collect_new_scratch_entries(request):
-    """Queue whatever a test adds under the known scratch roots for teardown cleanup."""
+    """Discover scratch entries created by module-specific test helpers."""
 
     roots = request.config.stash.get(_KNOWN_ROOTS, (TEST_TMP_ROOT,))
-    before = {root: child_names(root) for root in roots}
+    # tmp_path registers its own directory. A sibling created during this
+    # test can belong to another pytest process still using its caches.
+    before = {root: child_names(root) for root in roots if root != TEST_TMP_ROOT}
     yield
     created = request.node.stash.setdefault(_SCRATCH_PATHS, [])
     for root, existing in before.items():

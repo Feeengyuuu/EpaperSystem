@@ -2,7 +2,9 @@ import os
 import shutil
 import stat
 import time
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 import pytest
@@ -118,11 +120,20 @@ def test_dirty_runtime_store_is_flushed_before_its_directory_is_deleted(tmp_path
     _CREATED["dirty_store"] = store
 
 
-def test_tmp_path_and_module_scratch_are_created_inside_project_scratch(tmp_path):
+@pytest.fixture(scope="module")
+def concurrent_run():
+    # Keep a sibling fixture alive across the teardown checked by the next test.
+    with ExitStack() as stack:
+        yield stack
+
+
+def test_tmp_path_and_module_scratch_are_created_inside_project_scratch(tmp_path, concurrent_run):
     module_dir = TEST_STATE_ROOT / "created-by-passing-test"
     module_dir.mkdir(parents=True)
     (module_dir / "state.json").write_text("{}", encoding="utf-8")
-    _CREATED.update(tmp_path=tmp_path, module_dir=module_dir)
+    peer = Path(concurrent_run.enter_context(TemporaryDirectory(dir=tmp_path.parent)))
+    (peer / "frame.png").write_bytes(b"other session")
+    _CREATED.update(tmp_path=tmp_path, module_dir=module_dir, peer=peer)
 
     assert is_scratch_path(tmp_path)
     assert is_scratch_path(module_dir)
@@ -133,6 +144,7 @@ def test_passing_test_scratch_was_removed_at_teardown():
         pytest.skip("checks the earlier tests in file order")
 
     assert not _CREATED["tmp_path"].exists()
+    assert (_CREATED["peer"] / "frame.png").read_bytes() == b"other session"
     assert not _CREATED["module_dir"].exists()
     assert TEST_STATE_ROOT.is_dir()
     assert not _CREATED["patched_tmp_path"].exists()
