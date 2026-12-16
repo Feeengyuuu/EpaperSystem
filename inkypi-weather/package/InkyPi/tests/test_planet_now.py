@@ -2,6 +2,7 @@
 
 import io
 import sys
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -75,8 +76,9 @@ def test_goes_crops_the_validated_sector_before_making_an_independent_image(monk
     with crop:
         expected = sources.encode_jpeg(crop)
 
-    def fetch(url, context, *, max_bytes):
-        assert url == sources.GOES_URL and len(body) <= max_bytes
+    def fetch(method, url, *, max_bytes, **kwargs):
+        assert method == "GET" and url == sources.GOES_URL and len(body) <= max_bytes
+        assert kwargs["timeout"] == (3, 6) and not kwargs["allow_redirects"]
         return SimpleNamespace(data=body, headers={"Last-Modified": "Sun, 06 Sep 2026 12:15:00 GMT"})
 
     copy = Image.Image.copy
@@ -85,9 +87,12 @@ def test_goes_crops_the_validated_sector_before_making_an_independent_image(monk
         assert self.size != (2400, 2400), "duplicated the entire GOES sector"
         return copy(self)
 
-    monkeypatch.setattr(sources, "_bytes", fetch)
+    from runtime.refresh_contracts import TaskContext
+    context = TaskContext.never_cancelled(deadline_monotonic=15, clock=lambda: 0)
+    client = SimpleNamespace(request_bytes=fetch)
+    monkeypatch.setattr(sources, "create_single_attempt_http_client", lambda: nullcontext(client))
     monkeypatch.setattr(Image.Image, "copy", checked_copy)
-    assert sources.fetch_goes(None, now=datetime(2026, 9, 6, 12, 23, tzinfo=timezone.utc)) == {
+    assert sources.fetch_goes(context, now=datetime(2026, 9, 6, 12, 23, tzinfo=timezone.utc)) == {
         "image": expected, "home": list(home), "taken_at": "2026-09-06T12:15:00+00:00",
     }
 
@@ -350,6 +355,68 @@ def test_the_whole_earth_is_cut_from_the_black_of_space():
     assert render._earth_disc(None, 62) is None
 
 
+@pytest.mark.parametrize("failed", ["timeout", "stall", "cancel", "short", "overrun"])
+def test_goes_saves_time_for_infrared_but_cannot_outlive_the_parent(monkeypatch, failed):
+    from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
+    from utils.http_client import HttpClientError
+
+    clock = [0.0]
+    duration = 7 if failed == "short" else 15
+    parent = TaskContext.never_cancelled(deadline_monotonic=duration, clock=lambda: clock[0])
+    spans = []
+
+    def primary(context, now):
+        assert context.cancel_event is parent.cancel_event
+        spans.append(("primary", context.deadline_monotonic))
+        if failed == "cancel":
+            parent.cancel_event.set()
+        if failed == "overrun":
+            clock[0] = duration
+        elif failed in {"stall", "short"}:
+            clock[0] = context.deadline_monotonic
+        context.raise_if_cancelled()
+        raise HttpClientError("timed out")
+
+    def alternate(context, now):
+        assert context is parent
+        spans.append(("fallback", context.remaining_seconds()))
+        return {"product": "infrared"}
+
+    monkeypatch.setattr(sources, "_goes_geocolor", primary)
+    monkeypatch.setattr(sources, "_goes_infrared", alternate)
+    if failed in {"timeout", "stall"}:
+        assert sources.fetch_goes(parent)["product"] == "infrared"
+        assert spans == [("primary", 10), ("fallback", 5 if failed == "stall" else 15)]
+    else:
+        with pytest.raises(TaskCancelled if failed == "cancel" else TaskDeadlineExceeded):
+            sources.fetch_goes(parent)
+        assert spans == [("primary", 7 if failed == "short" else 10)]
+
+
+@pytest.mark.parametrize("feed", ["primary", "fallback"])
+@pytest.mark.parametrize("outcome", ["cancelled", "expired"])
+def test_goes_cannot_publish_when_the_parent_stops_during_decoding(monkeypatch, feed, outcome):
+    from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
+
+    clock = [0.0]
+    parent = TaskContext.never_cancelled(deadline_monotonic=15, clock=lambda: clock[0])
+
+    def decoded(context, now):
+        if outcome == "cancelled":
+            context.cancel_event.set()
+        else:
+            clock[0] = 15
+        return {"image": "already decoded"}
+
+    def down(*_args):
+        raise ValueError("missing image")
+
+    monkeypatch.setattr(sources, "_goes_geocolor", decoded if feed == "primary" else down)
+    monkeypatch.setattr(sources, "_goes_infrared", decoded)
+    with pytest.raises(TaskCancelled if outcome == "cancelled" else TaskDeadlineExceeded):
+        sources.fetch_goes(parent)
+
+
 def _infrared_fixture(monkeypatch, *, time="2026-12-16T15:13:00Z", problem=None, budget=15):
     from types import SimpleNamespace
     from runtime.refresh_contracts import TaskContext
@@ -374,8 +441,9 @@ def _infrared_fixture(monkeypatch, *, time="2026-12-16T15:13:00Z", problem=None,
         tile.save(picture, format="PNG")
 
     def request(method, url, **kwargs):
-        assert method == "GET" and kwargs["context"] is context
+        assert method == "GET" and kwargs["context"].cancel_event is context.cancel_event
         if url == sources.GOES_URL:
+            assert kwargs["context"].deadline_monotonic == (budget - 5 if budget >= 10 else budget)
             calls.append("GeoColor")
             if problem == "stale":
                 return SimpleNamespace(data=b"", headers={"Last-Modified": "Wed, 16 Dec 2026 10:00:00 GMT"})
@@ -383,6 +451,7 @@ def _infrared_fixture(monkeypatch, *, time="2026-12-16T15:13:00Z", problem=None,
                 context.cancel_event.set()
             raise HttpStatusError("GET", url, 502)
         assert url == "https://nowcoast.noaa.gov/geoserver/satellite/ows"
+        assert kwargs["context"] is context
         params = kwargs["params"]
         assert not kwargs["allow_redirects"]
         calls.append(params["REQUEST"])
@@ -395,7 +464,9 @@ def _infrared_fixture(monkeypatch, *, time="2026-12-16T15:13:00Z", problem=None,
         assert kwargs["max_bytes"] <= 1024 * 1024
         return SimpleNamespace(data=picture.getvalue())
 
-    monkeypatch.setattr(sources, "get_http_client", lambda: SimpleNamespace(request_bytes=request))
+    client = SimpleNamespace(request_bytes=request)
+    monkeypatch.setattr(sources, "get_http_client", lambda: client)
+    monkeypatch.setattr(sources, "create_single_attempt_http_client", lambda: nullcontext(client))
     return context, now, calls
 
 

@@ -25,8 +25,9 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageOps
 
-from runtime.refresh_contracts import TaskCancelled
-from utils.http_client import HttpClientError, HttpStatusError, get_http_client
+from plugins.base_plugin.source_book import primary_source_context
+from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
+from utils.http_client import HttpClientError, HttpStatusError, create_single_attempt_http_client, get_http_client
 from utils.safe_image import ImageLimits, safe_image_view, safe_open_base64_image, safe_open_image
 
 logger = logging.getLogger(__name__)
@@ -425,7 +426,12 @@ def _goes_infrared(context, now):
 
 
 def _goes_geocolor(context, now):
-    response = _bytes(GOES_URL, context, max_bytes=_GOES_LIMITS.max_bytes)
+    with create_single_attempt_http_client() as client:
+        response = client.request_bytes(
+            "GET", GOES_URL, context=context, timeout=(3, 6), max_bytes=_GOES_LIMITS.max_bytes,
+            headers={"User-Agent": USER_AGENT}, allow_redirects=False,
+        )
+    context.raise_if_cancelled()
     stamp = response.headers.get("Last-Modified") or response.headers.get("last-modified") or ""
     taken = datetime.strptime(stamp, "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=timezone.utc)
     _check_goes_time(taken, now)
@@ -439,17 +445,20 @@ def _goes_geocolor(context, now):
 
 def fetch_goes(context, *, now=None):
     now = now or datetime.now(timezone.utc)
+    primary = primary_source_context(context, reserve_seconds=5)
     try:
-        return _goes_geocolor(context, now)
-    except TaskCancelled:
-        raise
-    except (HttpClientError, ValueError, OSError) as exc:
+        product = _goes_geocolor(primary, now)
+    except (TaskDeadlineExceeded, HttpClientError, ValueError, OSError) as exc:
+        # Only the primary may have exhausted its slice. Cancellation and the
+        # overall feed deadline still abort both requests.
         context.raise_if_cancelled()
         if context.remaining_seconds() < 4:
             raise
         reason = f"HTTP {exc.status}" if isinstance(exc, HttpStatusError) else type(exc).__name__
         logger.info("GOES GeoColor unavailable (%s), trying NOAA nowCOAST infrared", reason)
-    return _goes_infrared(context, now)
+        product = _goes_infrared(context, now)
+    context.raise_if_cancelled()
+    return product
 
 
 def valid_goes(data):

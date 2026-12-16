@@ -33,6 +33,14 @@ CLOCK_SKEW_SECONDS = 300
 _UNREAD = object()
 
 
+def primary_source_context(context: TaskContext, *, reserve_seconds: float) -> TaskContext:
+    """Save time for an alternative feed without extending the caller's deadline."""
+    context.raise_if_cancelled()
+    if reserve_seconds <= 0 or context.remaining_seconds() < 2 * reserve_seconds:
+        return context
+    return TaskContext(context.cancel_event, context.deadline_monotonic - reserve_seconds, context.clock)
+
+
 def _is_dict(data):
     return isinstance(data, dict)
 
