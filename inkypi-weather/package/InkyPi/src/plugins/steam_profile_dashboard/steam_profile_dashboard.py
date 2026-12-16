@@ -20,7 +20,6 @@ from PIL import Image, ImageDraw, ImageOps
 from datetime import datetime, timezone
 from xml.etree import ElementTree
 import hashlib
-import html
 import json
 import logging
 import os
@@ -32,7 +31,6 @@ logger = logging.getLogger(__name__)
 STEAM_API_BASE = "https://api.steampowered.com"
 STEAM_PROFILE_ITEM_IMAGE_BASE = "https://shared.akamai.steamstatic.com/community_assets/images/"
 STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
-STEAM_COMMUNITY_BADGES_URL = "https://steamcommunity.com/profiles/{steam_id}/badges/"
 STEAM_COMMUNITY_PROFILE_URL = "https://steamcommunity.com/profiles/{steam_id}/"
 DEFAULT_STEAM_ID = "76561198176386838"
 STEAM_NAME_DISPLAY_VERSION = "zh-store-full-single-fetch-v1"
@@ -77,7 +75,6 @@ STEAM_LEFT_GAME_ITEM_TARGET = 4
 # games of four visible online friends, and room to spare so the friends (drawn last)
 # are never squeezed out by the art drawn before them.
 STEAM_CONSOLE_GAME_ASSET_LIMIT = 16
-STEAM_BADGE_ICON_LIMIT = 48
 OPTIONAL_MEDIA_NEGATIVE_TTL_SECONDS = 6 * 60 * 60
 # The hero game's progress: the owner's achievements (GetPlayerAchievements, with the key, names in
 # Simplified Chinese), how rare each is among all players (keyless) and its latest official
@@ -623,8 +620,8 @@ class SteamProfileDashboard(BasePlugin):
 
         owned_games = owned_data.get("response", {}).get("games", [])
         recent_games = recent_data.get("response", {}).get("games", [])
+        # The sidebar uses the count and XP from GetBadges. No community HTML is needed.
         badges = badges_data.get("response", {})
-        badge_icons = self._fetch_badge_icon_records(steam_id, badges) if badges else []
         bans = self._first(bans_data.get("players", []), {})
 
         spotlight_game = self._spotlight_game(profile, recent_games, owned_games)
@@ -643,7 +640,6 @@ class SteamProfileDashboard(BasePlugin):
             "owned_games": owned_games,
             "recent_games": recent_games,
             "badges": badges,
-            "badge_icons": badge_icons,
             "bans": bans,
             "friends": friends,
             "friend_count": friend_count,
@@ -1099,126 +1095,6 @@ class SteamProfileDashboard(BasePlugin):
         text_w = bbox[2] - bbox[0]
         text_h = bbox[3] - bbox[1]
         draw.text((cx - text_w / 2 - bbox[0], cy - text_h / 2 - bbox[1]), str(text), font=font, fill=fill)
-
-    def _fetch_badge_icon_records(self, steam_id, badges):
-        badge_rows = (badges or {}).get("badges", []) if isinstance(badges, dict) else []
-        if not steam_id or not badge_rows:
-            return []
-
-        try:
-            session = get_http_session()
-            response = session.get(
-                STEAM_COMMUNITY_BADGES_URL.format(steam_id=steam_id),
-                params={"l": "schinese"},
-                timeout=25,
-            )
-            response.raise_for_status()
-            return self._extract_badge_icon_records(response.text, badges)
-        except TaskCancelled:
-            raise
-        except Exception as e:
-            logger.warning(
-                "Steam badge icons unavailable: %s",
-                redact_sensitive_text(e),
-            )
-            return []
-
-    def _extract_badge_icon_records(self, page_html, badges):
-        page_html = str(page_html or "")
-        if not page_html:
-            return []
-
-        owned_appids = {
-            str(badge.get("appid"))
-            for badge in ((badges or {}).get("badges", []) if isinstance(badges, dict) else [])
-            if badge.get("appid")
-        }
-        records = []
-        seen_urls = set()
-        row_pattern = re.compile(
-            r'(<div[^>]+class=["\'][^"\']*\bbadge_row\b[^"\']*["\'][\s\S]*?)(?=<div[^>]+class=["\'][^"\']*\bbadge_row\b[^"\']*["\']|\Z)',
-            re.IGNORECASE,
-        )
-
-        for match in row_pattern.finditer(page_html):
-            fragment = match.group(1)
-            appid = self._badge_row_appid(fragment)
-            if appid and owned_appids and appid not in owned_appids:
-                continue
-            icon_url = self._badge_row_icon_url(fragment)
-            if not icon_url or icon_url in seen_urls:
-                continue
-            seen_urls.add(icon_url)
-            records.append({"appid": appid, "icon_url": icon_url})
-            if len(records) >= STEAM_BADGE_ICON_LIMIT:
-                break
-
-        return records
-
-    def _badge_row_appid(self, fragment):
-        for pattern in (r"/gamecards/(\d+)", r"[?&]appid=(\d+)"):
-            match = re.search(pattern, fragment or "", re.IGNORECASE)
-            if match:
-                return match.group(1)
-        return ""
-
-    def _badge_row_icon_url(self, fragment):
-        icon_blocks = re.findall(
-            r'<div[^>]+class=["\'][^"\']*\bbadge_icon\b[^"\']*["\'][^>]*>[\s\S]*?</div>',
-            fragment or "",
-            flags=re.IGNORECASE,
-        )
-        candidates = []
-        for block in icon_blocks:
-            candidates.extend(self._html_image_sources(block))
-        if not candidates:
-            candidates = self._html_image_sources(fragment)
-
-        for url in candidates:
-            normalized = self._normalize_steam_image_url(url)
-            if self._looks_like_badge_icon_url(normalized):
-                return normalized
-        return ""
-
-    def _html_image_sources(self, fragment):
-        fragment = fragment or ""
-        sources = []
-        for attr in ("src", "data-delayed-image", "data-src", "data-original"):
-            sources.extend(
-                re.findall(
-                    rf'<img\b[^>]*\b{attr}=["\']([^"\']+)["\']',
-                    fragment,
-                    flags=re.IGNORECASE,
-                )
-            )
-        for srcset in re.findall(r'<img\b[^>]*\bsrcset=["\']([^"\']+)["\']', fragment, flags=re.IGNORECASE):
-            for candidate in srcset.split(","):
-                url = candidate.strip().split(" ", 1)[0]
-                if url:
-                    sources.append(url)
-        return sources
-
-    def _normalize_steam_image_url(self, url):
-        url = html.unescape(str(url or "").strip())
-        if url.startswith("//"):
-            url = f"https:{url}"
-        return url if url.startswith(("http://", "https://")) else ""
-
-    def _looks_like_badge_icon_url(self, url):
-        lower = str(url or "").lower()
-        if not lower.startswith(("http://", "https://")):
-            return False
-        if "avatar" in lower:
-            return False
-        return any(token in lower for token in (
-            "/badges/",
-            "/economy/image/",
-            "/public/images/items/",
-            "/community_assets/images/items/",
-            "community_assets/images/items/",
-            "/public/images/badges/",
-            "steamstatic.com/steamcommunity/public/images/",
-        ))
 
     def _cached_profile_media(self, url, path, ttl, mode):
         def fetch():

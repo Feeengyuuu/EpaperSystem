@@ -98,6 +98,42 @@ def test_cache_is_written_compactly_and_replaced_whole(monkeypatch, tmp_path):
     assert [path.name for path in tmp_path.iterdir()] == ["key.json"]
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_badge_count_and_xp_use_only_the_badges_api(monkeypatch, enabled):
+    plugin = _full_refresh_plugin(monkeypatch, [])
+    api = plugin._steam_api
+    calls = []
+    badges = {"player_xp": 1234, "badges": [{"badgeid": 1, "appid": 10}, {"badgeid": 2}]}
+
+    def record(path, key, params):
+        if "GetBadges" in path:
+            calls.append(params)
+            return {"response": badges}
+        return api(path, key, params)
+
+    monkeypatch.setattr(plugin, "_steam_api", record)
+    monkeypatch.setattr(steam_profile_module, "get_http_session", lambda: pytest.fail("unexpected community request"))
+    data = plugin._fetch_dashboard_data("key", "7", dict(SETTINGS, includeBadges=str(enabled).lower()))
+
+    assert calls == ([{"steamid": "7"}] if enabled else [])
+    assert data["badges"] == (badges if enabled else {})
+    assert "badge_icons" not in data
+
+
+def test_cancelled_badge_request_aborts_full_refresh(monkeypatch):
+    plugin = _full_refresh_plugin(monkeypatch, [])
+    api = plugin._steam_api
+
+    def cancel_badges(path, key, params):
+        if "GetBadges" in path:
+            raise TaskCancelled("cancelled on badge request")
+        return api(path, key, params)
+
+    monkeypatch.setattr(plugin, "_steam_api", cancel_badges)
+    with pytest.raises(TaskCancelled, match="cancelled on badge request"):
+        plugin._fetch_dashboard_data("key", "7", dict(SETTINGS, includeBadges="true"))
+
+
 class _CancellingSession:
     def get(self, *_args, **_kwargs):
         raise TaskCancelled("stop")
@@ -108,7 +144,6 @@ class _CancellingSession:
     lambda plugin: plugin._fetch_profile_status("key", "7"),
     lambda plugin: plugin._reconcile_community_presence({"personastate": 0}, "7"),
     lambda plugin: plugin._fetch_store_appdetails_map(["10"], "schinese", "basic"),
-    lambda plugin: plugin._fetch_badge_icon_records("7", {"badges": [{"badgeid": 1}]}),
     lambda plugin: plugin._refresh_live(),
 ])
 def test_cancellation_leaves_every_network_step(monkeypatch, call):
