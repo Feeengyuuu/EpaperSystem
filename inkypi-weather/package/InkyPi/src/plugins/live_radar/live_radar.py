@@ -17,6 +17,8 @@ import time
 import unicodedata
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps
+import requests
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.presentation import PresentationMode
@@ -1549,15 +1551,67 @@ class LiveRadar(BasePlugin):
             logger.warning("Could not write LiveRadar Douyin cookie: %s", exc.__class__.__name__)
         return ttwid
 
+    def _douyin_room_request(self, session, room_id, cookie, timeout):
+        """Retry a stalled header once within this room's original time allowance."""
+        context = current_task_context()
+        deadline = self._status_refresh_now() + self._bounded_status_timeout(timeout)
+
+        def remaining():
+            seconds = deadline - self._status_refresh_now()
+            if context is not None:
+                context.raise_if_cancelled()
+                seconds = min(seconds, context.remaining_seconds())
+            if seconds <= 0:
+                raise TimeoutError("LiveRadar room allowance exhausted.")
+            return seconds
+
+        retried = False
+
+        def request(limit):
+            def check_retry(delay):
+                nonlocal retried
+                left = remaining()
+                allowance = sum(limit) if isinstance(limit, tuple) else limit
+                if retried or delay + allowance > left:
+                    raise TimeoutError("LiveRadar room retry exceeds its allowance.")
+                retried = True
+
+            with DeadlineRetry.guard_retries(check_retry):
+                response = session.get(
+                    DOUYIN_ENTER_URL,
+                    params={**DOUYIN_ENTER_PARAMS, "web_rid": room_id},
+                    timeout=limit,
+                    headers=DOUYIN_API_HEADERS,
+                    cookies={"ttwid": cookie},
+                )
+            remaining()
+            return response
+
+        budget = remaining()
+        # Leave short requests alone. With 12s or more, spend at most 3s
+        # connecting and 6s reading each time, reserving half for a second try.
+        if budget < 12:
+            return request(budget)
+        window = min(9.0, budget / 2)
+        try:
+            return request((window / 3, 2 * window / 3))
+        except (requests.ConnectionError, requests.ReadTimeout) as exc:
+            # The shared adapter wraps a pre-header timeout in MaxRetryError.
+            # A partial body, generic connection failure or refusal stays final.
+            cause = exc.args[0] if exc.args else None
+            if not (isinstance(exc, requests.ReadTimeout)
+                    or (isinstance(cause, MaxRetryError) and isinstance(cause.reason, ReadTimeoutError))):
+                raise
+            window = min(9.0, remaining())
+            if retried or window < 3:
+                raise
+            retried = True
+            logger.info("LiveRadar Douyin room timed out before headers, retrying once")
+            return request((window / 3, 2 * window / 3))
+
     def _douyin_enter(self, session, room_id, cookie, timeout):
         """The room API's JSON for ``room_id``, or None when it replies with nothing."""
-        response = session.get(
-            DOUYIN_ENTER_URL,
-            params={**DOUYIN_ENTER_PARAMS, "web_rid": room_id},
-            timeout=self._bounded_status_timeout(timeout),
-            headers=DOUYIN_API_HEADERS,
-            cookies={"ttwid": cookie},
-        )
+        response = self._douyin_room_request(session, room_id, cookie, timeout)
         response.raise_for_status()
         if not response.content:
             return None

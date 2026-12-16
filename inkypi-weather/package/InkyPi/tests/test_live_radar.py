@@ -1567,6 +1567,111 @@ def _douyin_session(replies, calls):
     return FakeSession()
 
 
+def _room_read_timeout():
+    from requests import ConnectionError
+    from urllib3.exceptions import MaxRetryError, ReadTimeoutError
+
+    # The shared adapter disables read retries. A stalled header arrives as
+    # ConnectionError(MaxRetryError(...)), unlike a timeout mid-response.
+    return ConnectionError(MaxRetryError(None, "/", ReadTimeoutError(None, "/", "test")))
+
+
+@pytest.mark.parametrize("event", ("ok", "header", "direct", "twice", "body", "connection", "http", "bad-json",
+                                   "cancel", "expired", "little-left", "short", "retry-delay", "retried",
+                                   "expired-response", "cancel-response"))
+def test_douyin_room_reserves_one_retry_only_for_missing_headers(monkeypatch, event):
+    from types import SimpleNamespace
+    import requests
+    from urllib3.exceptions import ReadTimeoutError
+    from runtime.refresh_contracts import TaskCancelled, TaskContext
+    from utils.http_client import DeadlineRetry
+
+    plugin = _plugin()
+    clock = [0.0]
+    plugin._status_refresh_clock = lambda: clock[0]
+    plugin._status_refresh_deadline = 7 if event == "short" else 55
+    parent = TaskContext.never_cancelled(deadline_monotonic=20, clock=plugin._status_refresh_clock)
+    monkeypatch.setattr(live_radar_module, "current_task_context", lambda: parent)
+    calls = []
+
+    def get(url, *, params, timeout, headers, cookies):
+        calls.append(timeout)
+        assert params["web_rid"] == "first"
+        if len(calls) == 1:
+            clock[0] += 6
+            if event == "cancel":
+                parent.cancel_event.set()
+            if event == "expired":
+                clock[0] = 20
+            if event == "little-left":
+                clock[0] = 18.5
+            if event == "retry-delay":
+                DeadlineRetry().sleep(SimpleNamespace(headers={"Retry-After": "9"}))
+                pytest.fail("long backoff was accepted")
+            if event == "retried":
+                DeadlineRetry().sleep()
+            if event == "direct":
+                raise requests.ReadTimeout()
+            if event == "body":
+                raise requests.ConnectionError(ReadTimeoutError(None, "/", "body"))
+            if event == "connection":
+                raise requests.ConnectionError("unclassified")
+            if event == "http":
+                raise requests.HTTPError()
+            if event == "bad-json":
+                return SimpleNamespace(content=b"not json", raise_for_status=lambda: None)
+            if event == "expired-response":
+                clock[0] = 20
+            elif event == "cancel-response":
+                parent.cancel_event.set()
+            elif event != "ok":
+                raise _room_read_timeout()
+        elif event == "twice":
+            raise _room_read_timeout()
+        return SimpleNamespace(content=b'{"status_code":0}', raise_for_status=lambda: None)
+
+    def fetch():
+        return plugin._douyin_enter(SimpleNamespace(get=get), "first", "fake", 20)
+
+    # Fail immediately rather than actually waiting for simulated Retry-After.
+    monkeypatch.setattr("utils.http_client.time.sleep", lambda *_: pytest.fail("unexpected retry wait"))
+    if event in ("ok", "header", "direct"):
+        assert fetch() == {"status_code": 0}
+    else:
+        expected = {"cancel": TaskCancelled, "expired": TaskCancelled, "bad-json": ValueError,
+                    "http": requests.HTTPError, "retry-delay": TimeoutError,
+                    "expired-response": TaskCancelled, "cancel-response": TaskCancelled}
+        with pytest.raises(expected.get(event, requests.ConnectionError)):
+            fetch()
+    assert len(calls) == (2 if event in ("header", "direct", "twice") else 1)
+    if event == "short":
+        assert calls == [7]
+    else:
+        assert all(pair == (3, 6) for pair in calls)
+
+
+def test_douyin_one_stalled_room_does_not_starve_the_next_room(monkeypatch):
+    from types import SimpleNamespace
+
+    plugin = _plugin()
+    clock = [0.0]
+    plugin._status_refresh_clock = lambda: clock[0]
+    plugin._status_refresh_deadline = 20
+    monkeypatch.setattr(plugin, "_douyin_cookie", lambda *_: "fake")
+
+    def get(_url, *, params, timeout, **_kwargs):
+        if params["web_rid"] == "first":
+            clock[0] += sum(timeout) if isinstance(timeout, tuple) else timeout
+            raise _room_read_timeout()
+        assert clock[0] <= 18 and timeout <= 2
+        return SimpleNamespace(content=json.dumps(_douyin_room(2)).encode(), raise_for_status=lambda: None)
+
+    rooms = [{"platform": "douyin", "id": key, "label": "", "isFav": False} for key in ("first", "second")]
+    results = plugin._fetch_douyin_statuses_direct(SimpleNamespace(get=get), rooms, 20, False)
+    assert [r["ok"] for r in results] == [False, True]
+    assert results[0]["status"]["isError"] and results[1]["status"]["isLive"]
+
+
 def test_fetch_statuses_reads_douyin_rooms_directly_with_a_cached_cookie(monkeypatch, tmp_path):
     plugin = _plugin()
     plugin._cache_dir = lambda: tmp_path
