@@ -79,6 +79,137 @@ def test_baidu_skips_the_pinned_row_and_keeps_heat_summary_picture_and_move():
     assert rows[1]["image"] is None
 
 
+def _baidu_attempts(monkeypatch, error, *, fallback="valid", budget=9):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from runtime.refresh_contracts import TaskCancelled, TaskContext
+    from utils.http_client import HttpClientError, HttpStatusError
+
+    elapsed = [0]
+    clock = TaskContext.never_cancelled(deadline_monotonic=budget, clock=lambda: elapsed[0])
+    calls = []
+
+    def request(method, url, **kwargs):
+        assert method == "GET" and url == sources.BAIDU_URL
+        assert kwargs["params"]["tab"] == "realtime"
+        assert kwargs["allow_redirects"] is False
+        platform = kwargs["params"]["platform"]
+        ctx = kwargs["context"]
+        calls.append((platform, ctx.deadline_monotonic))
+        if platform == "pc":
+            if error == "cancel":
+                clock.cancel_event.set()
+                raise TaskCancelled("stop")
+            if error == "budget":
+                elapsed[0] = ctx.deadline_monotonic
+                ctx.raise_if_cancelled()
+            if error == "short":
+                elapsed[0] = budget - 1
+            if error in {"down", "short"}:
+                raise HttpClientError("offline")
+            if isinstance(error, int):
+                raise HttpStatusError(method, url, error)
+            if error == "empty":
+                rows = []
+            elif error == "shape":
+                return SimpleNamespace(data={"data": [None]})
+            else:
+                rows = [{"word": "完整", "hotScore": "5678"}]
+        else:
+            assert platform == "wise" and ctx is clock
+            assert kwargs["max_bytes"] <= 256 * 1024
+            if fallback == "down":
+                raise HttpClientError("also offline")
+            words = ["一", "二", "三"] if fallback == "valid" else ["一", "一", "二"]
+            rows = [{"content": [{"isTop": True, "word": "置顶"}] + [{"word": word} for word in words]}]
+        return SimpleNamespace(data={"data": {"cards": [{"content": rows}]}})
+
+    client = SimpleNamespace(request_json=request)
+    monkeypatch.setattr(sources, "get_http_client", lambda: pytest.fail("unexpected implicit retries"))
+    monkeypatch.setattr(sources, "create_single_attempt_http_client", lambda: nullcontext(client))
+    return clock, calls
+
+
+@pytest.mark.parametrize("failure", ["down", "budget", "shape", "empty", 502])
+def test_baidu_realtime_falls_back_to_labelled_compact_board_within_one_deadline(monkeypatch, failure):
+    from plugins.cn_hot_search.render import _platform_note
+
+    context, calls = _baidu_attempts(monkeypatch, failure)
+    data = sources.fetch_baidu(context)
+    assert calls == [("pc", 5), ("wise", 9)]
+    assert [row["title"] for row in data["rows"]] == ["一", "二", "三"]
+    assert all(not row["heat"] and not row["summary"] and not row["image"] for row in data["rows"])
+    reading = {"data": data, "state": "live", "fetched_at": NOW.isoformat()}
+    for state in ("live", "fresh_cache"):
+        reading["state"] = state
+        assert _platform_note("baidu", {"baidu": reading}, NOW) == "精简热搜"
+    reading["state"] = "stale_cache"
+    assert _platform_note("baidu", {"baidu": reading}, NOW) == "缓存 21:30"
+
+
+def test_baidu_normal_board_needs_only_one_request(monkeypatch):
+    from plugins.cn_hot_search.render import _platform_note
+
+    context, calls = _baidu_attempts(monkeypatch, None)
+    data = sources.fetch_baidu(context)
+    assert [key for key, _ in calls] == ["pc"]
+    assert data["rows"][0]["heat"] == 5678
+    assert _platform_note("baidu", {"baidu": {"state": "live", "data": data}}, NOW) == "实时热搜"
+
+
+@pytest.mark.parametrize("failure", [401, 403, 429, 503, "cancel", "short"])
+def test_baidu_does_not_retry_restrictions_cancellation_or_low_budget(monkeypatch, failure):
+    from runtime.refresh_contracts import TaskCancelled
+    from utils.http_client import HttpClientError
+
+    context, calls = _baidu_attempts(monkeypatch, failure)
+    with pytest.raises(TaskCancelled if failure == "cancel" else HttpClientError):
+        sources.fetch_baidu(context)
+    assert [key for key, _ in calls] == ["pc"]
+
+
+@pytest.mark.parametrize("fallback", ["duplicate", "down"])
+def test_baidu_never_accepts_a_broken_compact_list(monkeypatch, fallback):
+    from utils.http_client import HttpClientError
+
+    context, calls = _baidu_attempts(monkeypatch, "down", fallback=fallback)
+    with pytest.raises(HttpClientError if fallback == "down" else ValueError):
+        sources.fetch_baidu(context)
+    assert [key for key, _ in calls] == ["pc", "wise"]
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("width", [254, 384])
+def test_compact_baidu_card_centres_short_titles_and_wraps_long_ones(monkeypatch, mode, width):
+    from plugins.cn_hot_search import render
+
+    canvas = render.PageCanvas(render._palette({"_inkypi_theme": {"mode": mode}}))
+    # Choose a two-line headline with either the bundled or the installed CJK font.
+    text = "本周末城市博物馆将举行多场免费系列讲座与户外亲子体验活动"
+    title = (text * 4)[:int(width / max(1, canvas.width("展", 12))) + 1]
+    rows = [{"rank": 1, "title": title}, {"rank": 2, "title": "短标题"}, {"rank": 3, "title": "共同话题"}]
+    data = {"lists": {"baidu": rows}, "baidu": {"state": "live", "data": {"compact": True}}}
+    labels = []
+    original = canvas.text
+
+    def capture(xy, text, size=14, *args, **kwargs):
+        labels.append((xy, canvas.fit(text, size, kwargs.get("width"), kwargs.get("bold", True))))
+        return original(xy, text, size, *args, **kwargs)
+
+    monkeypatch.setattr(canvas, "text", capture)
+    marks = {3: {"ranks": {"baidu": 3, "zhihu": 2}, "rows": {}}}
+    render._platform_card(canvas, (10, 10, 10 + width, 160), "baidu", data, {}, marks, NOW)
+    lines = [(xy, s) for xy, s in labels if s and s in title]
+    assert len(lines) == 2
+    assert "".join(s for _, s in lines) == title
+    row_top = 10 + render.BAR + 23
+    height = (160 - 3 - row_top) / 3
+    assert all(row_top + 4 < xy[1] < row_top + height - 4 for xy, _ in lines)
+    centre = next(xy[1] for xy, text in labels if text == "短标题")
+    assert centre == pytest.approx(row_top + 1.5 * height)
+    assert "全网2" in [s for _, s in labels]
+
+
 def test_toutiao_zhihu_and_douyin_read_their_heat_labels_and_pictures():
     toutiao = sources.normalize_toutiao({"data": [{"Title": "地铁环线开通", "HotValue": "25794006", "Label": "refuteRumors",
                                                    "Image": {"url": "https://p3-sign.toutiaoimg.com/a.jpeg"}}]})

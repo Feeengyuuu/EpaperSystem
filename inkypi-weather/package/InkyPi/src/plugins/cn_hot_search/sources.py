@@ -16,8 +16,9 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from plugins.daily_ai_news.news_text import TRADITIONAL_PHRASE_REPLACEMENTS, TRADITIONAL_TO_SIMPLIFIED
-from runtime.refresh_contracts import TaskCancelled
-from utils.http_client import HttpClientError, get_http_client
+from plugins.base_plugin.source_book import primary_source_context
+from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
+from utils.http_client import HttpClientError, HttpStatusError, create_single_attempt_http_client, get_http_client
 
 
 logger = logging.getLogger(__name__)
@@ -117,16 +118,21 @@ def _rows(rows, platform):
 # --- Baidu: 百度热搜 实时榜 ------------------------------------------------------------------------
 
 def normalize_baidu(payload):
-    cards = (((payload or {}).get("data") or {}).get("cards")) or []
-    content = (cards[0] or {}).get("content") if cards and isinstance(cards[0], dict) else []
-    # The wise board nests its rows one level down; the pc board lists them directly.
-    if content and isinstance(content[0], dict) and "content" in content[0] and "word" not in content[0]:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    cards = data.get("cards") if isinstance(data, dict) else None
+    content = cards[0].get("content") if isinstance(cards, list) and cards and isinstance(cards[0], dict) else None
+    # The wise board nests its rows one level down. The pc board lists them directly.
+    if (isinstance(content, list) and content and isinstance(content[0], dict)
+            and "content" in content[0] and "word" not in content[0]):
         content = content[0]["content"]
+    if not isinstance(content, list):
+        raise ValueError("Baidu returned an unrecognised hot board")
     rows = []
     for row in content or []:
         if not isinstance(row, dict) or row.get("isTop"):
             continue
-        title = _clean(row.get("word") or row.get("query"), 40)
+        word = row.get("word") or row.get("query")
+        title = _clean(word, 40) if isinstance(word, str) else ""
         if not title:
             continue
         change = str(row.get("hotChange") or "")
@@ -138,8 +144,33 @@ def normalize_baidu(payload):
 
 
 def fetch_baidu(context):
-    return normalize_baidu(_get(BAIDU_URL, context, max_bytes=512 * 1024,
-                                params={"platform": "pc", "tab": "realtime"}))
+    """Read the full board first, then the smaller title-only board on a transient fault."""
+    def fetch(client, platform, child, limit):
+        child.raise_if_cancelled()
+        response = client.request_json(
+            "GET", BAIDU_URL, context=child, params={"platform": platform, "tab": "realtime"},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"}, max_bytes=limit,
+            timeout=(2.5, 2.5) if platform == "pc" else (2.5, 3.5), allow_redirects=False,
+        )
+        child.raise_if_cancelled()
+        return normalize_baidu(response.data)
+
+    primary = primary_source_context(context, reserve_seconds=4)
+    # Own both attempts. Never let transport retries use the other board's time.
+    with create_single_attempt_http_client() as client:
+        try:
+            return fetch(client, "pc", primary, 512 * 1024)
+        except (HttpClientError, TaskDeadlineExceeded, ValueError, OSError) as exc:
+            context.raise_if_cancelled()
+            if isinstance(exc, HttpStatusError) and exc.status not in (500, 502, 504):
+                raise
+            if context.remaining_seconds() < 2:
+                raise
+            logger.info("Baidu full board unavailable (%s), trying title-only list", type(exc).__name__)
+        result = fetch(client, "wise", context, 256 * 1024)
+        if len({item["title"] for item in result["rows"]}) < 3:
+            raise ValueError("Baidu compact board is incomplete")
+        return {**result, "compact": True}
 
 
 # --- Baidu's other boards: 电视剧 / 电影 / 小说 / 体育 / 财经 (分榜) ----------------------------------------

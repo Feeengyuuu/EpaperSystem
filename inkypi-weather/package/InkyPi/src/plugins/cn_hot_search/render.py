@@ -544,10 +544,24 @@ def _row(canvas, box, y0, row_h, *, picture, tint, rank, title, move, meta):
     room = right - 8 - (MOVE_ROOM if _has_move(move) else 0) - text_x
     sizes = TITLE_SIZES if right - left > 300 else TITLE_SIZES[1:]
     size = next((size for size in sizes if canvas.width(title, size) <= room), sizes[-1])
+    if meta is None:
+        # Title-only feed: use both lines, preserving the space for rank changes.
+        lines = canvas.wrap(title, size, room, 2)
+        centre = y0 + row_h / 2
+        for i, line in enumerate(lines):
+            middle = centre + (i - (len(lines) - 1) / 2) * (size + 2)
+            canvas.text((text_x, middle), line, size, anchor="lm", width=room)
+        _move(canvas, right - 8, centre, move)
+        return
     title_middle = y0 + 2 + sizes[0] / 2 + 1
     canvas.text((text_x, title_middle), title, size, anchor="lm", width=room)
     _move(canvas, right - 8, title_middle, move)
     meta(text_x, y0 + row_h - 12, right - 8)
+
+
+def _compact_board(platform, payload):
+    data = (payload.get(platform) or {}).get("data")
+    return platform == "baidu" and isinstance(data, dict) and data.get("compact") is True
 
 
 def _platform_note(platform, payload, now):
@@ -555,6 +569,8 @@ def _platform_note(platform, payload, now):
     if reading.get("state") == UNAVAILABLE:
         return "暂不可用"
     if reading.get("state") != STALE_CACHE:
+        if _compact_board(platform, payload):
+            return "精简热搜"
         return NOTES[platform]
     fetched = parse_utc(reading.get("fetched_at"))
     if fetched is None:
@@ -574,6 +590,7 @@ def _platform_card(canvas, box, platform, payload, images, marks, now):
         canvas.text((right - 9, middle), _platform_note(platform, payload, now), 10, "muted", anchor="rm", bold=False)
 
     row_top, row_h = _frame(canvas, box, BRANDS[platform], title, platform)
+    compact = _compact_board(platform, payload)
     if not rows:
         canvas.text(((left + right) / 2, (row_top + bottom) / 2), f"{NAMES[platform]}榜单暂不可用", 12, "muted", anchor="mm")
         return
@@ -621,7 +638,7 @@ def _platform_card(canvas, box, platform, payload, images, marks, now):
             marks(x)
 
         _row(canvas, box, y0, row_h, picture=picture, tint=BRANDS[platform], rank=rank, title=row.get("title"),
-             move=move, meta=meta)
+             move=move, meta=None if compact and not topic else meta)
 
 
 def _shared_card(canvas, box, payload, images):
