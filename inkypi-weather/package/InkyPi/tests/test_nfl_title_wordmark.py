@@ -53,13 +53,14 @@ def test_nfl_wordmark_asset_is_transparent_and_reuses_decoded_cache(monkeypatch)
                    ((0, 0), (source.width - 1, 0), (0, source.height - 1),
                     (source.width - 1, source.height - 1)))
     calls = []
-    original_open = common.safe_open_image
+    # Count decoder opens independently of whether the loader borrows or copies pixels.
+    original_open = Image.open
 
     def open_asset(*args, **kwargs):
         calls.append(args[0])
         return original_open(*args, **kwargs)
 
-    monkeypatch.setattr(common, "safe_open_image", open_asset)
+    monkeypatch.setattr(Image, "open", open_asset)
     common.TEAM_LOGO_CACHE.clear()
     try:
         plugin = SportsDashboard({"id": "sports_dashboard"})
@@ -67,8 +68,10 @@ def test_nfl_wordmark_asset_is_transparent_and_reuses_decoded_cache(monkeypatch)
             assert plugin._draw_nfl_title_wordmark(canvas, 5, 5, 154, 24)
             first = canvas.tobytes()
             assert canvas.getbbox() is not None
+            canvas.paste("black", (0, 0, *canvas.size))
             assert plugin._draw_nfl_title_wordmark(canvas, 5, 5, 154, 24)
-            assert first != bytes(len(first))
+            assert canvas.tobytes() == first
         assert len(calls) == 1
+        assert Path(calls[0]) == path
     finally:
         common.TEAM_LOGO_CACHE.clear()
