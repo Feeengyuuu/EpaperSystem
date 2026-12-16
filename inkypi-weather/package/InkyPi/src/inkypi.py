@@ -23,44 +23,47 @@ from runtime.bytecode_cache import enable as _enable_bytecode_cache
 if __name__ in {"__main__", "__mp_main__"}:
     _enable_bytecode_cache(Path(__file__).resolve().parent)
 
-from flask import Flask
-from jinja2 import ChoiceLoader, FileSystemLoader
+# Spawn replays this entry point before the child can set its memory priority.
+# Keep the bytecode setup above, but let each worker import only its own task.
+if __name__ != "__mp_main__":
+    from flask import Flask
+    from jinja2 import ChoiceLoader, FileSystemLoader
 
-from blueprints.apikeys import apikeys_bp
-from blueprints.auth import auth_bp
-from blueprints.health import health_bp
-from blueprints.main import main_bp
-from blueprints.playlist import playlist_bp
-from blueprints.plugin import plugin_bp
-from blueprints.settings import settings_bp
-from config import Config
-from display.display_manager import DisplayManager
-from health import HealthCollector, HealthPublisher, ReadinessEvaluator
-from plugins.plugin_registry import load_plugins, register_plugin_blueprints
-from plugins.registry import PluginRegistry
-from refresh_task import RefreshTask
-from runtime.long_task_executor import shutdown_long_task_executors
-from runtime.malloc_tuning import limit_malloc_arenas
-from runtime_paths import RuntimePaths
-from security.request_limits import (
-    WAITRESS_MAX_REQUEST_BODY_BYTES,
-    configure_request_limits,
-)
-from security.credentials import CredentialStore, UnavailableCredentialStore
-from security.request_guard import install_request_guards
-from utils.app_utils import generate_startup_image
-from utils.browser_renderer import close_browser_renderer
-from utils.cache_manager import configure_cache_manager
-from utils.http_client import close_http_session, sanitize_dead_local_proxy_environment
-from utils.network_utils import disable_wifi_powersave, start_wifi_reconnect_watchdog
-from utils.secret_key import load_or_create_secret_key
+    from blueprints.apikeys import apikeys_bp
+    from blueprints.auth import auth_bp
+    from blueprints.health import health_bp
+    from blueprints.main import main_bp
+    from blueprints.playlist import playlist_bp
+    from blueprints.plugin import plugin_bp
+    from blueprints.settings import settings_bp
+    from config import Config
+    from display.display_manager import DisplayManager
+    from health import HealthCollector, HealthPublisher, ReadinessEvaluator
+    from plugins.plugin_registry import load_plugins, register_plugin_blueprints
+    from plugins.registry import PluginRegistry
+    from refresh_task import RefreshTask
+    from runtime.long_task_executor import shutdown_long_task_executors
+    from runtime.malloc_tuning import limit_malloc_arenas
+    from runtime_paths import RuntimePaths
+    from security.request_limits import (
+        WAITRESS_MAX_REQUEST_BODY_BYTES,
+        configure_request_limits,
+    )
+    from security.credentials import CredentialStore, UnavailableCredentialStore
+    from security.request_guard import install_request_guards
+    from utils.app_utils import generate_startup_image
+    from utils.browser_renderer import close_browser_renderer
+    from utils.cache_manager import configure_cache_manager
+    from utils.http_client import close_http_session, sanitize_dead_local_proxy_environment
+    from utils.network_utils import disable_wifi_powersave, start_wifi_reconnect_watchdog
+    from utils.secret_key import load_or_create_secret_key
 
 
-# pi-heif ships only in the Pi runtime requirements; HEIF support is optional elsewhere.
-try:
-    from pi_heif import register_heif_opener
-except ImportError:
-    register_heif_opener = None
+    # pi-heif ships only in the Pi runtime requirements; HEIF support is optional elsewhere.
+    try:
+        from pi_heif import register_heif_opener
+    except ImportError:
+        register_heif_opener = None
 
 
 logger = logging.getLogger(__name__)

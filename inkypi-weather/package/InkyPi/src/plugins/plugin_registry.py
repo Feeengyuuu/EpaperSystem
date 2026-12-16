@@ -2,7 +2,6 @@
 
 import logging
 from pathlib import Path
-from flask import current_app, has_app_context
 
 from utils.app_utils import resolve_path
 from plugins.registry import PluginRegistry, construct_plugin
@@ -119,6 +118,8 @@ def register_plugin_blueprints(app):
 
 
 def get_plugin_instance(plugin_config):
+    from flask import current_app, has_app_context
+
     registry = _DEFAULT_REGISTRY
     if has_app_context():
         registry = current_app.extensions.get("plugin_registry", registry)

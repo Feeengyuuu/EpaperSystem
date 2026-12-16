@@ -1,3 +1,5 @@
+import os
+import subprocess
 import sys
 import time
 from io import BytesIO
@@ -23,6 +25,28 @@ from runtime.long_task_executor import (
 )
 from runtime.refresh_contracts import TaskContext, freeze_payload
 from runtime import command_memory, sports_isolated_renderer
+
+
+def test_spawned_sports_worker_starts_without_the_web_server_or_scheduler():
+    # multiprocessing executes the service entry point as __mp_main__ before
+    # unpickling its target. Check in a fresh interpreter, just like the Pi.
+    source = Path(__file__).resolve().parents[1] / "src"
+    command = """
+import runpy
+import sys
+runpy.run_path("inkypi.py", run_name="__mp_main__")
+from runtime.long_task_executor import LongTaskExecutor
+from plugins.sports_dashboard.isolated_refresh import render_sports_region_task
+before = set(sys.modules)
+from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+SportsDashboard({"id": "sports_dashboard"})
+assert not before.intersection({"plugins.sports_dashboard.sports_dashboard", "refresh_task", "blueprints.main"})
+web = set(sys.modules).intersection({"flask", "werkzeug", "jinja2", "blueprints.plugin"})
+assert not web, web
+"""
+    env = os.environ.copy()
+    env.pop("INKYPI_DATA_DIR", None)
+    subprocess.run([sys.executable, "-B", "-c", command], cwd=source, env=env, check=True, timeout=45)
 
 
 def _png_bytes(color):

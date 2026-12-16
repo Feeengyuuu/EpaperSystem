@@ -7,11 +7,13 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import tempfile
+from typing import TYPE_CHECKING
 import warnings
 
-from flask import Flask, jsonify, request
 from PIL import Image, UnidentifiedImageError
-from werkzeug.exceptions import RequestEntityTooLarge
+
+if TYPE_CHECKING:
+    from flask import Flask
 
 
 MIB = 1024 * 1024
@@ -360,6 +362,8 @@ def copy_limited_upload(
 
 
 def _validate_request_uploads(policy: UploadPolicy) -> None:
+    from flask import request
+
     total_written = 0
     for _field_name, upload in request.files.items(multi=True):
         if is_empty_upload_placeholder(upload):
@@ -383,6 +387,8 @@ def _validate_request_uploads(policy: UploadPolicy) -> None:
 
 def configure_request_limits(app: Flask) -> None:
     """Install application-wide Flask parser limits and stable JSON errors."""
+    from flask import jsonify, request
+    from werkzeug.exceptions import RequestEntityTooLarge
 
     app.config["MAX_CONTENT_LENGTH"] = min(
         app.config.get("MAX_CONTENT_LENGTH") or MAX_REQUEST_BYTES,

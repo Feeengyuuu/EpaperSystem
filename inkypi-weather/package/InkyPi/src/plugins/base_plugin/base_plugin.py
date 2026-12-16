@@ -22,7 +22,6 @@ from utils.theme_utils import (
     pinned_theme_context,
     resolve_plugin_theme,
 )
-from jinja2 import Environment, FileSystemLoader, select_autoescape
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -61,6 +60,8 @@ class BasePlugin:
 
         self.render_dir = self.get_plugin_dir("render")
         if os.path.exists(self.render_dir):
+            from jinja2 import Environment, FileSystemLoader, select_autoescape
+
             # instantiate jinja2 env with base plugin and current plugin render directories
             loader = FileSystemLoader([self.render_dir, BASE_PLUGIN_RENDER_DIR])
             self.env = Environment(

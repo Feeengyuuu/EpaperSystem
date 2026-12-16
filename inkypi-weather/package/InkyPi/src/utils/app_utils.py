@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 from uuid import uuid4
 
 from pathlib import Path
-from flask import current_app, has_app_context
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from utils.fonts import load_font
@@ -461,6 +460,8 @@ def _fsync_upload_directory(directory):
 
 
 def _request_upload_directory():
+    from flask import current_app, has_app_context
+
     if has_app_context():
         runtime_paths = current_app.config.get("RUNTIME_PATHS")
         if runtime_paths is not None:
@@ -469,6 +470,8 @@ def _request_upload_directory():
 
 
 def _request_upload_policy(policy):
+    from flask import current_app, has_app_context
+
     if policy is not None:
         if not isinstance(policy, UploadPolicy):
             raise TypeError("policy must be an UploadPolicy")
