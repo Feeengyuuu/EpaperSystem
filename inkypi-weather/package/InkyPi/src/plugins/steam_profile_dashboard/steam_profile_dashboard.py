@@ -54,6 +54,7 @@ STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES = (
     "midnight-console-black-base-aligned-v37",
     "midnight-console-official-assets-v36",
 )
+THEME_SNAPSHOT_SECONDS = 15 * 60
 STEAM_AVATAR_FRAME_STATE_FILE = ".steam_avatar_frame_rotation.json"
 STEAM_SECTION_WORDMARK_IMAGES = {
     "recent_live": "section_recent_live_wordmark.png",
@@ -308,10 +309,15 @@ class SteamProfileDashboard(BasePlugin):
         full_minutes = self._int_setting(
             settings, "fullCacheMinutes", self._int_setting(settings, "cacheMinutes", 30, 5, 1440), 5, 1440,
         )
-        fresh = self._cache_is_fresh(entry, time.time(), status_seconds, full_minutes)
-        return self._render_saved_data(entry, settings, dimensions, theme, fresh=fresh)
+        now = time.time()
+        fresh = self._cache_is_fresh(entry, now, status_seconds, full_minutes)
+        # The normal status TTL may be 30 s, well inside the 15-minute DATA
+        # interval. A recent, explicitly dated snapshot can supply the other
+        # theme without claiming a status update or renewing either timestamp.
+        theme_copy = self._cache_is_fresh(entry, now, THEME_SNAPSHOT_SECONDS, full_minutes)
+        return self._render_saved_data(entry, settings, dimensions, theme, fresh=fresh, theme_copy=theme_copy)
 
-    def _render_saved_data(self, entry, settings, dimensions, theme, *, fresh):
+    def _render_saved_data(self, entry, settings, dimensions, theme, *, fresh, theme_copy=False):
         data = self._clone_data(entry["data"])
         data.update(_status_updated_at=entry["status_updated_at"], _full_updated_at=entry["full_updated_at"],
                     _cached_source_stale=not fresh, refresh_mode="cache", api_calls=0)
@@ -324,7 +330,7 @@ class SteamProfileDashboard(BasePlugin):
             self._media_read_only = previous_read_only
         image.info["steam_profile_status_updated_at"] = entry["status_updated_at"]
         image.info["steam_profile_full_updated_at"] = entry["full_updated_at"]
-        if not fresh:
+        if not fresh and not theme_copy:
             image.info["inkypi_skip_cache"] = True
         return attach_source_provenance(image, SourceProvenance.FRESH_CACHE if fresh else SourceProvenance.STALE_CACHE)
 

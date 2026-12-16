@@ -600,12 +600,21 @@ class _Console:
         recent_ids = {_appid(game.get("appid")) for game in self.data.get("recent_games") or []}
         favorite = bool(not playing and appid and _appid(appid) not in recent_ids)
         heading = "正在玩" if playing else ("游戏精选" if favorite else "最近游玩")
-        english = "NOW PLAYING" if playing else ("LIBRARY FAVORITES" if favorite else "RECENT ACTIVITY")
+        if self.data.get("_cached_source_stale"):
+            if playing:
+                heading = "当时在玩"
+            try:
+                stamp = datetime.strptime(str(self.data.get("updated_at") or ""), "%Y-%m-%d %H:%M")
+                label = f"缓存 {stamp:%m/%d %H:%M}"
+            except ValueError:
+                label = "缓存资料"
+        else:
+            label = "NOW PLAYING" if playing else ("LIBRARY FAVORITES" if favorite else "RECENT ACTIVITY")
         self.panel((194, 10, 583, 205), header=32)
         self.small_symbol("game", 204, 17, GREEN if playing else self.c["accent"])
         self.text((233, 10, 359, 42), heading,
                   22, GREEN if playing else self.c["accent"], bold=True)
-        self.text((369, 10, 574, 42), english, 9, self.c["muted"])
+        self.text((369, 10, 574, 42), label, 13 if self.data.get("_cached_source_stale") else 9, self.c["muted"])
         self.art((195, 43, 583, 205), appid, strength=80)
         if playing:
             status = "游戏中"
@@ -700,7 +709,8 @@ class _Console:
                                              self.plugin._friend_display_id(friend).casefold()))
         if not friends:
             unavailable = data.get("friend_count") is None or _number(data.get("online_friend_count")) > 0
-            message = "好友列表暂不可用" if unavailable else "目前没有在线好友"
+            empty = "当时没有在线好友" if data.get("_cached_source_stale") else "目前没有在线好友"
+            message = "好友列表暂不可用" if unavailable else empty
             self.text((607, 110, 780, 148), message, 15, self.c["muted"], lines=2)
             return
         playing = [friend for friend in friends if friend.get("gameid") or friend.get("gameextrainfo")]

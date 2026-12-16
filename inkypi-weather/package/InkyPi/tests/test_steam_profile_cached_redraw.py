@@ -151,6 +151,33 @@ def test_steam_outage_never_displays_picture_for_an_inconsistent_record(tmp_path
         plugin.generate_image(SETTINGS, device)
 
 
+@pytest.mark.parametrize("old, new", [("night", "day"), ("day", "night")])
+@pytest.mark.parametrize("age,full_age,cacheable", [(335, 335, True), (899, 899, True), (900, 900, False),
+                                                   (335, 950, False), (1000, 1000, False)])
+def test_steam_solar_change_can_store_only_a_recent_theme_copy_without_renewing_status(
+    tmp_path, monkeypatch, old, new, age, full_age, cacheable,
+):
+    from refresh_task import _image_allows_cache
+
+    plugin = subject(tmp_path, monkeypatch)
+    now = 1_797_180_000.0
+    monkeypatch.setattr(steam_module.time, "time", lambda: now)
+    settings = dict(SETTINGS, fullCacheMinutes="30" if age == 1000 else "15", statusCacheSeconds="30")
+    root, entry = seed(plugin, settings=settings, mode=old, style=steam_module.STEAM_DASHBOARD_STYLE_VERSION,
+                       now=now, age=age)
+    entry["full_updated_at"] = now - full_age
+    Path(entry["image_path"]).with_suffix(".json").write_text(json.dumps(entry), encoding="utf-8")
+    before = tree_snapshot(root)
+    with plugin.render_cached_display(settings, Device(), resolved_theme_context=theme(new)) as image:
+        assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+        assert image.info["inkypi_theme_mode"] == new
+        assert image.info["steam_profile_status_updated_at"] == now - age
+        assert image.info["steam_profile_full_updated_at"] == now - full_age
+        assert _image_allows_cache(image) is cacheable
+    assert plugin._game_assets.diagnostics["requests"] == 0
+    assert tree_snapshot(root) == before
+
+
 def test_broken_png_repaired_from_fresh_data_without_refreshing_the_sample(tmp_path, monkeypatch):
     plugin = subject(tmp_path, monkeypatch)
     root, entry = seed(plugin, style=steam_module.STEAM_DASHBOARD_STYLE_VERSION)

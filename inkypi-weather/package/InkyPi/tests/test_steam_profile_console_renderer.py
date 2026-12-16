@@ -301,6 +301,20 @@ def test_long_names_are_contained_and_do_not_replace_hour_columns(plugin, data, 
     assert any(text == "3h" for _, text in displayed)
 
 
+@pytest.mark.parametrize("playing", [False, True])
+def test_old_steam_status_shows_the_sample_time_instead_of_claiming_it_is_live(plugin, displayed, playing):
+    profile = {"personastate": 1, "gameid": "730", "gameextrainfo": "Example"} if playing else {"personastate": 0}
+    data = {"profile": profile, "friend_count": 0, "online_friend_count": 0, "_cached_source_stale": True,
+            "updated_at": "2026-12-16 07:10"}
+    with render_console(plugin, data, (800, 480)):
+        values = [text for _, text in displayed]
+        assert "缓存 12/16 07:10" in values
+        assert "目前没有在线好友" not in values
+        assert "正在玩" not in values
+        if playing:
+            assert "当时在玩" in values
+
+
 def test_empty_offline_profile_and_unavailable_art_render_honestly(plugin, displayed, monkeypatch):
     monkeypatch.setattr(plugin, "_game_background", lambda *_args: None)
     monkeypatch.setattr(plugin, "_game_square_icon", lambda *_args: None)
