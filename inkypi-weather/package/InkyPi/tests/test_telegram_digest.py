@@ -792,6 +792,93 @@ def test_telegram_theme_only_render_uses_cache_without_provider_or_state_writes(
 
 
 
+@pytest.mark.parametrize("mode", ["account", "bot"])
+@pytest.mark.parametrize("theme,age", [("night", 9840), ("day", 12953), ("night", 21599)])
+def test_telegram_recent_scoped_theme_copy_keeps_read_progress_and_source_time(
+    tmp_path, monkeypatch, mode, theme, age,
+):
+    plugin = _plugin(tmp_path)
+    now = datetime(2026, 12, 16, 15, 45, tzinfo=timezone.utc)
+    then = now - timedelta(seconds=age)
+    settings = {"accessMode": mode, "_theme_render_only": True, "markDisplayedRead": True,
+                "_inkypiDisplayRender": True, "_inkypi_theme": _theme_context(theme)}
+    settings.update({"sessionPath": "fixture", "apiId": "42"} if mode == "account" else {"botToken": "fixture"})
+    cache = plugin._build_payload(
+        settings, [{"key": "one", "raw_text": "Test item", "date": int(then.timestamp())}],
+        then, "live", auth_mode=mode,
+    )
+    cache["display_read"] = {"keys": ["earlier"]}
+    original = json.dumps(cache, sort_keys=True)
+    observed = []
+    monkeypatch.setattr(plugin, "_now_utc", lambda: now)
+    monkeypatch.setattr(plugin, "_read_state", lambda: cache)
+    for name in ("_fetch_account_payload", "_fetch_live_payload", "_write_state"):
+        monkeypatch.setattr(plugin, name, lambda *_a, **_k: pytest.fail("theme copy must use local data only"))
+    render = plugin._render_page
+
+    def capture(dimensions, payload, settings, now):
+        observed.append((payload["status"]["source_state"], payload["status"]["generated_at"]))
+        return render(dimensions, payload, settings, now)
+
+    monkeypatch.setattr(plugin, "_render_page", capture)
+    with plugin.generate_image(settings, DummyDeviceConfig()) as frame:
+        assert frame.info.get("inkypi_skip_cache") is not True
+        assert read_source_provenance(frame) is SourceProvenance.STALE_CACHE
+        assert frame.info[RENDERED_VISIBLE_KEYS_IMAGE_INFO_KEY] == ("one",)
+        assert frame.getpixel((0, 479)) == ((255, 255, 255) if theme == "day" else (7, 22, 27))
+    assert observed == [("cache", then.isoformat())]
+    assert json.dumps(cache, sort_keys=True) == original
+
+
+@pytest.mark.parametrize("problem", [
+    "old", "future", "naive", "invalid", "no-time", "sample", "no-scope",
+    "owner", "filter", "pending", "network-failure",
+])
+def test_telegram_cached_theme_copy_fails_closed(tmp_path, monkeypatch, problem):
+    plugin = _plugin(tmp_path)
+    now = datetime(2026, 12, 16, 15, 45, tzinfo=timezone.utc)
+    age = {"old": 21600, "future": -1}.get(problem, 60)
+    then = now - timedelta(seconds=age)
+    settings = {"accessMode": "account", "sessionPath": "fixture", "apiId": "42",
+                "_theme_render_only": True, "_inkypi_theme": _theme_context("night")}
+    cache = plugin._build_payload(
+        settings, [{"key": "one", "raw_text": "Only here", "date": int(then.timestamp())}],
+        then, "live", auth_mode="account",
+    )
+    if problem == "naive":
+        cache["status"]["generated_at"] = then.replace(tzinfo=None).isoformat()
+    elif problem == "invalid":
+        cache["status"]["generated_at"] = "yesterday"
+    elif problem == "no-time":
+        cache["status"].pop("generated_at")
+    elif problem == "sample":
+        cache["status"]["source_state"] = "sample"
+    elif problem == "no-scope":
+        cache.pop("scope")
+    elif problem == "owner":
+        settings["sessionPath"] = "other"
+    elif problem == "filter":
+        settings["blockKeywords"] = "other"
+    elif problem == "pending":
+        cache["pending_presentation_display"] = {"request_id": "pending"}
+    elif problem == "network-failure":
+        settings["_theme_render_only"] = False
+
+        def offline(*_args):
+            raise OSError("offline")
+
+        monkeypatch.setattr(plugin, "_fetch_account_payload", offline)
+    monkeypatch.setattr(plugin, "_now_utc", lambda: now)
+    monkeypatch.setattr(plugin, "_read_state", lambda: cache)
+    monkeypatch.setattr(plugin, "_write_state", lambda *_a: pytest.fail("unexpected state write"))
+    with plugin.generate_image(settings, DummyDeviceConfig()) as frame:
+        assert frame.info.get("inkypi_skip_cache") is True
+        if problem in {"owner", "filter", "no-scope"}:
+            assert "one" not in frame.info[RENDERED_VISIBLE_KEYS_IMAGE_INFO_KEY]
+        if problem == "network-failure":
+            assert read_source_provenance(frame) is SourceProvenance.STALE_CACHE
+
+
 def test_photo_message_uses_largest_photo_and_caches_media(tmp_path, monkeypatch):
     plugin = _plugin(tmp_path)
     now = datetime(2026, 6, 27, 18, 42, tzinfo=timezone.utc)

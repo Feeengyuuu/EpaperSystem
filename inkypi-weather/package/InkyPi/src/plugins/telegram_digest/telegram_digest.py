@@ -44,6 +44,8 @@ DEFAULT_UPDATE_LIMIT = 50
 DEFAULT_DIALOG_LIMIT = 30
 DEFAULT_MESSAGES_PER_DIALOG = 4
 MAX_MESSAGE_CACHE = 30
+# Keep an offline palette change within one six-hour digest cycle.
+THEME_COPY_MAX_AGE_SECONDS = 6 * 60 * 60
 ACCOUNT_MEDIA_DOWNLOAD_TIMEOUT_SECONDS = 7
 # A time-limited account fetch stops opening more chats once less than this is left, so
 # curation (with an AI call) and the media still fit.
@@ -121,7 +123,9 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
             "cache": SourceProvenance.STALE_CACHE,
         }.get(source_state, SourceProvenance.LOCAL_FALLBACK)
         attach_source_provenance(image, provenance)
-        if provenance is not SourceProvenance.LIVE:
+        theme_copy = (theme_render_only and provenance is SourceProvenance.STALE_CACHE
+                      and payload.get("_cacheable_theme_copy") is True)
+        if provenance is not SourceProvenance.LIVE and not theme_copy:
             image.info["inkypi_skip_cache"] = True
         if not theme_render_only:
             self._remember_displayed_messages(payload, settings, now)
@@ -274,6 +278,17 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
         key = "display_read" if scope["mode"] == "account" else "last_update_id"
         return {key: saved[key]} if key in saved else {}
 
+    def _can_copy_theme(self, cache, scope, now):
+        """Allow only recent, confirmed snapshots for offline theme work."""
+        if (not self._valid_state(cache) or cache.get("scope") != scope
+                or PENDING_PRESENTATION_DISPLAY_STATE_KEY in cache):
+            return False
+        status = cache.get("status") or {}
+        generated = self._parse_datetime(status.get("generated_at"))
+        if status.get("source_state") != "live" or generated is None or generated.tzinfo is None:
+            return False
+        return 0 <= (now - generated).total_seconds() < THEME_COPY_MAX_AGE_SECONDS
+
     def _payload(self, settings, device_config, now):
         saved = self._read_state()
         if not self._valid_state(saved):
@@ -297,7 +312,10 @@ class TelegramDigest(BriefingPageMixin, RefreshOnDisplayPresentationMixin, BaseP
             return self._sample_payload(settings, now, reason, error)
 
         if theme_only:
-            return fallback("sample")
+            payload = fallback("sample")
+            # A theme copy never advances DATA, pending receipts or the local read cursor.
+            payload["_cacheable_theme_copy"] = self._can_copy_theme(cache, scope, now)
+            return payload
 
         if access_mode == "account":
             try:
