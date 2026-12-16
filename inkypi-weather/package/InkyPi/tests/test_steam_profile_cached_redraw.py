@@ -92,6 +92,65 @@ def seed(plugin, *, settings=None, style=OLD_STYLE, mode="day", age=5, owner=OWN
     return root, entry
 
 
+@pytest.mark.parametrize("existing_night", [False, True])
+def test_steam_outage_at_sunset_prefers_newer_matching_day_sample_without_publishing(
+    monkeypatch, tmp_path, existing_night,
+):
+    plugin = subject(tmp_path, monkeypatch)
+    style = steam_module.STEAM_DASHBOARD_STYLE_VERSION
+    root, latest = seed(plugin, style=style, mode="day", age=300)
+    if existing_night:
+        seed(plugin, style=style, mode="night", age=24 * 3600)
+    before = tree_snapshot(root)
+    device = Device()
+    monkeypatch.setattr(device, "load_env_key", lambda _: "test")
+    monkeypatch.setattr(steam_module, "get_theme_context", lambda _: theme("night"))
+
+    def outage(*args, **kwargs):
+        raise RuntimeError("502 Bad Gateway")
+
+    def draw(data, dimensions, colors):
+        assert colors["mode"] == "night"
+        assert data["_cached_source_stale"] and data["api_calls"] == 0
+        return Image.new("RGB", dimensions, "navy")
+
+    monkeypatch.setattr(plugin, "_get_dashboard_data", outage)
+    monkeypatch.setattr(plugin, "_render_dashboard", draw)
+    with plugin.generate_image(SETTINGS, device) as image:
+        assert image.getpixel((0, 0)) == (0, 0, 128)
+        assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+        assert image.info["inkypi_skip_cache"] is True
+        assert image.info["steam_profile_status_updated_at"] == latest["status_updated_at"]
+    assert tree_snapshot(root) == before
+
+
+@pytest.mark.parametrize("age", [5, 3600])
+@pytest.mark.parametrize("corruption", ["owner", "profile", "future", "invalid"])
+def test_steam_outage_never_displays_picture_for_an_inconsistent_record(tmp_path, monkeypatch, age, corruption):
+    plugin = subject(tmp_path, monkeypatch)
+    _, entry = seed(plugin, style=steam_module.STEAM_DASHBOARD_STYLE_VERSION, age=age)
+    if corruption == "owner":
+        entry["steam_id"] = FRIEND
+    elif corruption == "profile":
+        entry["data"]["profile"]["steamid"] = FRIEND
+    elif corruption == "future":
+        entry["status_updated_at"] = time.time() + 86400
+    else:
+        entry["full_updated_at"] = "bad"
+    Path(entry["image_path"]).with_suffix(".json").write_text(json.dumps(entry), encoding="utf-8")
+    device = Device()
+    monkeypatch.setattr(device, "load_env_key", lambda _: "test")
+    monkeypatch.setattr(steam_module, "get_theme_context", lambda _: theme())
+
+    def outage(_key, _owner, _settings, previous, *args, **kwargs):
+        assert not previous
+        raise RuntimeError("offline")
+
+    monkeypatch.setattr(plugin, "_get_dashboard_data", outage)
+    with pytest.raises(RuntimeError, match="offline"):
+        plugin.generate_image(SETTINGS, device)
+
+
 def test_broken_png_repaired_from_fresh_data_without_refreshing_the_sample(tmp_path, monkeypatch):
     plugin = subject(tmp_path, monkeypatch)
     root, entry = seed(plugin, style=steam_module.STEAM_DASHBOARD_STYLE_VERSION)

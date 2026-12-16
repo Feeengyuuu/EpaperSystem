@@ -23,7 +23,6 @@ import hashlib
 import html
 import json
 import logging
-import math
 import os
 import re
 import time
@@ -144,6 +143,8 @@ class SteamProfileDashboard(BasePlugin):
         cache_key = self._cache_key(cache_settings, dimensions, steam_id)
         cache_entry = self._read_cache(cache_key)
         now = time.time()
+        if not self._valid_snapshot(cache_entry, steam_id, now, exact_key=True):
+            cache_entry = {}
         force_refresh = self._force_refresh_requested(settings)
 
         if (
@@ -207,6 +208,17 @@ class SteamProfileDashboard(BasePlugin):
         except Exception as e:
             safe_error = redact_sensitive_text(e)
             logger.error("Steam Profile Dashboard failed: %s", safe_error)
+            # The last successful sample may be under the opposite theme, while
+            # today's target theme still has yesterday's picture or none at all.
+            # Match owner and settings before recomposing with offline media.
+            try:
+                saved = self._compatible_display_cache(cache_settings, dimensions, steam_id, theme_context)
+                if saved is not None:
+                    return self._render_saved_data(saved, settings, dimensions, theme_context, fresh=False)
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                logger.warning("Could not redraw saved Steam profile (%s)", type(exc).__name__)
             image = self._cached_picture(cache_entry)
             if image is not None:
                 logger.warning("Using stale Steam profile dashboard cache.")
@@ -239,6 +251,22 @@ class SteamProfileDashboard(BasePlugin):
             resolved_theme_context=resolved_theme_context,
         )
 
+    @staticmethod
+    def _valid_snapshot(entry, steam_id, now, *, exact_key=False):
+        if not isinstance(entry, dict):
+            return False
+        data = entry.get("data")
+        if not isinstance(data, dict) or not isinstance(data.get("profile"), dict):
+            return False
+        # Older exact-key records may lack owner metadata. Never accept a
+        # contradictory ID, and require both IDs when crossing themes/styles.
+        default = steam_id if exact_key else None
+        if (str(entry.get("steam_id", default)) != steam_id
+                or str(data["profile"].get("steamid", default)) != steam_id):
+            return False
+        stamps = (entry.get("status_updated_at"), entry.get("full_updated_at"))
+        return all(type(stamp) in (int, float) and 0 < stamp <= now + 300 for stamp in stamps)
+
     def _compatible_display_cache(self, settings, dimensions, steam_id, theme_context):
         """Read only exact owner/settings keys for this style and the v36 upgrade.
 
@@ -249,7 +277,8 @@ class SteamProfileDashboard(BasePlugin):
         root = self.cache_dir(leaf=".steam_profile_dashboard_cache", create=False)
         modes = [str(theme_context.get("mode") or "day")]
         modes.append("day" if modes[0] == "night" else "night")
-        candidates = []
+        newest = None
+        newest_stamps = None
         now = time.time()
         for style in (STEAM_DASHBOARD_STYLE_VERSION, *STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES):
             for mode in modes:
@@ -260,21 +289,14 @@ class SteamProfileDashboard(BasePlugin):
                     if path.is_symlink() or path.stat().st_size > 8 * 1024 * 1024:
                         continue
                     entry = json.loads(path.read_text(encoding="utf-8"))
-                    if not isinstance(entry, dict) or str(entry.get("steam_id") or "") != steam_id:
-                        continue
-                    data = entry.get("data")
-                    if not isinstance(data, dict) or not isinstance(data.get("profile"), dict):
-                        continue
-                    if str(data["profile"].get("steamid") or "") != steam_id:
+                    if not self._valid_snapshot(entry, steam_id, now):
                         continue
                     stamps = [entry.get(name) for name in ("status_updated_at", "full_updated_at")]
-                    if any(type(stamp) not in (int, float) or not math.isfinite(stamp)
-                           or stamp <= 0 or stamp > now + 300 for stamp in stamps):
-                        continue
-                    candidates.append(entry)
+                    if newest_stamps is None or stamps > newest_stamps:
+                        newest, newest_stamps = entry, stamps
                 except (OSError, ValueError):
                     continue
-        return max(candidates, key=lambda item: (item["status_updated_at"], item["full_updated_at"]), default=None)
+        return newest
 
     def _render_cached_snapshot(self, settings, device_config):
         dimensions = self.get_dimensions(device_config)
