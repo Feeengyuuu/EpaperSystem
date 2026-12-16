@@ -161,6 +161,74 @@ def test_retry_wait_guard_is_local_and_restored_after_optional_media(monkeypatch
     assert waits == [17]
 
 
+@pytest.mark.parametrize(("rooms", "limit", "stored"), [
+    (1, 3, (960, 540)), (2, 3, (800, 450)), (3, 3, (534, 300)), (4, 1, (960, 540)),
+])
+def test_shared_cover_cache_keeps_enough_detail_for_the_largest_slot(monkeypatch, tmp_path, rooms, limit, stored):
+    plugin = _plugin(tmp_path)
+    plugin._fetch_statuses = lambda entries, *_: [
+        {"ok": True, "platform": entry["platform"], "id": entry["id"], "status": {"isLive": True}}
+        for entry in entries
+    ]
+    buffer = BytesIO()
+    # Encoded portrait, displayed landscape. Draft decoding precedes EXIF rotation.
+    with Image.new("RGB", (1800, 3200), (1, 100, 50)) as source:
+        exif = source.getexif()
+        exif[274] = 6
+        source.save(buffer, "JPEG", exif=exif)
+
+    calls = []
+
+    class Session:
+        headers = {}
+
+        def get(self, url, **kwargs):
+            calls.append(url)
+            return self
+
+        def iter_content(self, chunk_size):
+            yield buffer.getvalue()
+
+        def close(self):
+            pass
+
+    cover_url = "https://example.test/cover.jpg"
+    avatar_url = "https://example.test/avatar.jpg"
+    monkeypatch.setattr(live_radar_module, "get_http_session", Session)
+
+    sizes = []
+
+    def draw(*_):
+        with plugin._load_cover_source(cover_url, 60) as cover:
+            sizes.append(cover.size)
+        with plugin._load_avatar_source(avatar_url) as avatar:
+            sizes.append(avatar.size)
+        return Image.new("RGB", (800, 480))
+
+    plugin._render_dashboard = draw
+    settings = {"roomsText": "\n".join(f"twitch|user{i}|Test {i}" for i in range(rooms)), "maxLiveCards": limit}
+    plugin.generate_image(settings, FakeDeviceConfig()).close()
+    assert sizes == [stored, (256, 144)]
+    with Image.open(plugin._cover_cache_path(cover_url)) as cached:
+        assert cached.size == stored
+    with plugin._load_cover_source(cover_url, 60) as hit:
+        assert hit.size == stored
+    assert calls == [cover_url, avatar_url]
+    # A later caller outside this render should get the original upper bound.
+    with plugin._load_cover_source("https://example.test/other.jpg", 60) as standalone:
+        assert standalone.size == (960, 540)
+
+
+@pytest.mark.parametrize(("source_size", "expected"), [
+    ((2000, 400), (960, 192)), ((900, 1600), (304, 540)), ((320, 180), (320, 180)),
+])
+def test_cropped_covers_preserve_short_side_detail_without_upscaling(source_size, expected):
+    policy = live_radar_module._MediaPolicy(cover_width=534)
+    with Image.new("RGB", source_size) as source:
+        source.thumbnail(policy.thumbnail_bounds(source, live_radar_module.COVER_MAX_SIZE))
+        assert source.size == expected
+
+
 def test_slow_snapshots_leave_time_for_the_dashboard_and_do_not_poison_other_media(monkeypatch, tmp_path):
     plugin = _plugin(tmp_path)
     plugin._fetch_statuses = lambda *_args: [

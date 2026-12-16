@@ -2,6 +2,7 @@ from __future__ import annotations
 from utils.resource_cache import cached_resource_image, measured_image_response, prune_resource_images
 
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from html import unescape
 from functools import lru_cache
@@ -39,8 +40,6 @@ from utils.safe_image import ImageLimits
 
 logger = logging.getLogger(__name__)
 
-_THEME_RENDER_ONLY_MEDIA = ContextVar("live_radar_theme_render_only_media", default=False)
-_MEDIA_DEADLINE = ContextVar("live_radar_media_deadline", default=None)
 MEDIA_DOWNLOAD_SECONDS = 20
 MEDIA_RENDER_RESERVE_SECONDS = 5
 
@@ -369,6 +368,27 @@ FAVORITE_PRIORITY = {
 }
 
 
+@dataclass(frozen=True)
+class _MediaPolicy:
+    read_only: bool = False
+    deadline: float | None = None
+    cover_width: int = COVER_MAX_SIZE[0]
+
+    def thumbnail_bounds(self, source, size):
+        if size != COVER_MAX_SIZE or self.cover_width >= size[0]:
+            return size
+        # The largest cover is 133 px tall. Keep room for the centered crop
+        # in either orientation, including panoramic live video.
+        scale = max(self.cover_width / source.width, 300 / source.height)
+        return (
+            min(size[0], math.ceil(source.width * scale)),
+            min(size[1], math.ceil(source.height * scale)),
+        )
+
+
+_MEDIA_POLICY = ContextVar("live_radar_media_policy", default=_MediaPolicy())
+
+
 class LiveRadar(BasePlugin):
     def presentation_mode(self, settings):
         del settings
@@ -526,8 +546,15 @@ class LiveRadar(BasePlugin):
                 "snapshot_cache_seconds": snapshot_cache_seconds,
                 "avatar_cache_seconds": avatar_cache_seconds,
             }
-            deadline_token = _MEDIA_DEADLINE.set(self._status_refresh_now() + MEDIA_DOWNLOAD_SECONDS)
-            media_token = _THEME_RENDER_ONLY_MEDIA.set(theme_render_only)
+            slots = min(layout["max_live_cards"], sum(card["status"] == "live" for card in cards))
+            # A URL is shared between the main row and small tiles. Size it
+            # for twice the largest slot, capped at the existing cache limit.
+            cover_width = max(480, 2 * math.ceil(dimensions[0] / slots)) if slots > 1 else COVER_MAX_SIZE[0]
+            media_token = _MEDIA_POLICY.set(_MediaPolicy(
+                read_only=theme_render_only,
+                deadline=self._status_refresh_now() + MEDIA_DOWNLOAD_SECONDS,
+                cover_width=min(COVER_MAX_SIZE[0], cover_width),
+            ))
             try:
                 image = self._render_dashboard(
                     cards,
@@ -542,8 +569,7 @@ class LiveRadar(BasePlugin):
                     self._maintain_resource_images(cards)
                 return attach_source_provenance(image, provenance)
             finally:
-                _THEME_RENDER_ONLY_MEDIA.reset(media_token)
-                _MEDIA_DEADLINE.reset(deadline_token)
+                _MEDIA_POLICY.reset(media_token)
         except TaskCancelled:
             raise
         except Exception as exc:
@@ -2331,7 +2357,7 @@ class LiveRadar(BasePlugin):
 
     def _prepare_snapshot_image(self, snapshot, size, status):
         fitted = ImageOps.fit(
-            snapshot.convert("RGB"),
+            snapshot if snapshot.mode == "RGB" else snapshot.convert("RGB"),
             size,
             method=self._resampling_filter(),
         )
@@ -3943,7 +3969,8 @@ class LiveRadar(BasePlugin):
     def _media_fetcher(self, url, max_bytes, size):
         """Share one allowance across optional snapshots and avatars for this page."""
         context = current_task_context()
-        deadline = _MEDIA_DEADLINE.get()
+        policy = _MEDIA_POLICY.get()
+        deadline = policy.deadline
 
         def remaining():
             if context is not None:
@@ -3972,11 +3999,13 @@ class LiveRadar(BasePlugin):
             try:
                 with DeadlineRetry.guard_retries(checkpoint):
                     response = get_http_session().get(url, timeout=timeout, headers=self._cover_headers(url), stream=True)
+                # The JPEG decoder selects its draft scale before EXIF rotation.
                 with measured_image_response(
-                    response, limits=ImageLimits(max_bytes=max_bytes), draft_size=size, checkpoint=checkpoint,
+                    response, limits=ImageLimits(max_bytes=max_bytes), draft_size=(min(size),) * 2,
+                    checkpoint=checkpoint,
                 ) as source:
                     checkpoint()
-                    source.thumbnail(size, self._resampling_filter())
+                    source.thumbnail(policy.thumbnail_bounds(source, size), self._resampling_filter())
                     checkpoint()
                     return source.convert("RGB")
             except Exception:
@@ -4002,7 +4031,7 @@ class LiveRadar(BasePlugin):
         return cached_resource_image(
             self._cover_cache_path(url), self._media_fetcher(url, COVER_MAX_BYTES, COVER_MAX_SIZE),
             ttl=ttl, label="live_snapshots",
-            read_only=_THEME_RENDER_ONLY_MEDIA.get(), max_stale=max_stale,
+            read_only=_MEDIA_POLICY.get().read_only, max_stale=max_stale,
             retry_seconds=COVER_RETRY_SECONDS, missing_retry_seconds=COVER_RETRY_SECONDS,
         )
 
@@ -4014,7 +4043,7 @@ class LiveRadar(BasePlugin):
         return cached_resource_image(
             self._avatar_cache_path(url), self._media_fetcher(url, AVATAR_MAX_BYTES, AVATAR_MAX_SIZE),
             ttl=max(300, int(cache_seconds or AVATAR_CACHE_SECONDS)), label="live_avatars",
-            read_only=_THEME_RENDER_ONLY_MEDIA.get(),
+            read_only=_MEDIA_POLICY.get().read_only,
         )
 
     def _maintain_resource_images(self, cards):
