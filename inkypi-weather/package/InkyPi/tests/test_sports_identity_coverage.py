@@ -119,7 +119,7 @@ def test_repeated_event_render_reuses_decoded_logo_and_never_fetches(monkeypatch
             "event_logo_path": "/removed-previous-release/logo.png",
             "main": {"start": "2026-09-12T12:00:00Z"}}
     decodes = []
-    original = common.safe_open_image
+    original = common.safe_image_view
 
     def decode(*args, **kwargs):
         decodes.append(args[0])
@@ -128,7 +128,7 @@ def test_repeated_event_render_reuses_decoded_logo_and_never_fetches(monkeypatch
     def no_network(*args, **kwargs):
         pytest.fail("Bundled logos must render without a remote download")
 
-    monkeypatch.setattr(common, "safe_open_image", decode)
+    monkeypatch.setattr(common, "safe_image_view", decode)
     monkeypatch.setattr(plugin, "_load_team_logo_for_render", no_network)
     with Image.new("RGB", (181, 59), common.COLORS["panel"]) as image:
         for _ in range(5):

@@ -1,6 +1,7 @@
 """Local title decoding releases owned source pixels before returning a cache."""
 
 import hashlib
+from contextlib import closing
 
 import pytest
 from PIL import Image
@@ -14,7 +15,7 @@ def test_local_logo_releases_detached_source_and_preserves_alpha(monkeypatch, tm
     path.write_bytes(b'fixture')
     source = Image.new('RGBA', (4, 1))
     source.putdata([(10, 20, 30, 0), (40, 50, 60, 7), (70, 80, 90, 8), (110, 120, 130, 255)])
-    monkeypatch.setattr(common, 'safe_open_image', lambda *_a, **_k: source)
+    monkeypatch.setattr(common, 'safe_image_view', lambda *_a, **_k: closing(source))
     TEAM_LOGO_CACHE.clear()
     try:
         logo = SportsDashboard._load_local_logo(str(path), (2, 1), alpha_threshold=8)
@@ -45,7 +46,7 @@ def test_local_logo_releases_owned_images_when_resize_fails(monkeypatch, tmp_pat
     path.write_bytes(b'fixture')
     source = Image.new('RGBA', (20, 20), (40, 70, 120, 220))
     owned = []
-    monkeypatch.setattr(common, 'safe_open_image', lambda *_a, **_k: source)
+    monkeypatch.setattr(common, 'safe_image_view', lambda *_a, **_k: closing(source))
 
     def fail_resize(image, *_args, **_kwargs):
         with pytest.raises(ValueError):

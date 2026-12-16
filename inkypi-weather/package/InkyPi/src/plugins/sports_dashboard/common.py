@@ -1,6 +1,6 @@
 from collections.abc import Mapping, MutableMapping
 from contextvars import ContextVar
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext
 from datetime import datetime, timedelta, timezone
 import html as html_lib
 import hashlib
@@ -24,6 +24,7 @@ from plugins.base_plugin.render_provenance import (
 )
 from plugins.sports_dashboard.cache_io import read_json_file, write_json_file
 from plugins.sports_dashboard import arena
+from plugins.sports_dashboard.logo_pixels import clear_flat_ground, fit_large_logo, fit_region, logo_pixels
 from plugins.sports_dashboard.ncaa_localization import NCAA_ADDITIONAL_SCHOOLS
 from plugins.sports_dashboard.render_fonts import render_font, render_font_scope
 from plugins.sports_dashboard.score_fonts import fit_score, score_font, stat_font
@@ -38,7 +39,7 @@ from utils.cache_manager import (
     ImageLRUCache,
     cache_namespace_for_directory,
 )
-from utils.safe_image import ImageLimits, read_limited_response_bytes, safe_open_image
+from utils.safe_image import ImageLimits, read_limited_response_bytes, safe_image_view, safe_open_image
 from utils.secret_redaction import redact_sensitive_text
 
 try:
@@ -4162,16 +4163,10 @@ class SportsDashboardCommonMixin:
                 continue
             try:
                 record_asset_metric("local_decodes")
-                with closing(safe_open_image(path, limits=LOCAL_TEAM_LOGO_IMAGE_LIMITS)) as source:
+                with safe_image_view(path, limits=LOCAL_TEAM_LOGO_IMAGE_LIMITS) as source:
                     working_size = min(512, max(64, int(size) * 4))
                     source.thumbnail((working_size, working_size), Image.LANCZOS)
-                    logo = SportsDashboard._logo_with_transparent_background(source)
-                    bbox = logo.getbbox()
-                    if bbox:
-                        logo = logo.crop(bbox)
-                    light = SportsDashboard._team_logo_is_light_on_transparent(logo)
-                    logo = ImageOps.contain(logo, (size, size), Image.LANCZOS)
-                    logo.info[TEAM_LOGO_LIGHT_INFO_KEY] = light
+                    logo = SportsDashboard._fit_team_logo(source, size)
                 TEAM_LOGO_CACHE[cache_key] = logo
                 return logo
             except Exception as exc:
@@ -4204,24 +4199,20 @@ class SportsDashboardCommonMixin:
         try:
             record_asset_metric("local_decodes")
             limits = SportsDashboard._local_logo_image_limits(path)
-            with closing(safe_open_image(path, limits=limits)) as source:
-                logo = source.convert("RGBA") if keep_ground else SportsDashboard._logo_with_transparent_background(source)
-            try:
-                if alpha_threshold > 1:
-                    with closing(logo.getchannel("A")) as alpha:
-                        with closing(alpha.point(lambda value: 0 if value < alpha_threshold else value)) as mask:
-                            logo.putalpha(mask)
-                bbox = logo.getbbox()
-                if bbox:
-                    cropped = logo.crop(bbox)
-                    logo.close()
-                    logo = cropped
-                fitted = ImageOps.contain(logo, size, Image.LANCZOS)
-            finally:
-                logo.close()
-            logo = fitted
-            TEAM_LOGO_CACHE[cache_key] = logo
-            return logo
+            with (
+                safe_image_view(path, limits=limits) as source,
+                logo_pixels(source, keep_ground=keep_ground, alpha_threshold=alpha_threshold) as logo,
+            ):
+                box = logo.getbbox() or (0, 0, *logo.size)
+                fitted = fit_large_logo(logo, box, size, Image.LANCZOS)
+                if fitted is None:
+                    cropped = logo.crop(box)
+            if fitted is None:
+                # Release the original before Pillow allocates its resize buffers.
+                with closing(cropped):
+                    fitted = ImageOps.contain(cropped, size, Image.LANCZOS)
+            TEAM_LOGO_CACHE[cache_key] = fitted
+            return fitted
         except Exception as exc:
             record_asset_metric("load_failures")
             logger.warning("Failed to load local logo %s: %s", path, exc)
@@ -4289,34 +4280,33 @@ class SportsDashboardCommonMixin:
             return None
 
     @staticmethod
+    def _fit_team_logo(source, size):
+        with logo_pixels(source) as logo:
+            box = logo.getbbox() or (0, 0, *logo.size)
+            probe = fit_large_logo(logo, box, (TEAM_LOGO_LIGHT_PROBE_SIZE,) * 2, Image.BILINEAR)
+            if probe is None:
+                # Reuse a single crop for both the lightness check and final fit.
+                region = nullcontext(logo) if box == (0, 0, *logo.size) else closing(logo.crop(box))
+                with region as cropped:
+                    light = SportsDashboard._team_logo_is_light_on_transparent(cropped)
+                    fitted = ImageOps.contain(cropped, (size, size), Image.LANCZOS)
+            else:
+                with closing(probe):
+                    light = SportsDashboard._team_logo_is_light_on_transparent(probe)
+                fitted = fit_region(logo, box, (size, size), Image.LANCZOS)
+            fitted.info[TEAM_LOGO_LIGHT_INFO_KEY] = light
+            return fitted
+
+    @staticmethod
     def _team_logo_from_bytes(data, size):
         if not data:
             return None
-        try:
-            source = safe_open_image(data, limits=TEAM_LOGO_IMAGE_LIMITS)
-        except Exception:
-            return None
-        try:
-            logo = SportsDashboard._logo_with_transparent_background(source)
-        finally:
-            source.close()
-        try:
-            bbox = logo.getbbox()
-            if bbox:
-                cropped = logo.crop(bbox)
-                logo.close()
-                try:
-                    light = SportsDashboard._team_logo_is_light_on_transparent(cropped)
-                    result = ImageOps.contain(cropped, (size, size), Image.LANCZOS)
-                finally:
-                    cropped.close()
-            else:
-                light = SportsDashboard._team_logo_is_light_on_transparent(logo)
-                result = ImageOps.contain(logo, (size, size), Image.LANCZOS)
-            result.info[TEAM_LOGO_LIGHT_INFO_KEY] = light
-            return result
-        finally:
-            logo.close()
+        with ExitStack() as opened:
+            try:
+                source = opened.enter_context(safe_image_view(data, limits=TEAM_LOGO_IMAGE_LIMITS))
+            except Exception:
+                return None
+            return SportsDashboard._fit_team_logo(source, size)
 
     @staticmethod
     def _team_logo_disk_cache_path(cache_dir, logo_url):
@@ -4422,8 +4412,8 @@ class SportsDashboardCommonMixin:
         if not data or len(data) > TEAM_LOGO_DISK_CACHE_MAX_BYTES:
             return False
         try:
-            source = safe_open_image(data, limits=TEAM_LOGO_IMAGE_LIMITS)
-            width, height = source.size
+            with safe_image_view(data, limits=TEAM_LOGO_IMAGE_LIMITS) as source:
+                width, height = source.size
         except Exception:
             return False
         if width <= 0 or height <= 0:
@@ -4435,34 +4425,7 @@ class SportsDashboardCommonMixin:
     @staticmethod
     def _logo_with_transparent_background(source):
         logo = source.convert("RGBA")
-        if logo.getextrema()[3][0] < 255:
-            return logo
-
-        width, height = logo.size
-        if width < 2 or height < 2:
-            return logo
-
-        pixels = logo.load()
-        corners = [
-            pixels[0, 0][:3],
-            pixels[width - 1, 0][:3],
-            pixels[0, height - 1][:3],
-            pixels[width - 1, height - 1][:3],
-        ]
-        background = max(corners, key=corners.count)
-        if max(background) - min(background) > 18:
-            return logo
-
-        threshold = 28
-        for y in range(height):
-            for x in range(width):
-                red, green, blue, _alpha = pixels[x, y]
-                if (
-                    abs(red - background[0]) <= threshold
-                    and abs(green - background[1]) <= threshold
-                    and abs(blue - background[2]) <= threshold
-                ):
-                    pixels[x, y] = (red, green, blue, 0)
+        clear_flat_ground(logo)
         return logo
 
     def _draw_source_credit(self, image, draw, box, label, color=None, *, size=9, min_size=7, align="left"):

@@ -10236,14 +10236,14 @@ def test_local_logo_loaders_reject_oversized_source_before_rgba(
     Image.new("RGBA", (limits.max_width + 1, 1), (0, 0, 0, 0)).save(path)
     rgba_calls = []
 
-    def unexpected_rgba(_source):
+    def unexpected_rgba(_source, **_kwargs):
         rgba_calls.append(True)
         raise AssertionError("oversized local logo reached RGBA conversion")
 
     monkeypatch.setattr(
-        SportsDashboard,
-        "_logo_with_transparent_background",
-        staticmethod(unexpected_rgba),
+        sports_dashboard_common_module,
+        "logo_pixels",
+        unexpected_rgba,
     )
 
     if loader_kind == "brand":
@@ -10262,7 +10262,7 @@ def test_local_logo_loaders_reject_oversized_source_before_rgba(
 
 def test_local_brand_logo_retries_after_transient_decode_failure(monkeypatch):
     cache_key = (LOCAL_LCK_LOGO_PATH, (74, 38), 8)
-    original_safe_open_image = sports_dashboard_common_module.safe_open_image
+    original_safe_image_view = sports_dashboard_common_module.safe_image_view
     attempts = []
 
     def fail_first_open(path, *args, **kwargs):
@@ -10270,10 +10270,10 @@ def test_local_brand_logo_retries_after_transient_decode_failure(monkeypatch):
             attempts.append(path)
             if len(attempts) == 1:
                 raise MemoryError("transient image decode pressure")
-        return original_safe_open_image(path, *args, **kwargs)
+        return original_safe_image_view(path, *args, **kwargs)
 
     TEAM_LOGO_CACHE.pop(cache_key, None)
-    monkeypatch.setattr(sports_dashboard_common_module, "safe_open_image", fail_first_open)
+    monkeypatch.setattr(sports_dashboard_common_module, "safe_image_view", fail_first_open)
     try:
         assert SportsDashboard._load_local_logo(LOCAL_LCK_LOGO_PATH, (74, 38), alpha_threshold=8) is None
 
@@ -10627,14 +10627,14 @@ def test_remote_team_logo_loader_decodes_each_candidate_once(monkeypatch, tmp_pa
     buffer = BytesIO()
     source.save(buffer, format="PNG")
     data = buffer.getvalue()
-    original_safe_open_image = sports_dashboard_module.safe_open_image
+    original_safe_image_view = sports_dashboard_module.safe_image_view
     decode_calls = []
 
-    def track_safe_open_image(*args, **kwargs):
+    def track_safe_image_view(*args, **kwargs):
         decode_calls.append(args[0])
-        return original_safe_open_image(*args, **kwargs)
+        return original_safe_image_view(*args, **kwargs)
 
-    monkeypatch.setattr(sports_dashboard_module, "safe_open_image", track_safe_open_image)
+    monkeypatch.setattr(sports_dashboard_module, "safe_image_view", track_safe_image_view)
     monkeypatch.setattr(SportsDashboard, "_fetch_remote_image_bytes", lambda *_args: data)
 
     first = SportsDashboard._load_team_logo(logo_url, 24, cache_dir=tmp_path)
