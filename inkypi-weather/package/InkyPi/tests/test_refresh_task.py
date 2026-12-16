@@ -11797,6 +11797,79 @@ def test_heavyweight_renderer_margin_blocks_manual_sports_render(monkeypatch):
     assert instance.instance_uuid not in task.runtime_state.snapshot().instances
 
 
+@pytest.mark.parametrize(
+    ("first", "trimmed", "second", "expected_error"),
+    [
+        ((109.71875, 15.6), True, (115, 15.6), None),
+        ((114, 20), True, (114.99, 20), "resource_pressure_soft"),
+        ((114, 20), True, (126, 70), "resource_pressure_soft"),
+        ((114, 20), True, (60, 20), "resource_pressure_hard"),
+        ((114, 20), True, (None, None), "resource_pressure_soft"),
+        ((114, 20), False, None, "resource_pressure_soft"),
+        ((None, 20), None, None, "resource_pressure_soft"),
+        ((float("nan"), 20), None, None, "resource_pressure_soft"),
+        ((114, None), None, None, "resource_pressure_soft"),
+        ((114, 70), None, None, "resource_pressure_soft"),
+        ((126, 70), None, None, "resource_pressure_soft"),
+        ((68, 20), None, None, "resource_pressure_hard"),
+        ((115, 20), None, None, None),
+    ],
+)
+def test_live_sports_returns_unused_pages_once_then_checks_both_limits(
+    monkeypatch, first, trimmed, second, expected_error,
+):
+    now = datetime(2026, 7, 26, 12, 0, tzinfo=timezone.utc)
+    playlist = _runtime_playlist(
+        _runtime_plugin_data(
+            "sports_dashboard", "SportsDashboard", latest_refresh_time=now.isoformat(),
+        )
+    )
+    calls = []
+    task, config, _clock = _make_runtime_task(
+        make_test_dir("sports-trim-admission"),
+        playlists=[playlist],
+        clock=RuntimeClock(wall=now.timestamp()),
+        sports_isolated_renderer=_fake_sports_isolated_renderer(calls),
+    )
+    config.config.update({"theme_mode": "day", "active_theme": "day"})
+    instance = playlist.plugins[0].snapshot()
+    command = task._playlist_command(
+        playlist.name,
+        instance,
+        source=CommandSource.LIVE,
+        intent=RefreshIntent.LIVE_REFRESH,
+        display_cached_only=False,
+        kind=CommandKind.CACHE_REFRESH,
+        current_dt=now,
+        background_live_refresh=True,
+    )
+    samples = [first] if second is None else [first, second]
+    trims = []
+
+    def trim():
+        trims.append(True)
+        return trimmed
+
+    def sample():
+        # Rendering and terminal bookkeeping can read the same stable state again.
+        return ResourceSample(*(samples.pop(0) if samples else second or first))
+
+    monkeypatch.setattr(task, "_resource_sample", sample)
+    monkeypatch.setattr(task, "_malloc_trim", trim)
+    # Exclude unrelated end-of-command cleanup from the admission counter.
+    monkeypatch.setattr(task, "_run_memory_maintenance", lambda *_a, **_kw: None)
+    finished = _queue_and_process(task, command).job
+    assert len(trims) == int(trimmed is not None)
+    assert not samples
+    assert finished.error_code == expected_error
+    assert finished.status is (JobStatus.CANCELED if expected_error else JobStatus.SUCCEEDED)
+    assert calls == ([] if expected_error else ["sports_dashboard"])
+    live = task.runtime_state.snapshot().instances[instance.instance_uuid].live
+    assert live.next_retry_at == (
+        (now + timedelta(seconds=60)).isoformat() if expected_error else None
+    )
+
+
 def test_live_sports_refresh_uses_isolated_renderer_below_legacy_margin(
     monkeypatch,
 ):

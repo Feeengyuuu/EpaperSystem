@@ -115,6 +115,27 @@ class FirstDataDueTracker:
         return due_since
 
 
+def renderer_start_margin(
+    sample: ResourceSample,
+    min_available_mb: float,
+    max_swap_percent: float,
+    *,
+    defaults: tuple[float, float],
+) -> tuple[bool, float, float]:
+    """Use configured limits, allowing equality only for the minimum free RAM."""
+    minimum = _finite_metric(min_available_mb)
+    ceiling = _finite_metric(max_swap_percent)
+    if minimum is None or minimum < 0:
+        minimum = defaults[0]
+    if ceiling is None or not 0 <= ceiling <= 100:
+        ceiling = defaults[1]
+
+    available = _finite_metric(getattr(sample, "available_mb", None))
+    swap = _finite_metric(getattr(sample, "swap_percent", None))
+    allowed = available is not None and swap is not None and available >= minimum and swap < ceiling
+    return allowed, minimum, ceiling
+
+
 def classify_resource_tier(
     sample: ResourceSample,
     thresholds: ResourceThresholds,

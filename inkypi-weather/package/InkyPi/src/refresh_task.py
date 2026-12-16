@@ -113,6 +113,7 @@ from runtime.refresh_policy import (
     display_freshness,
     evaluate_data_due,
     evaluate_presentation_due,
+    renderer_start_margin,
     soft_spacing_deadline,
 )
 from runtime.refresh_progress import RefreshProgressTracker
@@ -4376,15 +4377,42 @@ class RefreshTask:
             )
         return False
 
+    def _trim_for_sports_start(self, sample):
+        """Return unused allocator pages only for a known RAM shortfall."""
+        _, minimum_mb, max_swap = self._sports_isolated_start_margin(sample)
+        try:
+            available_mb = float(sample.available_mb)
+            swap_percent = float(sample.swap_percent)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+        return (
+            0 <= available_mb < minimum_mb
+            and 0 <= swap_percent < max_swap
+            and self._malloc_trim()
+        )
+
     def _reject_heavyweight_admission(self, entry, command):
         isolated_sports_refresh = self._is_isolated_sports_refresh_command(
             command
         )
+        thresholds = self._resource_thresholds()
         resource_sample = self._resource_sample()
-        resource_tier = classify_resource_tier(
-            resource_sample,
-            self._resource_thresholds(),
-        )
+        resource_tier = classify_resource_tier(resource_sample, thresholds)
+        if (
+            isolated_sports_refresh
+            and resource_tier is ResourceTier.SOFT
+            and self._trim_for_sports_start(resource_sample)
+        ):
+            # Live turns can reach this gate before the worker's parent cleanup.
+            # A successful trim is never permission to launch a worker on its own.
+            previous_mb = resource_sample.available_mb
+            resource_sample = self._resource_sample()
+            resource_tier = classify_resource_tier(resource_sample, thresholds)
+            logger.info(
+                "Rechecked sports start after returning allocator pages. | "
+                "available_mb_before: %s | available_mb_after: %s | swap_percent: %s",
+                previous_mb, resource_sample.available_mb, resource_sample.swap_percent,
+            )
         self._resource_tier = resource_tier
         if (
             resource_tier is ResourceTier.HARD
@@ -4932,34 +4960,14 @@ class RefreshTask:
         return next_retry_at
 
     def _heavyweight_renderer_resource_margin(self, sample):
-        min_available_mb = self._config_float(
-            "heavyweight_renderer_min_available_mb",
-            DEFAULT_HEAVYWEIGHT_RENDERER_MIN_AVAILABLE_MB,
+        minimum = DEFAULT_HEAVYWEIGHT_RENDERER_MIN_AVAILABLE_MB
+        ceiling = DEFAULT_HEAVYWEIGHT_RENDERER_MAX_SWAP_PERCENT
+        return renderer_start_margin(
+            sample,
+            self._config_float("heavyweight_renderer_min_available_mb", minimum),
+            self._config_float("heavyweight_renderer_max_swap_percent", ceiling),
+            defaults=(minimum, ceiling),
         )
-        if not math.isfinite(min_available_mb) or min_available_mb < 0:
-            min_available_mb = DEFAULT_HEAVYWEIGHT_RENDERER_MIN_AVAILABLE_MB
-        max_swap_percent = self._config_float(
-            "heavyweight_renderer_max_swap_percent",
-            DEFAULT_HEAVYWEIGHT_RENDERER_MAX_SWAP_PERCENT,
-        )
-        if (
-            not math.isfinite(max_swap_percent)
-            or max_swap_percent < 0
-            or max_swap_percent > 100
-        ):
-            max_swap_percent = DEFAULT_HEAVYWEIGHT_RENDERER_MAX_SWAP_PERCENT
-        try:
-            available_mb = float(sample.available_mb)
-            swap_percent = float(sample.swap_percent)
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            return False, min_available_mb, max_swap_percent
-        margin_available = (
-            math.isfinite(available_mb)
-            and math.isfinite(swap_percent)
-            and available_mb >= min_available_mb
-            and swap_percent < max_swap_percent
-        )
-        return margin_available, min_available_mb, max_swap_percent
 
     @staticmethod
     def _is_weather_background_data_command(command):
@@ -5495,34 +5503,13 @@ class RefreshTask:
         return current_dt < self._align_datetime_tz(next_retry, current_dt)
 
     def _sports_isolated_start_margin(self, sample):
-        min_available_mb = self._config_float(
-            "sports_isolated_start_min_available_mb",
-            DEFAULT_SPORTS_ISOLATED_START_MIN_AVAILABLE_MB,
-        )
-        if not math.isfinite(min_available_mb) or min_available_mb < 0:
-            min_available_mb = DEFAULT_SPORTS_ISOLATED_START_MIN_AVAILABLE_MB
-        max_swap_percent = self._config_float(
-            "sports_isolated_start_max_swap_percent",
-            DEFAULT_SPORTS_ISOLATED_START_MAX_SWAP_PERCENT,
-        )
-        if (
-            not math.isfinite(max_swap_percent)
-            or max_swap_percent < 0
-            or max_swap_percent > 100
-        ):
-            max_swap_percent = DEFAULT_SPORTS_ISOLATED_START_MAX_SWAP_PERCENT
-        try:
-            available_mb = float(sample.available_mb)
-            swap_percent = float(sample.swap_percent)
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            return False, min_available_mb, max_swap_percent
-        return (
-            math.isfinite(available_mb)
-            and math.isfinite(swap_percent)
-            and available_mb >= min_available_mb
-            and swap_percent < max_swap_percent,
-            min_available_mb,
-            max_swap_percent,
+        minimum = DEFAULT_SPORTS_ISOLATED_START_MIN_AVAILABLE_MB
+        ceiling = DEFAULT_SPORTS_ISOLATED_START_MAX_SWAP_PERCENT
+        return renderer_start_margin(
+            sample,
+            self._config_float("sports_isolated_start_min_available_mb", minimum),
+            self._config_float("sports_isolated_start_max_swap_percent", ceiling),
+            defaults=(minimum, ceiling),
         )
 
     def _sports_isolated_abort_thresholds(self):

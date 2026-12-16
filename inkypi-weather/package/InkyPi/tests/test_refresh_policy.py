@@ -1103,6 +1103,24 @@ def test_hard_swap_requires_low_memory_headroom():
     ) is ResourceTier.HARD
 
 
+def test_renderer_margin_preserves_config_defaults_and_strict_swap_limit():
+    def margin(available, swap, minimum=115.0, ceiling=70.0):
+        return refresh_policy.renderer_start_margin(
+            ResourceSample(available, swap), minimum, ceiling, defaults=(115.0, 70.0),
+        )
+
+    assert margin(115, 69.9) == (True, 115, 70)
+    assert margin(115, 70)[0] is False
+    assert margin(114.9, 20)[0] is False
+    assert margin(116, 40, 120, 50) == (False, 120, 50)
+    assert margin(116, 40, -1, 105) == (True, 115, 70)
+    assert margin(116, 40, 115, 0) == (False, 115, 0)
+    for invalid in (None, float("nan"), float("inf"), "bad", 10 ** 400):
+        assert margin(invalid, 0)[0] is False
+        assert margin(350, invalid)[0] is False
+        assert margin(200, 20, invalid, invalid) == (True, 115, 70)
+
+
 def test_resource_threshold_boundaries_cover_hard_soft_and_healthy():
     thresholds = ResourceThresholds()
 
