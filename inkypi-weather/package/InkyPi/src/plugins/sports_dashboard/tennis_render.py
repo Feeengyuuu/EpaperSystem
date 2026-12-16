@@ -1,8 +1,7 @@
 """A two-column tennis scoreboard for the lower-left region.
 
-Each tournament has one heading. The matches share the remaining height between
-two aligned player rows, with space for a total when a liquid market exists.
-A player keeps the same portrait, flag and name positions before and during play.
+Each tournament has one heading. Each match uses two aligned player rows.
+When both sides are quoted, a single decimal odds column follows the set scores.
 """
 
 from datetime import datetime
@@ -20,7 +19,7 @@ TOUR_MARKS = {"ATP": os.path.join(LOCAL_TEAM_LOGO_DIR, "atp.png"), "WTA": os.pat
 COLUMN_GAP = 12
 HEAD_HEIGHT = 26
 SET_W = 20
-DETAIL_H = 15
+ODDS_WIDTH = 43
 # The share of a WTA torso cut-out kept to match a headshot's framing (head and shoulders).
 TORSO_BUST_SHARE = 0.5
 # The share of a Wikidata photo's width, from its top middle, kept as the player's head.
@@ -59,34 +58,6 @@ def match_state_label(match, now):
     return f"{local:%m/%d %H:%M}"
 
 
-def _market_layout(match):
-    """Columns per player, then extra lines when set scores need the width."""
-    quotes = (match.get("prices") or {}) if match.get("state") != "post" else {}
-    sets = max((len(p.get("sets") or []) for p in match.get("players") or []), default=0)
-    columns, details = [], []
-    for key, title in (("kalshi", "K 胜"), ("poly", "P 胜")):
-        if key in quotes:
-            columns.append((title, 35, [f"{price:g}" for price in quotes[key]]))
-    if sets >= 4 and len(columns) == 2:
-        details.append("     ".join(f"{label}  {a:g} / {b:g}" for label, (a, b) in
-                                    (("K", quotes["kalshi"]), ("P", quotes["poly"]))))
-        columns.clear()
-    handicap = quotes.get("handicap")
-    if handicap:
-        line = handicap["line"]
-        a, b = handicap["prices"]
-        label = "P 让" + handicap["unit"]
-        if sets * SET_W + len(columns) * 35 + 63 <= 140:
-            columns.append((label + " / 价", 63, [f"{line:+g}  {a:g}", f"{-line:+g}  {b:g}"]))
-        else:
-            details.append(f"{label}    上 {line:+g}  {a:g}      下 {-line:+g}  {b:g}")
-    total = quotes.get("total")
-    if total:
-        a, b = total["prices"]
-        details.append(f"P 总{total['unit']} {total['line']:g}       大 {a:g}       小 {b:g}")
-    return columns, details
-
-
 def _short_name(player):
     name = str(player.get("name") or "").strip()
     parts = name.split()
@@ -103,9 +74,9 @@ class TennisRenderMixin:
             self._draw_centered_in_box(draw, bounds, "本周暂无网球赛事", self._font(15, True), COLORS["text"])
             return
         left, top, right, bottom = x1 + 5, y1 + 2, x2 - 5, y2 - 2
-        prices = next((m["prices"] for c in columns for m in c["shown"] if m.get("prices")), {})
-        if prices or "STALE" in str(source_state):
-            self._tennis_sources(draw, (left, bottom - 15, right, bottom), source_state, prices, now)
+        if "STALE" in str(source_state):
+            self._draw_text_in_box(draw, (left + 3, bottom - 15, right, bottom), "ESPN  旧缓存",
+                                   self._font(11, True), COLORS["text"])
             bottom -= 16
         width = (right - left - COLUMN_GAP * (len(columns) - 1)) // len(columns)
         for index, entry in enumerate(columns):
@@ -113,20 +84,6 @@ class TennisRenderMixin:
             if index:
                 draw.line((x - COLUMN_GAP // 2, top, x - COLUMN_GAP // 2, bottom), fill=COLORS["line"])
             self._draw_tennis_column(image, draw, (x, top, x + width, bottom), entry["tour"], entry, now, COLORS["blue"])
-
-    def _tennis_sources(self, draw, box, state, prices, now):
-        x1, y1, x2, y2 = box
-        draw.line((x1, y1, x2, y1), fill=COLORS["line"])
-        font = self._font(11, True)
-        credit = "ESPN  旧缓存" if "STALE" in str(state) else "ESPN  网球"
-        self._draw_text_in_box(draw, (x1 + 3, y1 + 1, x1 + 98, y2), credit, font, COLORS["text"])
-        if prices:
-            when = tennis._date(prices.get("as_of"))
-            stamp = when.astimezone(now.tzinfo).strftime("%m/%d %H:%M") if when and isinstance(now, datetime) else ""
-            self._draw_text_in_box(draw, (x1 + 104, y1 + 1, x2 - 165, y2), "K  Kalshi       P  Polymarket",
-                                   font, COLORS["blue"], align="center")
-            self._draw_text_in_box(draw, (x2 - 162, y1 + 1, x2 - 3, y2), f"报价（美分）  {stamp}", font,
-                                   COLORS["text"], align="right")
 
     def _draw_tennis_column(self, image, draw, box, tour, entry, now, accent):
         x1, y1, x2, y2 = [int(value) for value in box]
@@ -139,16 +96,10 @@ class TennisRenderMixin:
         top = y1 + HEAD_HEIGHT + 2
         draw.rectangle((x1, top - 2, x2, top - 1), fill=COLORS["text"])
         matches = entry.get("shown") or []
-        extras = [len(_market_layout(m)[1]) * DETAIL_H for m in matches]
-        # Three simultaneous long matches with multiple quoted lines would squeeze the
-        # faces and names. In that case keep the highest-priority two at a readable size.
-        if len(matches) > 2 and y2 - top - sum(extras) < 60 * len(matches):
-            matches, extras = matches[:2], extras[:2]
-        available = y2 - top - sum(extras)
-        for index, (match, extra) in enumerate(zip(matches, extras)):
-            height = available * (index + 1) // len(matches) - available * index // len(matches) + extra
-            self._draw_tennis_match(image, draw, (x1, top, x2, top + height - 1), match, now, accent, tour=tour)
-            top += height
+        for index, match in enumerate(matches):
+            start = top + (y2 - top + 1) * index // len(matches)
+            end = top + (y2 - top + 1) * (index + 1) // len(matches) - 1
+            self._draw_tennis_match(image, draw, (x1, start, x2, end), match, now, accent, tour=tour)
 
     def _draw_tennis_continued_head(self, draw, box, tour, tournament, accent):
         """The header of a column that carries on the tournament beside it: what it holds and, where
@@ -249,11 +200,11 @@ class TennisRenderMixin:
     def _draw_tennis_match(self, image, draw, box, match, now, accent, tour=None):
         x1, y1, x2, y2 = [int(value) for value in box]
         live = match.get("state") == "in"
-        columns, details = _market_layout(match)
+        odds = match.get("odds") if match.get("state") in ("pre", "in") else None
         players = match.get("players") or []
         sets = max((len(p.get("sets") or []) for p in players), default=0)
         # Keep the numbers aligned under their own heading, separate from the set scores.
-        right = x2 - sum(width for _, width, _ in columns)
+        right = x2 - (ODDS_WIDTH if odds else 0)
         bar = y1 + 17
         draw.rectangle((x1, y1, x2, bar), fill=COLORS["panel_gold"] if live else COLORS["paper"])
         draw.line((x1, y1, x2, y1), fill=COLORS["line"])
@@ -277,23 +228,15 @@ class TennisRenderMixin:
             court, font = self._tennis_fit(draw, court, round_end - court_left, 10, tour, min_size=10)
             self._draw_text_in_box(draw, (court_left, y1 + 1, round_end, bar), court, font, COLORS["text"])
 
-        foot = y2 - DETAIL_H * len(details)
-        for i, text in enumerate(details):
-            top = foot + i * DETAIL_H + 1
-            draw.rectangle((x1, top, x2, top + DETAIL_H - 1), fill=COLORS["panel_gold"])
-            self._draw_centered_in_box(draw, (x1, top, x2, top + DETAIL_H - 1), text,
-                                       self._tennis_font(tour, 11, True), COLORS["text"])
-        split = (bar + foot) // 2
-        rows = [(bar + 1, split), (split + 1, foot)]
-        x = right
-        for title, width, values in columns:
-            draw.line((x, y1 + 2, x, foot - 1), fill=COLORS["line"])
-            self._draw_centered_in_box(draw, (x + 1, y1 + 1, x + width, bar), title,
-                                       self._tennis_font(tour, 10, True), accent)
-            for (top, bottom), value in zip(rows, values):
-                value, font = self._tennis_fit(draw, value, width - 2, 13, tour, bold=True, min_size=10)
-                self._draw_centered_in_box(draw, (x + 1, top, x + width, bottom), value, font, COLORS["text"])
-            x += width
+        split = (bar + y2) // 2
+        rows = [(bar + 1, split), (split + 1, y2)]
+        if odds:
+            draw.line((right, y1 + 2, right, y2 - 1), fill=COLORS["line"])
+            self._draw_centered_in_box(draw, (right + 1, y1 + 1, x2, bar), "赔率", self._font(11, True), accent)
+            for (top, bottom), value in zip(rows, odds):
+                text, font = self._tennis_fit(draw, f"{value:.2f}", ODDS_WIDTH - 3, 14, tour,
+                                              bold=value < max(odds), min_size=10)
+                self._draw_centered_in_box(draw, (right + 1, top, x2, bottom), text, font, COLORS["text"])
         for (top, bottom), player in zip(rows, players):
             self._draw_tennis_player(image, draw, (x1 + 2, top, right - 2, bottom), player, match, sets, tour=tour)
 

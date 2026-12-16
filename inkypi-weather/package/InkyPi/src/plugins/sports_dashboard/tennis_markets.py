@@ -1,8 +1,7 @@
-"""Optional public tennis prices, in cents per $1 contract.
+"""Optional gross decimal match-winner odds in the order of the two players on screen.
 
-Both sources quote the match winner. Polymarket also identifies spread and total
-contracts by unit. The displayed price is the midpoint of a two-sided book, never
-a settled result, a first-set winner, or the default 50 on a nearly empty book.
+A winning contract returns $1 including the stake, before fees. Use the buy
+price of each outcome, and keep both players on the same source.
 """
 
 from __future__ import annotations
@@ -27,8 +26,6 @@ KALSHI_URL = "https://external-api.kalshi.com/trade-api/v2/events"
 MAX_SPREAD = 0.12  # dollars, between the bid and ask
 MAX_START_GAP = timedelta(hours=12)  # order-of-play changes, never a different day's rematch
 TTL_SECONDS = 180
-BOOKS = {"tennis_game_handicap": ("handicap", "局"), "tennis_match_totals": ("total", "局"),
-         "tennis_set_handicap": ("handicap", "盘"), "tennis_set_totals": ("total", "盘")}
 
 
 def _timestamp(value):
@@ -61,12 +58,18 @@ def _number(value):
         return None
 
 
-def _midpoint(bid, ask):
+def _book(bid, ask):
     low, high = _number(bid), _number(ask)
     if low is None or high is None or not 0 < low <= high < 1 or high - low > MAX_SPREAD + 1e-9:
         return None
-    cents = round((low + high) * 50, 1)
-    return cents if 0 < cents < 100 else None
+    return low, high
+
+
+def _decimal_pair(source, costs):
+    if any(cost <= 0 for cost in costs):
+        return {}
+    odds = [round(1 / cost, 2) for cost in costs]
+    return {source: odds} if all(math.isfinite(value) and value > 1 for value in odds) else {}
 
 
 def _outcomes(market):
@@ -80,43 +83,25 @@ def _outcomes(market):
 
 
 def poly_prices(event, tour, match):
-    """Project the two outcomes into scoreboard order, including the sign of the handicap."""
+    """The second outcome's ask is one dollar minus the first outcome's bid."""
     players = _names(match.get("players"))
     if (match.get("state") not in ("in", "pre") or event.get("closed") or event.get("ended")
             or event.get("seriesSlug") != tour.lower() or not _same_start(event.get("startTime"), match)
             or not _aligned(players, _names(event.get("teams")))):
         return {}
-    prices, ranks = {}, {}
     for market in event.get("markets") or []:
-        if (not isinstance(market, dict) or market.get("active") is not True
-                or market.get("acceptingOrders") is not True or market.get("closed")):
-            continue
-        kind = market.get("sportsMarketType")
-        midpoint = _midpoint(market.get("bestBid"), market.get("bestAsk"))
-        if midpoint is None or (kind != "moneyline" and kind not in BOOKS):
+        if (not isinstance(market, dict) or market.get("sportsMarketType") != "moneyline"
+                or market.get("active") is not True or market.get("acceptingOrders") is not True
+                or market.get("closed")):
             continue
         names = _outcomes(market)
-        key, unit = BOOKS.get(kind, ("poly", ""))
-        reference = ["over", "under"] if key == "total" else players
-        if not _aligned(reference, names):
+        book = _book(market.get("bestBid"), market.get("bestAsk"))
+        if not book or not _aligned(players, names):
             continue
-        pair = [midpoint, 100 - midpoint]
-        if names != reference:
-            pair.reverse()
-        if key == "poly":
-            prices[key] = pair
-            continue
-        line = _number(market.get("line"))
-        if line is None or abs(line) > 99 or (key == "total" and line <= 0):
-            continue
-        if key == "handicap" and names != reference:
-            line = -line
-        # One useful main line, not all alternate thresholds for the same match.
-        rank = (unit == "局", -abs(midpoint - 50), _number(market.get("liquidityNum")) or 0)
-        if key not in ranks or rank > ranks[key]:
-            prices[key] = {"unit": unit, "line": line, "prices": pair}
-            ranks[key] = rank
-    return prices
+        bid, ask = book
+        pair = [ask, round(1 - bid, 8)]
+        return _decimal_pair("poly", pair if names == players else pair[::-1])
+    return {}
 
 
 def _series(tour):
@@ -132,17 +117,18 @@ def kalshi_prices(event, tour, match):
     names = [name_key(leg.get("yes_sub_title")) for leg in legs if isinstance(leg, dict)]
     if len(legs) != 2 or not _aligned(players, names):
         return {}
-    prices = []
+    bids, asks = [], []
     for leg in legs:
         if leg.get("status") != "active" or not _same_start(leg.get("expected_expiration_time"), match):
             return {}
-        price = _midpoint(leg.get("yes_bid_dollars"), leg.get("yes_ask_dollars"))
-        if price is None:
+        book = _book(leg.get("yes_bid_dollars"), leg.get("yes_ask_dollars"))
+        if not book:
             return {}
-        prices.append(price)
-    if abs(sum(prices) - 100) > 2:
+        bids.append(book[0])
+        asks.append(book[1])
+    if sum(bids) > 1 + 1e-9 or sum(asks) < 1 - 1e-9 or abs(sum(bids) + sum(asks) - 2) > .04:
         return {}
-    return {"kalshi": prices if players == names else prices[::-1]}
+    return _decimal_pair("kalshi", asks if players == names else asks[::-1])
 
 
 def _feeds(tours):
@@ -161,7 +147,7 @@ def attach_prices(plugin, settings, columns, now):
     wanted = []
     for column in columns:
         for match in column["shown"]:
-            match.pop("prices", None)
+            match.pop("odds", None)
             if (column["tour"] in POLY_SERIES and match.get("state") in ("in", "pre")
                     and _timestamp(match.get("date"))
                     and not re.search(r"\b(?:TBD|TBA)\b", str(match.get("detail") or ""), re.I)):
@@ -169,7 +155,7 @@ def attach_prices(plugin, settings, columns, now):
     if not wanted:
         return
     keys = [(tour, row["date"], row["state"], _names(row.get("players"))) for tour, row in wanted]
-    version = "tennis-prices-v1-" + hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:20]
+    version = "tennis-decimal-v2-" + hashlib.sha256(json.dumps(keys).encode()).hexdigest()[:20]
 
     def fetch(client, deadline):
         deadline = min(deadline, time.monotonic() + 7)
@@ -200,5 +186,12 @@ def attach_prices(plugin, settings, columns, now):
     if not when or not timedelta() <= now - when <= timedelta(seconds=TTL_SECONDS):
         return
     for (_, row), result in zip(wanted, data.get("rows") or []):
-        if isinstance(result, dict) and result:
-            row["prices"] = {**result, "as_of": data["as_of"]}
+        if not isinstance(result, dict):
+            continue
+        # Never mix one player's quote from each venue.
+        for source in ("kalshi", "poly"):
+            pair = result.get(source)
+            if (isinstance(pair, list) and len(pair) == 2
+                    and all(isinstance(x, (int, float)) and 1 < x < math.inf for x in pair)):
+                row["odds"] = pair
+                break

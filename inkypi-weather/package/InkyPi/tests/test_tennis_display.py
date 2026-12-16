@@ -71,47 +71,51 @@ def test_limoges_is_not_given_a_250_badge():
 
 
 @pytest.mark.parametrize("colours", [DAY_COLORS, DEEP_NIGHT_COLORS])
-def test_prices_and_photos_remain_aligned_on_the_full_panel(monkeypatch, colours):
+def test_single_decimal_odds_column_beside_the_correct_players(monkeypatch, colours):
     plugin = SportsDashboard({"id": "sports_dashboard"})
     week = tennis.parse_scoreboard({"events": [feeds._angers()]}, "WTA")
     card = tennis.build_card({"WTA": week, "ATP": tennis.parse_scoreboard(feeds.ATP, "ATP")}, feeds.NOW)
-    live, scheduled, _done = card["columns"][1]["shown"]
-    live["prices"] = {"kalshi": [78, 22], "poly": [75, 25], "as_of": feeds.NOW.isoformat()}
-    scheduled["prices"] = {"poly": [87, 13], "as_of": feeds.NOW.isoformat(),
-                           "handicap": {"unit": "局", "line": -5.5, "prices": [56, 44]},
-                           "total": {"unit": "盘", "line": 2.5, "prices": [24, 76]}}
-    drawn, boxes = [], []
+    live, scheduled, done = card["columns"][1]["shown"]
+    live["odds"] = [1.54, 2.78]
+    scheduled["odds"] = [1.14, 7.7]
+    done["odds"] = [2.12, 1.67]  # an old price must never follow a completed match
+    drawn, boxes, values = [], [], {}
     paste = plugin._paste_tennis_row_face
+    center = plugin._draw_centered_in_box
 
     def portrait(image, box, player):
         boxes.append(box)
         return paste(image, box, player)
 
+    def record(draw, box, text, *args, **kwargs):
+        if text in ("1.54", "2.78", "1.14", "7.70"):
+            values[text] = box
+        return center(draw, box, text, *args, **kwargs)
+
     monkeypatch.setattr(plugin, "_paste_tennis_row_face", portrait)
+    monkeypatch.setattr(plugin, "_draw_centered_in_box", record)
     image = _render(plugin, "_draw_tennis_panel", card, feeds.NOW, colours, monkeypatch, drawn)
     assert image.size == (556, 268)
-    assert len(boxes) == 12 and all(y2 - y1 >= 21 and 0 <= x1 < x2 < 556 and 0 <= y1 < y2 < 268
+    assert len(boxes) == 12 and all(y2 - y1 >= 26 and 0 <= x1 < x2 < 556 and 0 <= y1 < y2 < 268
                                     for x1, y1, x2, y2 in boxes)
-    printed = " ".join(drawn)
-    for label in ("Kalshi", "Polymarket", "美分", "78", "22", "75", "25", "-5.5", "+5.5", "让局", "总盘", "2.5", "大", "小"):
-        assert label in printed
-    assert "TBD" not in printed
+    assert drawn.count("赔率") == 2
+    for amount, face in zip(("1.54", "2.78", "1.14", "7.70"), boxes[6:10]):
+        x1, top, x2, bottom = values[amount]
+        assert x1 > 490 and x2 < 556 and abs(top + bottom - face[1] - face[3]) <= 1
+    for label in ("Kalshi", "Polymarket", "美分", "让局", "总盘", "2.12", "1.67", "TBD", "报价"):
+        assert label not in " ".join(drawn)
 
 
-def test_three_five_set_matches_with_full_prices_keep_rows_readable(monkeypatch):
+def test_even_five_set_matches_leave_room_for_three_rows_and_decimal_odds(monkeypatch):
     plugin = SportsDashboard({"id": "sports_dashboard"})
     matches = []
     for number in range(1, 4):
         people = [{"name": name, "sets": [[6, None], [4, None], [7, 8], [5, None], [number, None]]}
                   for name in ("Alexandre Muller", "Alejandro Davidovich Fokina")]
-        prices = {"kalshi": [73.5, 26.5], "poly": [71, 29], "as_of": feeds.NOW.isoformat(),
-                  "handicap": {"unit": "局", "line": -2.5, "prices": [51, 49]},
-                  "total": {"unit": "局", "line": 46.5, "prices": [54, 46]}}
-        matches.append({"state": "in", "players": people, "round": f"Round {number}", "prices": prices})
+        matches.append({"state": "in", "players": people, "round": f"Round {number}", "odds": [1.2, 4.8]})
     column = {"tour": "ATP", "tournament": {"tour": "ATP", "name": "US Open"}, "shown": matches}
     drawn, boxes = [], []
     monkeypatch.setattr(plugin, "_paste_tennis_row_face", lambda image, box, player: boxes.append(box) or False)
-    _render(plugin, "_draw_tennis_panel", {"columns": [column]}, feeds.NOW, DAY_COLORS, monkeypatch, drawn)
-    assert "Round 1" in drawn and "Round 2" in drawn and "Round 3" not in drawn
-    assert len(boxes) == 4 and all(y2 - y1 >= 21 for _, y1, _, y2 in boxes)
-    assert all(label in " ".join(drawn) for label in ("73.5", "26.5", "-2.5", "+2.5", "46.5"))
+    _render(plugin, "_draw_tennis_panel", {"columns": [column, column]}, feeds.NOW, DAY_COLORS, monkeypatch, drawn)
+    assert drawn.count("1.20") == drawn.count("4.80") == drawn.count("Round 3") * 3 == 6
+    assert len(boxes) == 12 and all(y2 - y1 >= 26 for _, y1, _, y2 in boxes)

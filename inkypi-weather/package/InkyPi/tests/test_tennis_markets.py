@@ -40,25 +40,22 @@ def kalshi():
         for name, bid, ask in [(NAMES[1], "0.23", "0.25"), (NAMES[0], "0.75", "0.77")]]}
 
 
-def test_prices_follow_the_player_on_screen_even_when_provider_order_differs():
+def test_decimal_odds_use_the_buy_price_and_follow_the_player_when_sides_are_reversed():
     obj = event(poly("moneyline", NAMES[::-1], .26, .28),
                 poly("tennis_game_handicap", NAMES[::-1], .44, .46, -2.5),
                 poly("tennis_match_totals", ["Under", "Over"], .42, .44, 21.5),
                 poly("tennis_first_set_winner", NAMES, .99, .99))
-    assert markets.poly_prices(obj, "WTA", match()) == {
-        "poly": [73, 27], "handicap": {"unit": "局", "line": 2.5, "prices": [55, 45]},
-        "total": {"unit": "局", "line": 21.5, "prices": [57, 43]}}
-    assert markets.kalshi_prices(kalshi(), "WTA", match()) == {"kalshi": [76, 24]}
+    # Buying the first outcome costs .28. The opposite outcome costs 1 - .26.
+    assert markets.poly_prices(obj, "WTA", match()) == {"poly": [1.35, 3.57]}
+    assert markets.kalshi_prices(kalshi(), "WTA", match()) == {"kalshi": [1.30, 4.00]}
 
 
-def test_main_lines_prefer_games_and_competitive_quotes_without_confusing_sets_with_games():
+def test_no_moneyline_means_no_odds_even_if_another_market_is_trading():
     obj = event(poly("tennis_set_totals", ["Over 2.5", "Under 2.5"], .54, .56, 2.5),
-                poly("tennis_match_totals", ["Over", "Under"], .01, .99, 20.5),
+                poly("tennis_match_totals", ["Over", "Under"], .43, .47, 20.5),
                 poly("tennis_set_handicap", NAMES, .45, .47, -1.5),
                 poly("tennis_game_handicap", NAMES, .55, .57, -3.5))
-    result = markets.poly_prices(obj, "WTA", match())
-    assert result["total"] == {"unit": "盘", "line": 2.5, "prices": [55, 45]}
-    assert result["handicap"] == {"unit": "局", "line": -3.5, "prices": [56, 44]}
+    assert not markets.poly_prices(obj, "WTA", match())
 
 
 @pytest.mark.parametrize("values", [
@@ -90,7 +87,8 @@ def test_kalshi_checks_both_legs_and_rejects_late_or_unrelated_contracts():
         assert not markets.kalshi_prices(data, "WTA", match())
 
 
-def test_prices_are_short_lived_match_specific_and_optional(tmp_path, monkeypatch):
+@pytest.mark.parametrize("supply_kalshi", [True, False])
+def test_only_one_complete_pair_of_odds_is_shown_and_expires(tmp_path, monkeypatch, supply_kalshi):
     hits = []
 
     class Client:
@@ -99,7 +97,7 @@ def test_prices_are_short_lived_match_specific_and_optional(tmp_path, monkeypatc
             assert method == "GET" and kwargs["max_bytes"] and kwargs["timeout"] <= 4
             if "polymarket" in url:
                 return SimpleNamespace(data=[event(poly("moneyline", NAMES, .74, .76))])
-            if kwargs["params"]["series_ticker"] == "KXWTACHALLENGERMATCH":
+            if supply_kalshi and kwargs["params"]["series_ticker"] == "KXWTACHALLENGERMATCH":
                 return SimpleNamespace(data={"events": [kalshi()]})
             raise TimeoutError
 
@@ -109,12 +107,13 @@ def test_prices_are_short_lived_match_specific_and_optional(tmp_path, monkeypatc
     def fetch(when, settings=None, state="pre"):
         row = match(state)
         markets.attach_prices(plugin, settings or {}, [{"tour": "WTA", "shown": [row]}], when)
-        return row.get("prices") or {}
+        return row.get("odds") or []
 
     assert not fetch(NOW, state="post") and not hits
     assert not fetch(NOW, {"_theme_render_only": True}) and not hits
     result = fetch(NOW)
-    assert result["poly"] == [75, 25] and result["kalshi"] == [76, 24] and 2 <= len(hits) <= 3
+    assert result == ([1.30, 4.00] if supply_kalshi else [1.32, 3.85])
+    assert 2 <= len(hits) <= 3
     hits.clear()
     assert fetch(NOW + timedelta(minutes=1)) == result
     assert not fetch(NOW + timedelta(minutes=30), {"_theme_render_only": True}) and not hits
@@ -127,4 +126,4 @@ def test_unknown_start_never_queries_a_market_for_a_placeholder_date(tmp_path, m
     monkeypatch.setattr(markets.extra_feeds, "load", lambda *args, **kwargs: hits.append(args[2]) or ({}, ""))
     row = {**match(), "detail": time_label}
     markets.attach_prices(_Plugin(tmp_path), {}, [{"tour": "WTA", "shown": [row]}], NOW)
-    assert not hits and "prices" not in row
+    assert not hits and "odds" not in row
