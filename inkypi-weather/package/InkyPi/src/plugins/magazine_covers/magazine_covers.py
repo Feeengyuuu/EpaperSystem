@@ -54,7 +54,7 @@ from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled, TaskContext
 from security.ssrf import get_ssrf_policy
 from utils.app_utils import get_base_ui_font
-from utils.http_client import get_http_client
+from utils.http_client import DeadlineRetry, get_http_client
 from utils.safe_image import ImageLimits, safe_open_image
 
 logger = logging.getLogger(__name__)
@@ -232,6 +232,7 @@ GALLERY_ACCENT = (205, 38, 46)
 LABEL_FACT_ROWS = 2
 DATA_PROVIDER_ATTEMPT_LIMIT = 6
 DATA_HYDRATION_TIME_LIMIT_SECONDS = 75
+COVER_FETCH_RESERVE_SECONDS = 20.0
 HISTORICAL_CATALOG_REFRESH_HOURS = 24
 LATEST_COVER_REFRESH_HOURS = 6
 DEFAULT_SELECTION_HOLD_HOURS = 3
@@ -503,8 +504,12 @@ class MagazineCovers(BasePlugin):
         )
 
     def _generate_banked_image(self, settings, device_config):
-        data_deadline = self._monotonic() + DATA_HYDRATION_TIME_LIMIT_SECONDS
         self._raise_if_data_cancelled()
+        parent = current_task_context()
+        remaining = DATA_HYDRATION_TIME_LIMIT_SECONDS
+        if parent is not None:
+            remaining = min(remaining, parent.remaining_seconds())
+        data_deadline = self._monotonic() + remaining
         dimensions = self._display_dimensions(device_config)
         latest_sources = self._sources_from_settings(settings)
         if not latest_sources:
@@ -1410,14 +1415,20 @@ class MagazineCovers(BasePlugin):
 
     def _catalog_task_context(self, deadline):
         parent = current_task_context()
+        remaining = max(0.0, self._remaining_data_time(deadline))
+        if parent is not None:
+            remaining = min(remaining, parent.remaining_seconds())
+        # A partially refreshed catalog is usable. Leave time for cover downloads,
+        # validation and rendering even when all providers take their full slice.
+        reserve = min(COVER_FETCH_RESERVE_SECONDS, remaining / 2)
         if parent is None:
             return TaskContext.never_cancelled(
-                deadline_monotonic=deadline,
+                deadline_monotonic=deadline - reserve,
                 clock=self._monotonic,
             )
         return TaskContext(
             cancel_event=parent.cancel_event,
-            deadline_monotonic=min(parent.deadline_monotonic, deadline),
+            deadline_monotonic=min(parent.deadline_monotonic, parent.clock() + remaining) - reserve,
             clock=parent.clock,
         )
 
@@ -1893,6 +1904,12 @@ class MagazineCovers(BasePlugin):
         return payload.decode("utf-8", errors="replace")
 
     def _download_provider_bytes(self, url, *, source, kind, max_bytes, timeout, deadline=None):
+        def check_retry(delay):
+            self._raise_if_data_cancelled()
+            remaining = self._remaining_data_time(deadline)
+            if remaining is not None and delay >= remaining:
+                raise RuntimeError("Magazine DATA deadline cannot accommodate provider retry")
+
         policy = get_ssrf_policy()
         client = get_http_client()
         current_url = str(url or "").strip()
@@ -1912,14 +1929,15 @@ class MagazineCovers(BasePlugin):
             else:
                 connect_timeout = min(5, remaining / 2)
                 read_timeout = min(timeout, remaining - connect_timeout)
-            response = client.session.request(
-                "GET",
-                request_url,
-                headers=REQUEST_HEADERS,
-                timeout=(connect_timeout, read_timeout),
-                stream=True,
-                allow_redirects=False,
-            )
+            with DeadlineRetry.guard_retries(check_retry):
+                response = client.session.request(
+                    "GET",
+                    request_url,
+                    headers=REQUEST_HEADERS,
+                    timeout=(connect_timeout, read_timeout),
+                    stream=True,
+                    allow_redirects=False,
+                )
             try:
                 self._raise_if_data_cancelled()
                 remaining = self._remaining_data_time(deadline)

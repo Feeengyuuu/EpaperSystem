@@ -2603,6 +2603,48 @@ def test_magazine_download_uses_remaining_absolute_deadline_for_request_and_stre
     assert len(session.calls) == 1
 
 
+@pytest.mark.parametrize(("delay", "allowed"), [(1, True), (8, False), (90, False)])
+def test_magazine_provider_retry_wait_stays_inside_the_media_deadline(tmp_path, monkeypatch, delay, allowed):
+    import requests
+    from security.ssrf import SSRFPolicy
+    from utils.http_client import DeadlineRetry
+
+    plugin = make_banked_plugin(tmp_path)
+    source = {"name": "Shop", "url": "https://magazineshop.us/collections/shop"}
+    url = "https://cdn.shopify.com/cover.jpg"
+    policy = SSRFPolicy(resolver=magazine_resolver_for({"cdn.shopify.com": "93.184.216.34"}))
+    session = MagazineFakeRedirectSession([])
+    clock = [10.0]
+    waits = []
+
+    def request(method, request_url, **kwargs):
+        response = requests.Response()
+        response.status_code = 503
+        response.headers["Retry-After"] = str(delay)
+        clock[0] += 2
+        DeadlineRetry(total=1).sleep(response)
+        return MagazineFakeHttpResponse(200, url=url, payload=b"ok")
+
+    monkeypatch.setattr(session, "request", request)
+    monkeypatch.setattr(plugin, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(magazine_module, "get_ssrf_policy", lambda: policy)
+    monkeypatch.setattr(magazine_module, "get_http_client", lambda: MagazineFakeRedirectClient(session))
+    monkeypatch.setattr("utils.http_client.time.sleep", waits.append)
+
+    def download():
+        return plugin._download_provider_bytes(
+            url, source=source, kind="image", max_bytes=1024, timeout=35, deadline=20.0,
+        )
+
+    with DeadlineRetry.for_context(None):
+        if allowed:
+            assert download() == b"ok" and waits == [delay]
+        else:
+            with pytest.raises(RuntimeError, match="deadline"):
+                download()
+            assert not waits
+
+
 def test_magazine_connect_and_read_timeouts_share_one_remaining_deadline(
     tmp_path,
     monkeypatch,

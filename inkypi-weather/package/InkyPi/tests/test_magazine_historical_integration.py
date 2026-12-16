@@ -244,6 +244,59 @@ def test_fresh_partial_catalog_remains_due_until_coverage_target(tmp_path, monke
     ) is False
 
 
+@pytest.mark.parametrize(("parent_seconds", "first_remaining"), [(None, 20), (24, 12)])
+@pytest.mark.parametrize("has_candidates", [True, False])
+def test_slow_catalog_leaves_time_to_fetch_actual_covers(
+    tmp_path, monkeypatch, parent_seconds, first_remaining, has_candidates,
+):
+    from runtime.refresh_contracts import TaskContext
+
+    plugin = make_plugin(tmp_path)
+    settings = comprehensive_settings("catalog-and-media")
+    clock = [0.0]
+    monkeypatch.setattr(plugin, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(magazine_module, "write_context", lambda *_args, **_kwargs: None)
+    parent = None
+    if parent_seconds:
+        parent = TaskContext.never_cancelled(deadline_monotonic=parent_seconds, clock=plugin._monotonic)
+    monkeypatch.setattr(magazine_module, "current_task_context", lambda: parent)
+    pool = tuple(catalog_candidate(i) for i in range(12)) if has_candidates else ()
+    attempts = []
+
+    class SlowCatalog:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def load(self):
+            return ()
+
+        def refresh(self, *, context, **kwargs):
+            clock[0] = context.deadline_monotonic
+            return SimpleNamespace(candidates=pool, added_count=len(pool), request_count=12,
+                                   errors={"refresh:deadline": "exhausted"}, deadline_exhausted=True)
+
+    def load(source, dimensions, force_refresh=False, deadline=None):
+        candidate = source.get("historical_candidate")
+        attempts.append((bool(candidate), deadline - clock[0]))
+        clock[0] += 0.5
+        return {
+            "image": cover_image(len(attempts)),
+            "image_url": candidate["cover_url"] if candidate else "https://cdn.shopify.com/latest.jpg",
+            "page_url": candidate["record_url"] if candidate else source["url"],
+            "title": candidate["issue_title"] if candidate else source["name"],
+        }
+
+    monkeypatch.setattr(magazine_module, "MagazineHistoricalCatalog", SlowCatalog)
+    monkeypatch.setattr(plugin, "_load_cover", load)
+    with plugin.generate_image(settings, DummyDeviceConfig()) as generated:
+        assert generated.size == (800, 480)
+    assert attempts[0][1] == first_remaining
+    assert any(archived for archived, _ in attempts) == has_candidates
+    assert any(not archived for archived, _ in attempts)
+    assert clock[0] <= (parent_seconds or magazine_module.DATA_HYDRATION_TIME_LIMIT_SECONDS)
+    assert len(attempts) <= magazine_module.DATA_PROVIDER_ATTEMPT_LIMIT
+
+
 def test_comprehensive_data_hydrates_catalog_and_keeps_latest_fallback_channel(
     tmp_path,
     monkeypatch,
