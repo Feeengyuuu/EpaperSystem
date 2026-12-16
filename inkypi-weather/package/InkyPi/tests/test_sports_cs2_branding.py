@@ -545,7 +545,7 @@ def test_cs2_card_without_any_event_logo_draws_a_badge_instead_of_the_tag_bar(mo
     try:
         with Image.new("RGB", (120, 80), palette["panel"]) as canvas:
             assert plugin._draw_valve_focus_event_logo(canvas, (8, 8, 87, 65), primary)
-            inside = set(canvas.crop((8, 8, 88, 66)).getdata())
+            inside = set(canvas.crop((8, 8, 88, 66)).get_flattened_data())
             assert len(inside) > 2
             assert canvas.getpixel((100, 70)) == palette["panel"]
     finally:
