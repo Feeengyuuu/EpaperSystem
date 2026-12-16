@@ -62,6 +62,68 @@ def test_the_grid_parser_steps_the_day_and_counts_renewables():
     assert sources.parse_grid("Time,Solar\n", DEMAND) == {}
 
 
+def test_goes_crops_the_validated_sector_before_making_an_independent_image(monkeypatch):
+    from types import SimpleNamespace
+
+    payload = io.BytesIO()
+    with Image.new("RGB", (2400, 2400), "#305580") as image:
+        ImageDraw.Draw(image).rectangle((540, 1100, 716, 1180), fill="#ffbb22")
+        image.save(payload, "JPEG")
+    body = payload.getvalue()
+    with Image.open(io.BytesIO(body)) as image:
+        crop, home = sources.cut_goes(image)
+    with crop:
+        expected = sources.encode_jpeg(crop)
+
+    def fetch(url, context, *, max_bytes):
+        assert url == sources.GOES_URL and len(body) <= max_bytes
+        return SimpleNamespace(data=body, headers={"Last-Modified": "Sun, 06 Sep 2026 12:15:00 GMT"})
+
+    copy = Image.Image.copy
+
+    def checked_copy(self):
+        assert self.size != (2400, 2400), "duplicated the entire GOES sector"
+        return copy(self)
+
+    monkeypatch.setattr(sources, "_bytes", fetch)
+    monkeypatch.setattr(Image.Image, "copy", checked_copy)
+    assert sources.fetch_goes(None, now=datetime(2026, 9, 6, 12, 23, tzinfo=timezone.utc)) == {
+        "image": expected, "home": list(home), "taken_at": "2026-09-06T12:15:00+00:00",
+    }
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("stale", ["goes", "grid", "trends"])
+def test_each_stale_planet_feed_labels_only_its_own_card(monkeypatch, mode, stale):
+    now = datetime(2026, 10, 25, 8, 5, tzinfo=sources.PACIFIC)
+    payload = _payload()
+    details = {}
+    original = render._card
+
+    def capture(canvas, key, title, detail="", source=None):
+        details[key] = (detail, source)
+        return original(canvas, key, title, detail, source)
+
+    monkeypatch.setattr(render, "_card", capture)
+    for feed in ("goes", "grid", "trends"):
+        payload[feed].update(state="fresh_cache", fetched_at="2026-10-25T14:35:00+00:00")
+    settings = {"_inkypi_theme": {"mode": mode}}
+    with render.render_page((800, 480), payload, settings, now, {}):
+        live = details.copy()
+    payload[stale]["state"] = "stale_cache"
+    with render.render_page((800, 480), payload, settings, now, {}):
+        key = "earth" if stale == "goes" else stale
+        assert [k for k, detail in details.items() if live[k] != detail] == [key]
+        detail, logo = details[key]
+        assert "缓存" in detail
+        if stale == "goes":
+            assert logo == "noaa" and "GOES-West" in detail
+        if stale == "grid":
+            assert payload["grid"]["data"]["now"]["time"] in detail and "预测" in detail
+        if stale == "trends":
+            assert logo == "google_trends" and "10/25 07:35" in detail
+
+
 def test_the_satellite_crop_is_centred_on_home():
     image = Image.new("RGB", (2400, 2400), (0, 0, 0))
     ImageDraw.Draw(image).rectangle((sources.GOES_HOME[0] - 3, sources.GOES_HOME[1] - 3,
@@ -286,6 +348,118 @@ def test_the_whole_earth_is_cut_from_the_black_of_space():
     assert disc.getpixel((31, 31)) == (30, 90, 170, 255)
     assert disc.getpixel((4, 31))[3] == 255 and disc.getpixel((4, 31))[:3] != (0, 0, 0)
     assert render._earth_disc(None, 62) is None
+
+
+def _infrared_fixture(monkeypatch, *, time="2026-12-16T15:13:00Z", problem=None, budget=15):
+    from types import SimpleNamespace
+    from runtime.refresh_contracts import TaskContext
+    from utils.http_client import HttpStatusError
+
+    calls = []
+    context = TaskContext.never_cancelled(deadline_monotonic=budget, clock=lambda: 0)
+    now = datetime(2026, 12, 16, 15, 16, tzinfo=timezone.utc)
+    metadata = f"""<WMT_MS_Capabilities><Capability><Layer>
+      <Layer><Name>other</Name><Extent name="time" default="2026-12-16T15:15:00Z"/></Layer>
+      <Layer><Name>goes_longwave_imagery</Name>
+      <Extent name="time" default="{time}">2026-12-16T14:00:00Z,{time}</Extent></Layer>
+      </Layer></Capability></WMT_MS_Capabilities>""".encode()
+    picture = io.BytesIO()
+    with Image.new("RGBA", (500, 300) if problem != "size" else (320, 300), "#333333") as tile:
+        if problem != "blank":
+            # Reference points at San Francisco and San Jose in the fixed Web Mercator region.
+            for x, y in [(222, 102), (282, 164)]:
+                tile.paste("white", (x - 4, y - 4, x + 4, y + 4))
+        if problem == "alpha":
+            tile.putalpha(0)
+        tile.save(picture, format="PNG")
+
+    def request(method, url, **kwargs):
+        assert method == "GET" and kwargs["context"] is context
+        if url == sources.GOES_URL:
+            calls.append("GeoColor")
+            if problem == "stale":
+                return SimpleNamespace(data=b"", headers={"Last-Modified": "Wed, 16 Dec 2026 10:00:00 GMT"})
+            if problem == "cancel":
+                context.cancel_event.set()
+            raise HttpStatusError("GET", url, 502)
+        assert url == "https://nowcoast.noaa.gov/geoserver/satellite/ows"
+        params = kwargs["params"]
+        assert not kwargs["allow_redirects"]
+        calls.append(params["REQUEST"])
+        if params["REQUEST"] == "GetCapabilities":
+            assert len(metadata) <= kwargs["max_bytes"] <= 256 * 1024
+            return SimpleNamespace(data=metadata)
+        assert params["REQUEST"] == "GetMap" and params["TIME"] == time
+        assert params["SRS"] == "EPSG:3857" and params["LAYERS"] == "goes_longwave_imagery"
+        assert params["BBOX"] == "-13850000,4350000,-13350000,4650000"
+        assert kwargs["max_bytes"] <= 1024 * 1024
+        return SimpleNamespace(data=picture.getvalue())
+
+    monkeypatch.setattr(sources, "get_http_client", lambda: SimpleNamespace(request_bytes=request))
+    return context, now, calls
+
+
+@pytest.mark.parametrize("problem", ["502", "stale"])
+def test_goes_switches_to_time_pinned_noaa_infrared_for_the_same_sky(monkeypatch, problem):
+    context, now, calls = _infrared_fixture(monkeypatch, problem=problem)
+    data = sources.fetch_goes(context, now=now)
+    assert calls == ["GeoColor", "GetCapabilities", "GetMap"]
+    assert data["product"] == "infrared" and data["taken_at"] == "2026-12-16T15:13:00+00:00"
+    assert data["home"] == [183, 83]
+    with sources.decode_image(data["image"]) as image:
+        assert image.size == sources.GOES_SIZE
+        assert image.getpixel((124, 43))[0] > 210 and image.getpixel((197, 120))[0] > 210
+        assert image.getpixel((183, 83))[0] < 40
+
+
+@pytest.mark.parametrize("stamp", ["2026-12-16T14:00:00Z", "2026-12-16T15:30:00Z", "2026-12-16T15:13:00", "?"])
+def test_goes_refuses_old_future_or_undated_infrared_before_requesting_a_tile(monkeypatch, stamp):
+    context, now, calls = _infrared_fixture(monkeypatch, time=stamp)
+    with pytest.raises(ValueError):
+        sources.fetch_goes(context, now=now)
+    assert calls == ["GeoColor", "GetCapabilities"]
+
+
+@pytest.mark.parametrize("problem", ["blank", "alpha", "size"])
+def test_goes_refuses_empty_or_misaligned_noaa_tiles(monkeypatch, problem):
+    context, now, _ = _infrared_fixture(monkeypatch, problem=problem)
+    with pytest.raises(ValueError):
+        sources.fetch_goes(context, now=now)
+
+
+def test_goes_does_not_start_another_request_after_cancellation_or_at_the_deadline(monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+    from utils.http_client import HttpStatusError
+
+    context, now, calls = _infrared_fixture(monkeypatch, problem="cancel")
+    with pytest.raises(TaskCancelled):
+        sources.fetch_goes(context, now=now)
+    assert calls == ["GeoColor"]
+    context, now, calls = _infrared_fixture(monkeypatch, budget=2)
+    with pytest.raises(HttpStatusError):
+        sources.fetch_goes(context, now=now)
+    assert calls == ["GeoColor"]
+
+
+@pytest.mark.parametrize("state", ["live", "fresh_cache", "stale_cache"])
+def test_infrared_card_labels_the_product_and_observation_even_after_reopening(monkeypatch, state):
+    data = _payload()
+    data["goes"]["state"] = state
+    data["goes"]["data"]["product"] = "infrared"
+    canvas = render.PageCanvas(render._palette({"_inkypi_theme": {"mode": "day"}}))
+    words = []
+    draw = canvas.text
+
+    def capture(xy, text, *args, **kwargs):
+        words.append(str(text))
+        return draw(xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(canvas, "text", capture)
+    render._earth(canvas, data)
+    assert any("红外云图" in text for text in words)
+    assert any(text == "GOES · 07:55" for text in words)
+    assert not any("GOES-18" in text for text in words)
+    assert any("缓存" in text for text in words) is (state == "stale_cache")
 
 
 def test_himawari_is_asked_for_its_newest_whole_disc(monkeypatch):

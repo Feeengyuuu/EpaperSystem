@@ -23,11 +23,11 @@ from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 from runtime.refresh_contracts import TaskCancelled
-from utils.http_client import get_http_client
-from utils.safe_image import ImageLimits, safe_open_base64_image, safe_open_image
+from utils.http_client import HttpClientError, HttpStatusError, get_http_client
+from utils.safe_image import ImageLimits, safe_image_view, safe_open_base64_image, safe_open_image
 
 logger = logging.getLogger(__name__)
 PACIFIC = ZoneInfo("America/Los_Angeles")
@@ -65,6 +65,15 @@ GOES_PX_PER_DEGREE = 158.0
 GOES_SPAN = (420, 190)
 GOES_SIZE = (366, 166)
 _GOES_LIMITS = ImageLimits(max_bytes=8 * 1024 * 1024, max_width=2400, max_height=2400, max_pixels=2400 * 2400)
+# A fixed Northern California window in Web Mercator metres. Never send the
+# household marker to a map server. One pixel here spans 1 km in the map.
+_NOWCOAST = "https://nowcoast.noaa.gov/geoserver/satellite/ows"
+_IR_LAYER = "goes_longwave_imagery"
+_IR_REGION = (-13850000, 4350000, -13350000, 4650000)
+_IR_SIZE = (500, 300)
+_IR_LIMITS = ImageLimits(max_bytes=1024 * 1024, max_width=500, max_height=300, max_pixels=150000,
+                         allowed_formats=frozenset({"PNG"}))
+_WMS = {"SERVICE": "WMS", "VERSION": "1.1.1"}
 RAINVIEWER_URL = "https://api.rainviewer.com/public/weather-maps.json"
 RAIN_ZOOM, RAIN_RADIUS_KM = 7, 30
 EPIC_URL = "https://epic.gsfc.nasa.gov/api/natural"
@@ -351,16 +360,96 @@ def cut_goes(image):
     return crop.resize(GOES_SIZE, Image.Resampling.LANCZOS), (round(home[0]), round(home[1]))
 
 
-def fetch_goes(context):
+def _check_goes_time(taken, now):
+    if taken.tzinfo is None or not -timedelta(minutes=5) <= now - taken <= timedelta(minutes=30):
+        raise ValueError("GOES image is outside the current observation window")
+
+
+def _infrared_time(metadata, now):
+    # Read the specific GOES layer only. GeoServer also lists unrelated mosaics.
+    xml = metadata.decode("utf-8")
+    if "<!ENTITY" in xml or "\x00" in xml:
+        raise ValueError("unexpected nowCOAST capabilities document")
+    root = ElementTree.fromstring(xml)
+    for layer in root.iter("Layer"):
+        if layer.findtext("Name") == _IR_LAYER:
+            times = layer.find("Extent[@name='time']")
+            if times is not None:
+                taken = datetime.fromisoformat(times.get("default", ""))
+                _check_goes_time(taken, now)
+                return taken.astimezone(timezone.utc)
+    raise ValueError("nowCOAST listed no GOES observation time")
+
+
+def _infrared_crop(tile):
+    # Use the same Mercator scale and field of view as sky_position / cut_goes,
+    # so all existing city labels and the rain ring keep their coordinates.
+    west, south, east, north = _IR_REGION
+    per_degree = math.pi * 6378137 / 180
+    sx = tile.width * per_degree / (east - west)
+    sy = tile.height * per_degree / (north - south)
+    x = (HOME[1] - west / per_degree) * sx
+    y = (north / per_degree - _mercator(HOME[0])) * sy
+    dx = GOES_SPAN[0] * sx / (2 * GOES_PX_PER_DEGREE)
+    dy = GOES_SPAN[1] * sy / (2 * GOES_PX_PER_DEGREE)
+    with tile.convert("RGBA") as rgba:
+        region = rgba.resize(GOES_SIZE, Image.Resampling.LANCZOS, box=(x - dx, y - dy, x + dx, y + dy))
+    with region, region.convert("L") as gray:
+        if region.getextrema()[3][0] < 250 or gray.getextrema()[0] == gray.getextrema()[1]:
+            raise ValueError("nowCOAST returned an incomplete infrared image")
+        return ImageOps.autocontrast(gray)
+
+
+def _goes_infrared(context, now):
+    def request(params, limit):
+        context.raise_if_cancelled()
+        response = get_http_client().request_bytes(
+            "GET", _NOWCOAST, params={**_WMS, **params}, headers={"User-Agent": USER_AGENT},
+            context=context, timeout=(2, 4), max_bytes=limit, allow_redirects=False,
+        )
+        context.raise_if_cancelled()
+        return response.data
+
+    taken = _infrared_time(request({"REQUEST": "GetCapabilities"}, 160 * 1024), now)
+    raw = request({
+        "REQUEST": "GetMap", "LAYERS": _IR_LAYER, "STYLES": "", "SRS": "EPSG:3857",
+        "BBOX": ",".join(map(str, _IR_REGION)), "WIDTH": _IR_SIZE[0], "HEIGHT": _IR_SIZE[1],
+        "FORMAT": "image/png", "TRANSPARENT": "TRUE", "TIME": taken.isoformat().replace("+00:00", "Z"),
+    }, _IR_LIMITS.max_bytes)
+    with safe_image_view(raw, limits=_IR_LIMITS) as tile:
+        if tile.size != _IR_SIZE:
+            raise ValueError("wrong dimensions for nowCOAST image")
+        with _infrared_crop(tile) as crop:
+            return {"image": encode_jpeg(crop), "home": list(map(round, sky_position(*HOME))),
+                    "taken_at": taken.isoformat(), "product": "infrared"}
+
+
+def _goes_geocolor(context, now):
     response = _bytes(GOES_URL, context, max_bytes=_GOES_LIMITS.max_bytes)
-    image = safe_open_image(io.BytesIO(response.data), limits=_GOES_LIMITS)
-    crop, home = cut_goes(image)
-    taken = response.headers.get("Last-Modified") or response.headers.get("last-modified") or ""
+    stamp = response.headers.get("Last-Modified") or response.headers.get("last-modified") or ""
+    taken = datetime.strptime(stamp, "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=timezone.utc)
+    _check_goes_time(taken, now)
+    with safe_image_view(response.data, limits=_GOES_LIMITS) as image:
+        if image.size != (2400, 2400):
+            raise ValueError("wrong dimensions for GOES GeoColor sector")
+        crop, home = cut_goes(image)
+    with crop:
+        return {"image": encode_jpeg(crop), "home": list(home), "taken_at": taken.isoformat()}
+
+
+def fetch_goes(context, *, now=None):
+    now = now or datetime.now(timezone.utc)
     try:
-        taken_at = datetime.strptime(taken, "%a, %d %b %Y %H:%M:%S GMT").replace(tzinfo=timezone.utc).isoformat()
-    except ValueError:
-        taken_at = ""
-    return {"image": encode_jpeg(crop), "home": list(home), "taken_at": taken_at}
+        return _goes_geocolor(context, now)
+    except TaskCancelled:
+        raise
+    except (HttpClientError, ValueError, OSError) as exc:
+        context.raise_if_cancelled()
+        if context.remaining_seconds() < 4:
+            raise
+        reason = f"HTTP {exc.status}" if isinstance(exc, HttpStatusError) else type(exc).__name__
+        logger.info("GOES GeoColor unavailable (%s), trying NOAA nowCOAST infrared", reason)
+    return _goes_infrared(context, now)
 
 
 def valid_goes(data):

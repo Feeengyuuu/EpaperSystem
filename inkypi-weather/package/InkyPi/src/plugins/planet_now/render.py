@@ -22,6 +22,7 @@ from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
+from plugins.base_plugin.source_book import STALE_CACHE
 from utils.doodle_backdrop import paint_doodles
 from utils.image_badges import draw_image_badge
 from utils.local_wordmark import load_source_logo, paste_header_logo_row, paste_local_wordmark
@@ -354,7 +355,11 @@ def _local_time(iso):
 def _earth(canvas, payload):
     goes, rain, epic = (payload.get(name, {}).get("data") or {} for name in ("goes", "rain", "epic"))
     taken = _local_time(goes.get("taken_at"))
-    _card(canvas, "earth", "湾区上空", "GOES-West 卫星云图", source="noaa")
+    infrared = goes.get("product") == "infrared"
+    detail = "GOES 红外云图" if infrared else "GOES-West 卫星云图"
+    if (payload.get("goes") or {}).get("state") == STALE_CACHE:
+        detail += " · 缓存"
+    _card(canvas, "earth", "湾区上空", detail, source="noaa")
     left, top, right, bottom = CARDS["earth"]
     box = (left + 8, top + HEADER + 6, right - 8, bottom - 6)
     size = (box[2] - box[0], box[3] - box[1])
@@ -388,7 +393,8 @@ def _earth(canvas, payload):
     canvas.draw.ellipse((hx - 3, hy - 3, hx + 3, hy + 3), fill=canvas.color("gold"))
     _chip(canvas, (hx + 9, hy - 9), "家", size=10, fill=(18, 26, 32), color=(255, 255, 255))
     if taken is not None:
-        _chip(canvas, (box[0] + 6, box[1] + 6), f"GOES-18 · {taken:%H:%M}", fill=(18, 26, 32), color=(255, 255, 255))
+        label = "GOES" if infrared else "GOES-18"
+        _chip(canvas, (box[0] + 6, box[1] + 6), f"{label} · {taken:%H:%M}", fill=(18, 26, 32), color=(255, 255, 255))
     if rain:
         coverage = float(rain.get("coverage") or 0)
         text, fill = ((f"{RAIN_RADIUS_KM} km 内无雨", "dry") if coverage < 0.01 else
@@ -452,8 +458,10 @@ def _grid(canvas, payload):
     grid = payload.get("grid", {}).get("data") or {}
     stats = (payload.get("grid_stats") or {}).get("data") or {}
     now = grid.get("now") or {}
-    span = _card(canvas, "grid", "加州电网", f"{now.get('time', '--:--')} · 虚线为预测用电" if now else "",
-                 source="caiso")
+    detail = f"{now.get('time', '--:--')} · 虚线为预测用电" if now else ""
+    if detail and payload["grid"].get("state") == STALE_CACHE:
+        detail = f"缓存 {now.get('time', '--:--')} · 虚线为预测"
+    span = _card(canvas, "grid", "加州电网", detail, source="caiso")
     left, top, right, bottom = CARDS["grid"]
     _grid_status(canvas, stats, span, top)
     if not grid.get("series"):
@@ -622,7 +630,11 @@ def _trends(canvas, payload, images):
     trends = (payload.get("trends", {}).get("data") or {}).get("items") or []
     wiki = (payload.get("wiki", {}).get("data") or {}).get("articles") or []
     songs = (payload.get("apple", {}).get("data") or {}).get("songs") or []
-    if songs and _itunes_chart(payload):
+    if trends and payload["trends"].get("state") == STALE_CACHE:
+        fetched = _local_time(payload["trends"].get("fetched_at"))
+        detail = f"缓存 {fetched:%m/%d %H:%M}" if fetched else "缓存"
+        _card(canvas, "trends", "美国热度", detail, source="google_trends")
+    elif songs and _itunes_chart(payload):
         # The stand-in chart counts sales, not plays: its own logo and its own word.
         _card(canvas, "trends", "美国热度", f"热销 · {songs[0]['name']}", source="itunes")
     elif songs:
