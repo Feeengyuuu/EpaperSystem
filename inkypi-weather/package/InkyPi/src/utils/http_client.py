@@ -120,10 +120,24 @@ class DeadlineRetry(Retry):
         finally:
             cls._state.context = previous
 
+    @classmethod
+    @contextmanager
+    def guard_retries(cls, check):
+        """Let a shorter, optional operation decline a retry before urllib3 waits."""
+        previous = getattr(cls._state, "retry_guard", None)
+        cls._state.retry_guard = check
+        try:
+            yield
+        finally:
+            cls._state.retry_guard = previous
+
     def sleep(self, response=None):
         delay = self.get_retry_after(response) if response is not None else None
         if delay is None:
             delay = self.get_backoff_time()
+        guard = getattr(self._state, "retry_guard", None)
+        if guard is not None:
+            guard(delay or 0.0)
         if not delay or delay <= 0:
             return
         context = getattr(self._state, "context", None)

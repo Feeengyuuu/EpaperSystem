@@ -55,21 +55,26 @@ def resource_cache_metrics(plugin_id):
 
 
 class _MeasuredResponse:
-    def __init__(self, response):
+    def __init__(self, response, checkpoint=None):
         self.response = response
+        self.checkpoint = checkpoint
         self.bytes = 0
 
     def __getattr__(self, name):
         return getattr(self.response, name)
 
     def iter_content(self, chunk_size):
+        if self.checkpoint is not None:
+            self.checkpoint()
         for chunk in self.response.iter_content(chunk_size=chunk_size):
+            if self.checkpoint is not None:
+                self.checkpoint()
             self.bytes += len(chunk or b"")
             yield chunk
 
 
-def measured_image_response(response, **kwargs):
-    measured = _MeasuredResponse(response)
+def measured_image_response(response, *, checkpoint=None, **kwargs):
+    measured = _MeasuredResponse(response, checkpoint)
     image = safe_open_image_response(measured, **kwargs)
     image.info["resource_downloaded_bytes"] = measured.bytes
     return image

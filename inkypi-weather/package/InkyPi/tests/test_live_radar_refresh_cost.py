@@ -70,6 +70,97 @@ def _cover_session(monkeypatch, calls):
     monkeypatch.setattr(live_radar_module, "get_http_session", lambda: FakeSession())
 
 
+@pytest.mark.parametrize("failure", ["retry", "stream", "cancel", "cancel_read", "cancel_get"])
+def test_media_budget_also_covers_provider_backoff_and_response_chunks(monkeypatch, tmp_path, failure):
+    import requests
+    from utils.http_client import DeadlineRetry, TimeoutSession
+
+    plugin = _plugin(tmp_path)
+    plugin._fetch_statuses = lambda *_: [
+        {"ok": True, "platform": "twitch", "id": "test", "status": {"isLive": True}}]
+    waits, chunks, closed = [], [], []
+    clock = [0.0]
+    plugin._status_refresh_clock = lambda: clock[0]
+    context = TaskContext.never_cancelled(deadline_monotonic=180, clock=lambda: clock[0])
+
+    def wait(delay):
+        waits.append(delay)
+        clock[0] += delay
+        return False
+
+    monkeypatch.setattr(context.cancel_event, "wait", wait)
+
+    class SlowImage:
+        headers = {}
+
+        def iter_content(self, chunk_size):
+            for index in range(15):
+                clock[0] += 2
+                chunks.append(index)
+                if failure in {"cancel", "cancel_read"} and index == 1:
+                    context.cancel_event.set()
+                    if failure == "cancel_read":
+                        raise requests.Timeout("read stopped")
+                yield b"payload"
+
+        def close(self):
+            closed.append(True)
+
+    def request(*_args, **_kwargs):
+        if failure == "cancel_get":
+            context.cancel_event.set()
+            raise requests.ConnectionError("request stopped")
+        if failure == "retry":
+            response = requests.Response()
+            response.status_code = 503
+            response.headers["Retry-After"] = "90"
+            DeadlineRetry(total=1).sleep(response)
+            raise requests.Timeout("fixture")
+        return SlowImage()
+
+    def draw(*_):
+        plugin._load_cover_source("https://example.test/slow.jpg", 60)
+        return Image.new("RGB", (800, 480))
+
+    monkeypatch.setattr(requests.Session, "request", request)
+    plugin._render_dashboard = draw
+    settings = {"roomsText": "twitch|test|Test"}
+    with TimeoutSession() as session, bind_long_task_runtime(context, InstanceIdentity("radar", 1, 1)):
+        monkeypatch.setattr(live_radar_module, "get_http_session", lambda: session)
+        if failure.startswith("cancel"):
+            with pytest.raises(TaskCancelled):
+                plugin.generate_image(settings, FakeDeviceConfig())
+            assert len(chunks) == (0 if failure == "cancel_get" else 2)
+            assert not list(tmp_path.glob("*.retry.json"))
+        else:
+            plugin.generate_image(settings, FakeDeviceConfig()).close()
+    assert not waits
+    assert clock[0] <= 20
+    if failure not in {"retry", "cancel_get"}:
+        assert closed == [True]
+
+
+def test_retry_wait_guard_is_local_and_restored_after_optional_media(monkeypatch):
+    import requests
+    from utils.http_client import DeadlineRetry
+
+    response = requests.Response()
+    response.status_code = 503
+    response.headers["Retry-After"] = "17"
+    waits = []
+    monkeypatch.setattr("utils.http_client.time.sleep", waits.append)
+
+    def expired(delay):
+        raise TimeoutError("optional media budget exhausted")
+
+    with DeadlineRetry.for_context(None):
+        with pytest.raises(TimeoutError, match="optional media budget exhausted"):
+            with DeadlineRetry.guard_retries(expired):
+                DeadlineRetry(total=1).sleep(response)
+        DeadlineRetry(total=1).sleep(response)
+    assert waits == [17]
+
+
 def test_slow_snapshots_leave_time_for_the_dashboard_and_do_not_poison_other_media(monkeypatch, tmp_path):
     plugin = _plugin(tmp_path)
     plugin._fetch_statuses = lambda *_args: [

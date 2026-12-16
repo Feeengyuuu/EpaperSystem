@@ -32,7 +32,7 @@ from utils.doodle_backdrop import paint_doodles
 from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled
 from utils.cache_manager import touch_in_use
-from utils.http_client import get_http_session
+from utils.http_client import DeadlineRetry, get_http_session
 from utils.image_badges import draw_image_badge
 from utils.picture_grounds import readable_on
 from utils.safe_image import ImageLimits
@@ -3944,23 +3944,46 @@ class LiveRadar(BasePlugin):
         """Share one allowance across optional snapshots and avatars for this page."""
         context = current_task_context()
         deadline = _MEDIA_DEADLINE.get()
-        timeout = 12
-        if context is not None:
-            context.raise_if_cancelled()
-        if deadline is not None:
-            remaining = deadline - self._status_refresh_now()
+
+        def remaining():
             if context is not None:
-                remaining = min(remaining, context.remaining_seconds() - MEDIA_RENDER_RESERVE_SECONDS)
-            if remaining < 1:
-                return None
-            # The shared session can retry a GET once.
-            timeout = min(4.0, remaining / 2)
+                context.raise_if_cancelled()
+            if deadline is None:
+                return math.inf
+            seconds = deadline - self._status_refresh_now()
+            if context is not None:
+                seconds = min(seconds, context.remaining_seconds() - MEDIA_RENDER_RESERVE_SECONDS)
+            return seconds
+
+        def checkpoint(delay=0):
+            seconds = remaining()
+            if delay >= seconds:
+                raise TimeoutError("LiveRadar media allowance exhausted")
+            return seconds
+
+        if remaining() < 1:
+            return None
 
         def fetch():
-            response = get_http_session().get(url, timeout=timeout, headers=self._cover_headers(url), stream=True)
-            with measured_image_response(response, limits=ImageLimits(max_bytes=max_bytes), draft_size=size) as source:
-                source.thumbnail(size, self._resampling_filter())
-                return source.convert("RGB")
+            # A socket timeout alone bounds neither provider backoff nor a stream
+            # that keeps delivering small chunks before each read timeout.
+            seconds = checkpoint()
+            timeout = 12 if deadline is None else min(4.0, seconds / 2)
+            try:
+                with DeadlineRetry.guard_retries(checkpoint):
+                    response = get_http_session().get(url, timeout=timeout, headers=self._cover_headers(url), stream=True)
+                with measured_image_response(
+                    response, limits=ImageLimits(max_bytes=max_bytes), draft_size=size, checkpoint=checkpoint,
+                ) as source:
+                    checkpoint()
+                    source.thumbnail(size, self._resampling_filter())
+                    checkpoint()
+                    return source.convert("RGB")
+            except Exception:
+                # A network error racing with cancellation must not create a negative cache entry.
+                if context is not None:
+                    context.raise_if_cancelled()
+                raise
 
         return fetch
 
