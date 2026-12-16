@@ -233,6 +233,7 @@ LABEL_FACT_ROWS = 2
 DATA_PROVIDER_ATTEMPT_LIMIT = 6
 DATA_HYDRATION_TIME_LIMIT_SECONDS = 75
 COVER_FETCH_RESERVE_SECONDS = 20.0
+HISTORICAL_FALLBACK_RESERVE_SECONDS = 6.0
 HISTORICAL_CATALOG_REFRESH_HOURS = 24
 LATEST_COVER_REFRESH_HOURS = 6
 DEFAULT_SELECTION_HOLD_HOURS = 3
@@ -1301,12 +1302,19 @@ class MagazineCovers(BasePlugin):
                 )
                 candidates = result.candidates
                 if result.errors:
+                    # Keep URLs, publication names and search terms out of the summary.
+                    counts = {
+                        source: sum(key.startswith(source + ":") for key in result.errors)
+                        for source in sorted(SUPPORTED_SOURCES)
+                    }
                     logger.warning(
                         "Historical magazine catalog refreshed with partial provider errors. | "
-                        "requests: %s | entries: %s | errors: %s",
+                        "requests: %s | entries: %s | errors: %s | deadline_exhausted: %s | providers: %s",
                         result.request_count,
                         len(candidates),
                         len(result.errors),
+                        result.deadline_exhausted,
+                        ", ".join(f"{name}={n}" for name, n in counts.items() if n) or "none",
                     )
                 else:
                     logger.info(
@@ -1841,21 +1849,28 @@ class MagazineCovers(BasePlugin):
             raise RuntimeError("Historical magazine candidate has no cover URL")
 
         errors = []
-        for image_url in image_urls:
+        for index, image_url in enumerate(image_urls):
             self._raise_if_data_cancelled()
-            if deadline is not None and self._remaining_data_time(deadline) <= 0:
+            remaining = self._remaining_data_time(deadline)
+            if remaining is not None and remaining <= 0:
                 raise RuntimeError("Magazine DATA deadline expired during historical cover fetch")
+            attempt_deadline = deadline
+            attempt_source = source
+            if index == 0 and len(image_urls) > 1 and remaining is not None and remaining >= 4:
+                # Give the alternate scan of this same issue a chance before moving on.
+                attempt_deadline -= min(HISTORICAL_FALLBACK_RESERVE_SECONDS, remaining / 2)
+                attempt_source = {**source, "_alternate_scan_reserved": True}
             image_candidate = {
                 "url": image_url,
                 "score": 100,
                 "alt": candidate.get("issue_title") or candidate.get("publication") or "",
-                "_source": source,
+                "_source": attempt_source,
             }
             try:
                 image = self._download_candidate_image(
                     image_candidate,
                     dimensions,
-                    deadline=deadline,
+                    deadline=attempt_deadline,
                 )
                 if not self._looks_like_cover(image, image_candidate):
                     raise RuntimeError("historical image does not look like a magazine cover")
@@ -1909,6 +1924,10 @@ class MagazineCovers(BasePlugin):
             remaining = self._remaining_data_time(deadline)
             if remaining is not None and delay >= remaining:
                 raise RuntimeError("Magazine DATA deadline cannot accommodate provider retry")
+            # The adapter reuses both socket timeouts even after a failed connect.
+            if (remaining is not None and source.get("_alternate_scan_reserved")
+                    and delay + connect_timeout + read_timeout > remaining):
+                raise RuntimeError("Magazine primary retry would cut into the alternate scan deadline")
 
         policy = get_ssrf_policy()
         client = get_http_client()

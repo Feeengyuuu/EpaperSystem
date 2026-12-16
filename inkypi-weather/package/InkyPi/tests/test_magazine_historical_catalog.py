@@ -849,6 +849,48 @@ def test_provider_network_boundary_rejects_redirects_pages_and_long_retry_after(
     assert raised.value.retry_after_seconds == 6.0
 
 
+@pytest.mark.parametrize("case", ["request", "catalog", "cancel"])
+def test_one_expired_catalog_request_keeps_other_providers_eligible_only_while_parent_runs(tmp_path, case):
+    clock = [0.0]
+    deadline = 4 if case == "catalog" else 30
+    parent = TaskContext.never_cancelled(deadline_monotonic=deadline, clock=lambda: clock[0])
+    trace = []
+
+    class SlowClient:
+        def request_json(self, method, url, *, context, **kwargs):
+            trace.append("slow")
+            assert context.cancel_event is parent.cancel_event
+            assert context.deadline_monotonic == min(deadline, 6)
+            clock[0] = context.deadline_monotonic
+            if case == "cancel":
+                parent.cancel_event.set()
+            context.raise_if_cancelled()
+
+    class Available:
+        provider = "wikimedia_commons"
+
+        def discover(self, category, *, context, **kwargs):
+            assert context is parent
+            trace.append(category)
+            return DiscoveryPage(provider=self.provider, category=category, candidates=(), next_cursor=None)
+
+    slow = InternetArchiveProvider(http_client=SlowClient(), metadata_enrichment_limit=0)
+    catalog = MagazineHistoricalCatalog(tmp_path / "limited.json", providers=(slow, Available()))
+    catalog.save((_candidate("retained"),))
+    settings = {"categories": ("art_design", "sports"), "context": parent}
+    if case == "cancel":
+        with pytest.raises(TaskCancelled):
+            catalog.refresh(**settings)
+        assert trace == ["slow"]
+    else:
+        result = catalog.refresh(**settings)
+        assert result.deadline_exhausted is (case == "catalog")
+        assert trace == (["slow"] if case == "catalog" else ["slow", "art_design", "sports"])
+        assert result.request_count == len(trace)
+        assert "internet_archive:art_design" in result.errors
+    assert [item.source_record_id for item in catalog.load()] == ["retained"]
+
+
 def test_catalog_stops_a_rate_limited_provider_for_the_round_without_sleeping(tmp_path):
     rate_limited_client = FixedStatusClient(429, {"Retry-After": "5"})
     internet_archive = InternetArchiveProvider(

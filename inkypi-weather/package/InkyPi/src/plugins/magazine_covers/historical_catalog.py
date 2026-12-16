@@ -1619,7 +1619,7 @@ class MagazineHistoricalCatalog:
         deadline_exhausted = False
         continuations = []
         seen_continuations = set()
-        rate_limited_providers = set()
+        paused_providers = set()
 
         for provider in self.providers:
             begin_refresh = getattr(provider, "begin_refresh", None)
@@ -1629,7 +1629,7 @@ class MagazineHistoricalCatalog:
         def request_page(provider, category, cursor):
             nonlocal deadline_exhausted, request_count
             key = f"{provider.provider}:{category}"
-            if provider.provider in rate_limited_providers:
+            if provider.provider in paused_providers:
                 return
             try:
                 if context is not None:
@@ -1667,12 +1667,18 @@ class MagazineHistoricalCatalog:
                         continuations.append((provider, category, next_cursor))
             except TaskDeadlineExceeded as error:
                 errors[key] = f"{type(error).__name__}: {error}"[:1024]
-                deadline_exhausted = True
+                if context is None or context.remaining_seconds() <= 0:
+                    deadline_exhausted = True
+                else:
+                    # A single request can consume its six-second slice while
+                    # the catalog still has time to try the other providers.
+                    context.raise_if_cancelled()
+                    paused_providers.add(provider.provider)
             except TaskCancelled:
                 raise
             except ProviderRateLimited as error:
                 errors[key] = f"{type(error).__name__}: {error}"[:1024]
-                rate_limited_providers.add(provider.provider)
+                paused_providers.add(provider.provider)
             except Exception as error:
                 errors[key] = f"{type(error).__name__}: {error}"[:1024]
 

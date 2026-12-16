@@ -2603,6 +2603,48 @@ def test_magazine_download_uses_remaining_absolute_deadline_for_request_and_stre
     assert len(session.calls) == 1
 
 
+def test_a_transport_retry_cannot_spend_the_second_scan_budget(tmp_path, monkeypatch):
+    from security.ssrf import SSRFPolicy
+    from utils.http_client import DeadlineRetry
+
+    plugin = make_banked_plugin(tmp_path)
+    source = {"name": "Shop", "url": "https://magazineshop.us/collections/shop"}
+    first, second = ("https://cdn.shopify.com/" + name for name in ("scan.jpg", "alt.jpg"))
+    issue = {"cover_url": first, "fallback_cover_url": second}
+    policy = SSRFPolicy(resolver=magazine_resolver_for({"cdn.shopify.com": "93.184.216.34"}))
+    clock = [0]
+    calls = []
+    session = MagazineFakeRedirectSession([])
+
+    def request(method, url, **kwargs):
+        connect, read = kwargs["timeout"]
+        calls.append((url, clock[0], connect + read))
+        if url == first:
+            clock[0] += connect
+            DeadlineRetry(total=1).sleep()
+            clock[0] += connect + read
+            raise TimeoutError("another attempt used the original timeout")
+        return MagazineFakeHttpResponse(200, url=url, payload=b"cover")
+
+    def load(item, _dimensions, deadline=None):
+        plugin._download_provider_bytes(
+            item["url"], source=item["_source"], kind="image", max_bytes=1024, timeout=35, deadline=deadline,
+        )
+        return Image.new("RGB", (240, 420), "teal")
+
+    monkeypatch.setattr(session, "request", request)
+    monkeypatch.setattr(plugin, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(plugin, "_download_candidate_image", load)
+    monkeypatch.setattr(magazine_module, "get_ssrf_policy", lambda: policy)
+    monkeypatch.setattr(magazine_module, "get_http_client", lambda: MagazineFakeRedirectClient(session))
+    with DeadlineRetry.for_context(None):
+        result = plugin._load_historical_cover(source, issue, (800, 480), deadline=20)
+    with result["image"]:
+        assert result["image_url"] == second
+    assert calls == [(first, 0, 14), (second, 5, 15)]
+    assert source == {"name": "Shop", "url": "https://magazineshop.us/collections/shop"}
+
+
 @pytest.mark.parametrize(("delay", "allowed"), [(1, True), (8, False), (90, False)])
 def test_magazine_provider_retry_wait_stays_inside_the_media_deadline(tmp_path, monkeypatch, delay, allowed):
     import requests

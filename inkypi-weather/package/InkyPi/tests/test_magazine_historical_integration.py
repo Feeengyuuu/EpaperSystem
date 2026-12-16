@@ -1384,6 +1384,73 @@ def test_media_cancellation_is_propagated_without_cursor_or_selection_commit(
     assert plugin._presentation_state_path().read_bytes() == state_before
 
 
+@pytest.mark.parametrize(("remaining", "reserved"), [(20, 6), (9, 4.5)])
+def test_historical_primary_stall_leaves_time_for_the_same_issue_fallback(
+    tmp_path, monkeypatch, remaining, reserved,
+):
+    plugin = make_plugin(tmp_path)
+    candidate = catalog_candidate(0)
+    source = plugin._candidate_source(candidate)
+    clock = [75.0 - remaining]
+    seen = []
+    monkeypatch.setattr(plugin, "_monotonic", lambda: clock[0])
+
+    def load(item, _dimensions, deadline=None):
+        seen.append((item["url"], deadline))
+        if item["url"] == candidate.cover_url:
+            clock[0] = deadline
+            raise RuntimeError("provider timed out")
+        assert deadline - clock[0] == reserved
+        return Image.new("RGB", (240, 420), "teal")
+
+    monkeypatch.setattr(plugin, "_download_candidate_image", load)
+    result = plugin._load_cover(source, (800, 480), force_refresh=True, deadline=75.0)
+    with result["image"]:
+        assert result["cover_id"] == candidate.cover_id
+        assert result["image_url"] == candidate.fallback_cover_url
+    assert seen == [(candidate.cover_url, 75.0 - reserved), (candidate.fallback_cover_url, 75.0)]
+
+
+@pytest.mark.parametrize("case", ["missing", "same", "short", "no-deadline"])
+def test_historical_cover_does_not_shorten_an_only_or_last_attempt(tmp_path, monkeypatch, case):
+    plugin = make_plugin(tmp_path)
+    source = plugin._candidate_source(catalog_candidate(0))
+    details = source["historical_candidate"]
+    if case in ("missing", "same"):
+        details["fallback_cover_url"] = "" if case == "missing" else details["cover_url"]
+    limit = None if case == "no-deadline" else (3.5 if case == "short" else 20.0)
+    seen = []
+    monkeypatch.setattr(plugin, "_monotonic", lambda: 0.0)
+
+    def load(item, _dimensions, deadline=None):
+        seen.append((item["url"], deadline))
+        return Image.new("RGB", (240, 420), "teal")
+
+    monkeypatch.setattr(plugin, "_download_candidate_image", load)
+    result = plugin._load_cover(source, (800, 480), force_refresh=True, deadline=limit)
+    with result["image"]:
+        assert seen == [(details["cover_url"], limit)]
+
+
+def test_partial_catalog_logs_only_source_counts_and_the_deadline_state(tmp_path, monkeypatch, caplog):
+    plugin = make_plugin(tmp_path)
+    errors = {
+        "internet_archive:art_design": "sample failure text",
+        "internet_archive:sports": "sample failure text",
+        "gallica:general_history": "sample failure text",
+        "refresh:deadline": "expired",
+    }
+    result = SimpleNamespace(candidates=(), added_count=0, request_count=8, errors=errors, deadline_exhausted=True)
+    catalog = SimpleNamespace(load=lambda: (), refresh=lambda **_kwargs: result)
+    monkeypatch.setattr(magazine_module, "MagazineHistoricalCatalog", lambda *_a, **_k: catalog)
+    plugin._comprehensive_data_sources(
+        comprehensive_settings("diagnostics"), [], deadline=plugin._monotonic() + 75, force_refresh=True,
+    )
+    assert "deadline_exhausted: True" in caplog.text
+    assert "gallica=1" in caplog.text and "internet_archive=2" in caplog.text
+    assert "sample failure text" not in caplog.text and "art_design" not in caplog.text
+
+
 def test_historical_image_fallback_does_not_downgrade_cancellation(
     tmp_path,
     monkeypatch,
