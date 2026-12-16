@@ -15,9 +15,11 @@ import time
 from urllib.parse import quote, urlsplit
 import xml.etree.ElementTree as ElementTree
 
+import requests
+
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.atomic_file import atomic_write_bytes
-from utils.http_client import HttpStatusError, get_http_client
+from utils.http_client import HttpClientError, HttpStatusError, get_http_client
 
 
 HISTORICAL_CATEGORIES = (
@@ -431,10 +433,15 @@ class DiscoveryPage:
     candidates: tuple[MagazineIssueCandidate, ...]
     next_cursor: str | None
     request_count: int = 1
+    metadata_error: str | None = None
 
 
 class HistoricalProviderError(RuntimeError):
     pass
+
+
+class _ProviderDenied(HistoricalProviderError):
+    """Skip further queries to a provider that denied this refresh."""
 
 
 class ProviderSecurityError(HistoricalProviderError):
@@ -710,15 +717,30 @@ class _ProviderBase:
         return ProviderRateLimited(self.provider, retry_after)
 
     def _request_json(self, *, params, context, endpoint=None):
-        endpoint = self.endpoint if endpoint is None else endpoint
+        return self._request(
+            self.endpoint if endpoint is None else endpoint,
+            params=params, context=context, as_json=True,
+        )
+
+    def _request_text(self, *, params, context):
+        return self._request(self.endpoint, params=params, context=context, as_json=False)
+
+    def _status_error(self, status, context, headers=None):
+        if status == 429:
+            return self._rate_limited(headers=headers, context=context)
+        error = _ProviderDenied if status in (401, 403) else HistoricalProviderError
+        return error(f"{self.provider} historical discovery returned HTTP {status}")
+
+    def _request(self, endpoint, *, params, context, as_json):
         _validated_provider_url(
             endpoint,
             exact_hosts=self.api_exact_hosts,
             parent_domains=self.api_parent_domains,
         )
         self._raise_if_backed_off(context)
+        request = self.http_client.request_json if as_json else self.http_client.request_text
         try:
-            result = self.http_client.request_json(
+            result = request(
                 "GET",
                 endpoint,
                 context=_bounded_context(context),
@@ -729,66 +751,16 @@ class _ProviderBase:
                 ),
                 params=params,
                 headers={
-                    "Accept": "application/json",
+                    "Accept": "application/json" if as_json else "application/xml, text/xml;q=0.9",
                     "User-Agent": PROVIDER_USER_AGENT,
                 },
                 allow_redirects=False,
             )
         except HttpStatusError as error:
-            if error.status == 429:
-                raise self._rate_limited(context=context) from error
-            raise HistoricalProviderError(str(error)) from error
+            raise self._status_error(error.status, context) from error
         status = int(getattr(result, "status", 0))
-        if status == 429:
-            raise self._rate_limited(
-                headers=getattr(result, "headers", {}),
-                context=context,
-            )
         if not 200 <= status < 300:
-            raise HistoricalProviderError(f"{self.provider} historical discovery returned HTTP {status}")
-        _validated_provider_url(
-            getattr(result, "url", ""),
-            exact_hosts=self.api_exact_hosts,
-            parent_domains=self.api_parent_domains,
-        )
-        return result.data
-
-    def _request_text(self, *, params, context):
-        _validated_provider_url(
-            self.endpoint,
-            exact_hosts=self.api_exact_hosts,
-            parent_domains=self.api_parent_domains,
-        )
-        self._raise_if_backed_off(context)
-        try:
-            result = self.http_client.request_text(
-                "GET",
-                self.endpoint,
-                context=_bounded_context(context),
-                max_bytes=PROVIDER_RESPONSE_MAX_BYTES,
-                timeout=(
-                    PROVIDER_CONNECT_TIMEOUT_SECONDS,
-                    PROVIDER_REQUEST_BUDGET_SECONDS,
-                ),
-                params=params,
-                headers={
-                    "Accept": "application/xml, text/xml;q=0.9",
-                    "User-Agent": PROVIDER_USER_AGENT,
-                },
-                allow_redirects=False,
-            )
-        except HttpStatusError as error:
-            if error.status == 429:
-                raise self._rate_limited(context=context) from error
-            raise HistoricalProviderError(str(error)) from error
-        status = int(getattr(result, "status", 0))
-        if status == 429:
-            raise self._rate_limited(
-                headers=getattr(result, "headers", {}),
-                context=context,
-            )
-        if not 200 <= status < 300:
-            raise HistoricalProviderError(f"{self.provider} historical discovery returned HTTP {status}")
+            raise self._status_error(status, context, getattr(result, "headers", {}))
         _validated_provider_url(
             getattr(result, "url", ""),
             exact_hosts=self.api_exact_hosts,
@@ -823,9 +795,17 @@ class InternetArchiveProvider(_ProviderBase):
         self.personal_mode = personal_mode
         self.metadata_enrichment_limit = metadata_enrichment_limit
         self._metadata_requests_remaining = metadata_enrichment_limit
+        self._metadata_paused = False
+        self._rejected_metadata_ids: set[str] = set()
+
+    @property
+    def metadata_request_count(self):
+        return self.metadata_enrichment_limit - self._metadata_requests_remaining
 
     def begin_refresh(self):
         self._metadata_requests_remaining = self.metadata_enrichment_limit
+        self._metadata_paused = False
+        self._rejected_metadata_ids.clear()
 
     def discover(self, category, *, cursor=None, page_size=24, context=None):
         category = _normalized_category(category)
@@ -858,16 +838,13 @@ class InternetArchiveProvider(_ProviderBase):
         normalized_documents = []
         for document in response["docs"]:
             candidate = self._normalize_document(document, category)
-            if candidate is not None:
+            if candidate is not None and candidate.source_record_id not in self._rejected_metadata_ids:
                 normalized_documents.append((document, candidate))
-        metadata_budget_before = self._metadata_requests_remaining
-        candidates = self._enrich_bounded_candidates(
+        metadata_before = self.metadata_request_count
+        candidates, metadata_error = self._enrich_bounded_candidates(
             normalized_documents,
             category=category,
             context=context,
-        )
-        metadata_request_count = (
-            metadata_budget_before - self._metadata_requests_remaining
         )
         try:
             total = max(0, int(response.get("numFound", 0)))
@@ -881,7 +858,8 @@ class InternetArchiveProvider(_ProviderBase):
             category=category,
             candidates=tuple(candidates),
             next_cursor=next_cursor,
-            request_count=1 + metadata_request_count,
+            request_count=1 + self.metadata_request_count - metadata_before,
+            metadata_error=metadata_error,
         )
 
     def _enrich_bounded_candidates(self, normalized_documents, *, category, context):
@@ -890,8 +868,9 @@ class InternetArchiveProvider(_ProviderBase):
             self._metadata_requests_remaining,
             IA_METADATA_ENRICH_MAX_PER_PAGE,
         )
-        if available <= 0:
-            return candidates
+        if available <= 0 or self._metadata_paused:
+            return candidates, None
+        metadata_error = None
         prioritized_indexes = sorted(
             range(len(normalized_documents)),
             key=lambda index: (
@@ -912,12 +891,32 @@ class InternetArchiveProvider(_ProviderBase):
                     category=category,
                     context=context,
                 )
-            except (ProviderRateLimited, TaskCancelled, TaskDeadlineExceeded):
+            except (
+                TaskDeadlineExceeded, HttpClientError, requests.ConnectionError, requests.Timeout, _ProviderDenied,
+            ) as error:
+                # Keep validated search results on a failed optional lookup. A
+                # parent cancellation, its deadline, or a rate limit still wins.
+                if context is not None:
+                    context.raise_if_cancelled()
+                elif isinstance(error, TaskDeadlineExceeded):
+                    raise
+                if isinstance(error, _ProviderDenied):
+                    self._rejected_metadata_ids.add(fallback.source_record_id)
+                self._metadata_paused = True
+                metadata_error = type(error).__name__
+                break
+            except (ProviderRateLimited, TaskCancelled):
                 raise
             except HistoricalProviderError:
                 enriched = fallback
+            if enriched is None:
+                # A later category may return this ID again without a metadata lookup.
+                self._rejected_metadata_ids.add(fallback.source_record_id)
             candidates[index] = enriched
-        return [candidate for candidate in candidates if candidate is not None]
+        return [
+            candidate for candidate in candidates
+            if candidate is not None and candidate.source_record_id not in self._rejected_metadata_ids
+        ], metadata_error
 
     def _enrich_from_metadata(self, document, fallback, *, category, context):
         identifier = fallback.source_record_id
@@ -1631,6 +1630,7 @@ class MagazineHistoricalCatalog:
             key = f"{provider.provider}:{category}"
             if provider.provider in paused_providers:
                 return
+            metadata_before = provider.metadata_request_count if isinstance(provider, InternetArchiveProvider) else None
             try:
                 if context is not None:
                     context.raise_if_cancelled()
@@ -1653,6 +1653,9 @@ class MagazineHistoricalCatalog:
                         "provider discovery request count was invalid"
                     )
                 request_count += page.request_count - 1
+                metadata_before = None
+                if page.metadata_error:
+                    errors[f"{key}:metadata"] = page.metadata_error
                 for candidate in page.candidates:
                     if not isinstance(candidate, MagazineIssueCandidate):
                         raise HistoricalProviderError("provider returned an invalid magazine candidate")
@@ -1676,11 +1679,22 @@ class MagazineHistoricalCatalog:
                     paused_providers.add(provider.provider)
             except TaskCancelled:
                 raise
-            except ProviderRateLimited as error:
+            except (ProviderRateLimited, _ProviderDenied, requests.ConnectionError, requests.Timeout) as error:
                 errors[key] = f"{type(error).__name__}: {error}"[:1024]
                 paused_providers.add(provider.provider)
             except Exception as error:
                 errors[key] = f"{type(error).__name__}: {error}"[:1024]
+                # A failed connection before response headers is wrapped by
+                # HttpClient. Malformed pages can still be category-specific.
+                if isinstance(error, HttpClientError) and isinstance(
+                    error.__cause__, (requests.ConnectionError, requests.Timeout)
+                ):
+                    paused_providers.add(provider.provider)
+            finally:
+                # Rate limits and parent deadlines can interrupt a page before
+                # its request_count is returned. Charge those lookups once.
+                if metadata_before is not None:
+                    request_count += provider.metadata_request_count - metadata_before
 
         for provider, category in _initial_refresh_requests(
             self.providers,
