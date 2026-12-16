@@ -81,6 +81,14 @@ def pytest_runtest_teardown(item, nextitem):
     return result
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _deduplicate_spawn_search_path():
+    # Test modules prepend src and pytest adds the package root repeatedly.
+    # Spawned children inherit the whole search path and pay for every duplicate
+    # while importing their tasks. Keep the first occurrence of each entry.
+    sys.path[:] = list(dict.fromkeys(sys.path))
+
+
 def pytest_collection_finish(session):
     # Helper modules imported by other tests (e.g. tests.test_refresh_task) own roots too.
     roots = {TEST_TMP_ROOT}
@@ -198,7 +206,7 @@ def _tech_pulse_extra_boards_offline(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _steam_charts_offline_and_out_of_the_checkout(monkeypatch):
+def _steam_charts_offline_and_out_of_the_checkout(monkeypatch, request):
     """Steam Charts never reaches Steam in tests and keeps nothing beside its code: its loaders
     find no client unless a test gives them one, and with no cache root set what it keeps (covers,
     studio logos, rank state) goes under a scratch folder that the test's teardown removes. A
@@ -211,11 +219,15 @@ def _steam_charts_offline_and_out_of_the_checkout(monkeypatch):
 
     monkeypatch.setattr(steam_charts, "get_http_client", offline)
     beside_the_code = SteamCharts.cache_dir
-    scratch = TEST_TMP_ROOT / f"steam-charts-{uuid.uuid4().hex}"
+    scratch = None
 
     def cache_dir(self, *args, **kwargs):
+        nonlocal scratch
         if os.getenv("INKYPI_CACHE_DIR", "").strip():
             return beside_the_code(self, *args, **kwargs)
+        if scratch is None:
+            scratch = TEST_TMP_ROOT / f"steam-charts-{uuid.uuid4().hex}"
+            request.node.stash.setdefault(_SCRATCH_PATHS, []).append(scratch)
         with pytest.MonkeyPatch.context() as cache_root:
             cache_root.setenv("INKYPI_CACHE_DIR", str(scratch))
             return beside_the_code(self, *args, **kwargs)

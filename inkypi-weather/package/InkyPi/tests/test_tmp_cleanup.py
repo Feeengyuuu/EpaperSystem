@@ -127,13 +127,18 @@ def concurrent_run():
         yield stack
 
 
-def test_tmp_path_and_module_scratch_are_created_inside_project_scratch(tmp_path, concurrent_run):
+def test_tmp_path_and_module_scratch_are_created_inside_project_scratch(tmp_path, concurrent_run, monkeypatch):
+    from plugins.steam_charts.steam_charts import SteamCharts
+
+    monkeypatch.delenv("INKYPI_CACHE_DIR", raising=False)
+    steam_cache = SteamCharts({"id": "steam_charts"}).cache_dir(leaf="media")
+    assert is_scratch_path(steam_cache) and steam_cache.is_dir()
     module_dir = TEST_STATE_ROOT / "created-by-passing-test"
     module_dir.mkdir(parents=True)
     (module_dir / "state.json").write_text("{}", encoding="utf-8")
     peer = Path(concurrent_run.enter_context(TemporaryDirectory(dir=tmp_path.parent)))
     (peer / "frame.png").write_bytes(b"other session")
-    _CREATED.update(tmp_path=tmp_path, module_dir=module_dir, peer=peer)
+    _CREATED.update(tmp_path=tmp_path, module_dir=module_dir, peer=peer, steam_cache=steam_cache)
 
     assert is_scratch_path(tmp_path)
     assert is_scratch_path(module_dir)
@@ -144,6 +149,7 @@ def test_passing_test_scratch_was_removed_at_teardown():
         pytest.skip("checks the earlier tests in file order")
 
     assert not _CREATED["tmp_path"].exists()
+    assert not _CREATED["steam_cache"].exists()
     assert (_CREATED["peer"] / "frame.png").read_bytes() == b"other session"
     assert not _CREATED["module_dir"].exists()
     assert TEST_STATE_ROOT.is_dir()

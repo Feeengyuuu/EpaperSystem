@@ -284,6 +284,13 @@ def test_forced_cancel_does_not_wait_on_a_child_owned_cancellation_lock():
         executor.shutdown(deadline_monotonic=time.monotonic() + 2)
 
 
+def test_spawn_search_path_has_no_duplicate_project_roots():
+    # A spawned interpreter inherits the parent's sys.path before importing its task.
+    project = Path(__file__).resolve().parents[1]
+    assert sys.path.count(str(project / "src")) == 1
+    assert sys.path.count(str(project)) <= 1
+
+
 def test_capacity_is_one_running_plus_one_queued_and_deadline_reclaims_process():
     executor = LongTaskExecutor(
         {"block": _blocking_task, "echo": _echo_task},
