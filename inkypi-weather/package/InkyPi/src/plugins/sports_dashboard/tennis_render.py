@@ -50,12 +50,19 @@ VENUE_ICON_WIDTH, VENUE_ICON_HEIGHT, VENUE_ICON_GAP = 15, 11, 3
 def match_state_label(match, now):
     if match.get("state") == "in":
         return "进行中"
+    moment = tennis._scheduled_start(match) if match.get("state") == "pre" else tennis._date(match.get("date"))
+    local = moment.astimezone(now.tzinfo) if moment and isinstance(now, datetime) and now.tzinfo else moment
+    detail = str(match.get("detail") or "").lower()
     if match.get("state") == "post":
-        return "已结束" if "retired" not in str(match.get("detail") or "").lower() else "对手退赛"
-    moment = tennis._date(match.get("date"))
-    if moment is None or "TBD" in str(match.get("detail") or ""):
+        if "retired" in detail:
+            return "对手退赛"
+        if "walkover" in detail:
+            return "不战而胜"
+        if local and isinstance(now, datetime) and local.date() < now.date():
+            return f"{local:%m/%d} 完赛"
+        return "已结束"
+    if local is None:
         return "待定"
-    local = moment.astimezone(now.tzinfo) if isinstance(now, datetime) and now.tzinfo else moment
     return f"{local:%m/%d %H:%M}"
 
 

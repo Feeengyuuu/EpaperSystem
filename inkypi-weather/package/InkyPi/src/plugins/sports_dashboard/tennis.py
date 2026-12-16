@@ -3,8 +3,8 @@
 
 Only the singles main draw is kept: each match's round (in Chinese), state, start, ESPN's one-line
 result and both players with their seed, country flag, headshot and set scores (tie-breaks
-included). Each tour shows its biggest tournament of the week, live matches first, then the latest
-results, then the next matches. Grand Slams and the year-end Finals rank as big events, the
+included). Each tour shows its biggest tournament of the week, live matches first, the nearest
+starts and a recent result. Grand Slams and the year-end Finals rank as big events, the
 1000-level events above the rest; an early round at a small event never counts as a live game.
 
 The panel has two columns. In a week when only one tour plays, the second column is that tour's
@@ -32,6 +32,7 @@ MAX_BYTES = 1536 * 1024
 TTL_SECONDS = 30 * 60
 MATCHES_KEPT = 16
 SHOWN = 3
+UNKNOWN_NAMES = {"", "tbd", "tba", "bye", "qualifier", "to be determined"}
 LATE_ROUNDS = {"Quarterfinal", "Semifinal", "Final"}
 RECENT_WINDOW = timedelta(hours=12)
 ROUNDS_ZH = {"Round 1": "第一轮", "Round 2": "第二轮", "Round 3": "第三轮", "Round 4": "第四轮", "Round of 16": "16强",
@@ -39,7 +40,7 @@ ROUNDS_ZH = {"Round 1": "第一轮", "Round 2": "第二轮", "Round 3": "第三�
              "Group Stage": "小组赛"}
 SLAMS = (("australian open", "澳大利亚网球公开赛"), ("roland garros|french open", "法国网球公开赛"),
          ("wimbledon", "温布尔登网球锦标赛"), ("us open", "美国网球公开赛"))
-FINALS = (("atp finals", "ATP 年终总决赛"), ("wta finals", "WTA 年终总决赛"))
+FINALS = (("next gen atp finals", "ATP 新生代总决赛"), ("atp finals", "ATP 年终总决赛"), ("wta finals", "WTA 年终总决赛"))
 THOUSANDS = (("indian wells|bnp paribas open", "印第安维尔斯大师赛"), ("miami", "迈阿密大师赛"),
              ("monte.?carlo", "蒙特卡洛大师赛"), ("madrid", "马德里大师赛"), ("internazionali|rome|italian open", "罗马大师赛"),
              ("canadian open|national bank|canada", "加拿大大师赛"), ("cincinnati", "辛辛那提大师赛"),
@@ -201,8 +202,46 @@ def _match(raw):
             "players": [{key: value for key, value in player.items() if key != "order"} for player in players[:2]]}
 
 
-def parse_scoreboard(payload, tour):
-    """{"tour", "tournaments": [...]}: each tournament's singles main draw, latest matches kept."""
+def _scheduled_start(match):
+    """A draw date can be a placeholder until the order of play is announced."""
+    if re.search(r"\b(?:TBD|TBA)\b", str(match.get("detail") or ""), re.I):
+        return None
+    return _date(match.get("date"))
+
+
+def _playable(match, now):
+    """Apply the same rules before the cache limit and when reading an older draw."""
+    players = match.get("players") or []
+    if len(players) != 2 or any(str(p.get("name") or "").strip().casefold() in UNKNOWN_NAMES for p in players):
+        return False
+    # ESPN also marks canceled fixtures as "post", sometimes days before the round.
+    if re.search(r"\bcancell?ed\b", str(match.get("detail") or ""), re.I):
+        return False
+    start = _date(match.get("date"))
+    if match.get("state") == "pre":
+        # Allow for late starts, but do not keep promoting yesterday's unplayed match.
+        return not now or not start or start >= now - RECENT_WINDOW
+    if match.get("state") == "post":
+        if now and start and start > now:
+            return False
+        # A walkover can have a winner without any set scores.
+        return any(p.get("winner") or p.get("sets") for p in players)
+    return match.get("state") == "in"
+
+
+def _ordered(matches):
+    """Lead with live play and the next start. Keep a slot for the latest result when possible."""
+    live = [m for m in matches if m["state"] == "in"]
+    ahead = sorted((m for m in matches if m["state"] == "pre"),
+                   key=lambda m: _scheduled_start(m) or datetime.max.replace(tzinfo=timezone.utc))
+    done = sorted((m for m in matches if m["state"] == "post"),
+                  key=lambda m: _date(m["date"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    starts = max(1, SHOWN - len(live) - 1)
+    return live + ahead[:starts] + done[:1] + ahead[starts:] + done[1:]
+
+
+def parse_scoreboard(payload, tour, now=None):
+    """Each tournament's main draw singles, bounded after choosing the most useful matches."""
     tournaments = []
     for raw in (payload or {}).get("events") or [] if isinstance(payload, dict) else []:
         if not isinstance(raw, dict):
@@ -215,17 +254,19 @@ def parse_scoreboard(payload, tour):
             for item in group.get("competitions") or []:
                 if isinstance(item, dict) and not str((item.get("round") or {}).get("displayName") or "").startswith("Qualifying"):
                     match = _match(item)
-                    if len(match["players"]) == 2:
+                    if _playable(match, now):
                         matches.append(match)
         if not matches:
             continue
+        if len(matches) > MATCHES_KEPT:
+            matches = _ordered(matches)[:MATCHES_KEPT]
         matches.sort(key=lambda match: _date(match["date"]) or datetime.min.replace(tzinfo=timezone.utc))
         venue = raw.get("venue") if isinstance(raw.get("venue"), dict) else {}
         tournament = {"id": str(raw.get("id") or ""), "tour": tour, "name": str(raw.get("name") or "")[:60],
                       "city": _city(venue.get("displayName")),
                       "place": str(venue.get("displayName") or "").strip()[:80], "champion": _champion(raw),
                       "start": str(raw.get("date") or ""), "end": str(raw.get("endDate") or ""),
-                      "major": bool(raw.get("major")), "matches": matches[-MATCHES_KEPT:]}
+                      "major": bool(raw.get("major")), "matches": matches}
         tournament["name_zh"] = tournament_zh(tournament["name"])
         tournament["tier"] = tournament_tier(tournament)
         tournaments.append(tournament)
@@ -237,40 +278,19 @@ def _rank(tournament):
     return (live, {"A": 3, "B": 2, "C": 1}.get(tournament.get("tier"), 0))
 
 
-def _ordered(tournament, now):
-    """The tournament's matches in showing order: those under way, the latest result, the matches to
-    come, then the earlier results."""
-    matches = tournament["matches"]
-    live = [match for match in matches if match["state"] == "in"]
-    done = sorted((match for match in matches if match["state"] == "post"),
-                  key=lambda match: _date(match["date"]) or now, reverse=True)
-    ahead = [match for match in matches if match["state"] == "pre"]
-    return live + done[:1] + ahead + done[1:]
-
-
-def _shown(tournament, now):
-    return _ordered(tournament, now)[:SHOWN]
-
-
-def _drawn(match):
-    """A match with a player known (a later round's "TBD v TBD" says nothing yet)."""
-    return any((player.get("name") or "TBD") != "TBD" for player in match.get("players") or [])
-
-
-def _columns(tours, picked, now):
-    """The panel's columns, two where there is enough to show: each tour's tournament; in a week when
-    only one tour plays, that tour's next tournament, else more of the same one ("continued")."""
+def _columns(tours, picked):
+    """Use both tours, a second event on the same tour, or the next matches of one draw."""
     columns = [dict(entry, tour=tour) for tour, entry in picked.items()]
     if len(columns) != 1:
         return columns
     tour, first = columns[0]["tour"], columns[0]["tournament"]
-    others = sorted((item for item in tours[tour]["tournaments"] if item is not first), key=_rank, reverse=True)
-    if others:
-        columns.append({"tour": tour, "tournament": others[0], "shown": _shown(others[0], now)})
-        return columns
-    more = [match for match in _ordered(first, now)[SHOWN:] if _drawn(match)][:SHOWN]
-    if more:
-        columns.append({"tour": tour, "tournament": first, "shown": more, "continued": True})
+    if len(tours[tour]) > 1:
+        other = tours[tour][1]
+        columns.append({"tour": tour, "tournament": other, "shown": _ordered(other["matches"])[:SHOWN]})
+    else:
+        more = _ordered(first["matches"])[SHOWN:2 * SHOWN]
+        if more:
+            columns.append({"tour": tour, "tournament": first, "shown": more, "continued": True})
     return columns
 
 
@@ -286,19 +306,25 @@ def build_card(tours, now):
     """{"sport": "TENNIS", "status", "tours": {tour: {"tournament", "shown"}}, "columns": [...]} or
     None: "tours" is each tour's main tournament, "columns" what the panel draws (_columns)."""
     now = now.astimezone(timezone.utc)
-    picked = {}
+    available, picked = {}, {}
     for tour in TOURS:
-        tournaments = ((tours or {}).get(tour) or {}).get("tournaments") or []
-        if tournaments:
-            tournament = max(tournaments, key=_rank)
-            picked[tour] = {"tournament": tournament, "shown": _shown(tournament, now)}
+        events = []
+        for event in ((tours or {}).get(tour) or {}).get("tournaments") or []:
+            matches = [match for match in event["matches"] if _playable(match, now)]
+            if matches:
+                events.append(dict(event, matches=matches, name_zh=tournament_zh(event.get("name")) or event.get("name_zh")))
+        if events:
+            available[tour] = sorted(events, key=_rank, reverse=True)
+            tournament = available[tour][0]
+            picked[tour] = {"tournament": tournament, "shown": _ordered(tournament["matches"])[:SHOWN]}
     if not picked:
         return None
-    columns = _columns(tours, picked, now)
+    columns = _columns(available, picked)
     shown = [match for column in columns for match in column["shown"]]
     if any(match["state"] == "in" for match in shown):
         status = "LIVE"
-    elif any(match["state"] == "post" and (_date(match["date"]) or now) >= now - RECENT_WINDOW for match in shown):
+    elif not any(match["state"] == "pre" for match in shown) or any(
+            match["state"] == "post" and (_date(match["date"]) or now) >= now - RECENT_WINDOW for match in shown):
         status = "RECENT"
     else:
         status = "NEXT"
@@ -312,7 +338,7 @@ def _tour_score(tournament, now):
     if any(match["round"] in LATE_ROUNDS for match in live) or (live and tier in ("A", "B")):
         return event_ranking.score("live", None, now, tier)
     scores = []
-    ahead = [_date(match["date"]) for match in matches if match["state"] == "pre" and _date(match["date"])]
+    ahead = [start for match in matches if match["state"] == "pre" and (start := _scheduled_start(match))]
     if ahead:
         scores.append(event_ranking.score("scheduled", min(ahead), now, tier))
     done = [_date(match["date"]) for match in matches if match["state"] in ("post", "in") and _date(match["date"])]
@@ -338,7 +364,7 @@ def load_card(plugin, settings, now):
             try:
                 response = client.request_json("GET", SCOREBOARD_URL.format(tour=tour.lower()),
                                                timeout=extra_feeds.remaining(deadline), max_bytes=MAX_BYTES)
-                data[tour] = parse_scoreboard(response.data, tour)
+                data[tour] = parse_scoreboard(response.data, tour, now)
             except TaskCancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 - one tour alone still fills the panel.

@@ -183,12 +183,12 @@ def test_a_tennis_tournament_keeps_its_main_draw_singles_with_sets_and_seeds():
     assert tennis.tournament_tier({"name": "Chennai Open"}) == "C"
 
 
-def test_the_tennis_card_shows_live_matches_first_then_results_then_the_next_ones():
+def test_tennis_leads_with_live_play_then_the_next_start_and_a_result():
     card = tennis.build_card({"ATP": tennis.parse_scoreboard(ATP, "ATP")}, NOW)
 
     assert card["status"] == "LIVE"
     shown = card["tours"]["ATP"]["shown"]
-    assert [match["state"] for match in shown] == ["in", "post", "pre"]
+    assert [match["state"] for match in shown] == ["in", "pre", "post"]
     assert tennis.build_card({"ATP": {"tournaments": []}}, NOW) is None
 
 
@@ -274,7 +274,7 @@ def test_a_single_tournament_carries_on_in_the_second_column():
     card = tennis.build_card({"WTA": tennis.parse_scoreboard({"events": [_angers()]}, "WTA")}, NOW)
 
     first, second = card["columns"]
-    assert [match["state"] for match in first["shown"]] == ["in", "post", "pre"]
+    assert [match["state"] for match in first["shown"]] == ["in", "pre", "post"]
     assert second["continued"] and second["tournament"] is first["tournament"]
     # The next matches in the same order; a later round without its players yet is left out.
     names = [[player["name"] for player in match["players"]] for match in second["shown"]]
@@ -284,6 +284,80 @@ def test_a_single_tournament_carries_on_in_the_second_column():
                               "WTA": tennis.parse_scoreboard({"events": [_angers()]}, "WTA")}, NOW)
     assert [column["tour"] for column in both["columns"]] == ["ATP", "WTA"]
     assert len(tennis.build_card({"ATP": tennis.parse_scoreboard(ATP, "ATP")}, NOW)["columns"]) == 1
+
+
+def test_canceled_draw_slots_do_not_occupy_the_tennis_cache_or_either_column():
+    event = _angers()
+    matches = event["groupings"][0]["competitions"]
+    placeholder = _player("-3", "TBD", "", "")
+    matches.extend(_match("Final", "2026-11-10T05:00Z", "post", placeholder, placeholder, "Canceled")
+                   for _ in range(tennis.MATCHES_KEPT))
+    week = tennis.parse_scoreboard({"events": [event]}, "WTA")
+
+    assert len(week["tournaments"][0]["matches"]) == 5
+    card = tennis.build_card({"WTA": week}, NOW)
+    assert [m["state"] for m in card["columns"][0]["shown"]] == ["in", "pre", "post"]
+    assert [m["players"][0]["name"] for c in card["columns"] for m in c["shown"]] == [
+        "Sonay Kartal", "Sarah Iliev", "Jessika Ponchet", "Elsa Jacquemot", "Lois Boisson"]
+
+
+def test_old_tennis_cache_cannot_promote_a_ghost_final_or_hide_a_real_event():
+    week = tennis.parse_scoreboard({"events": [_angers()]}, "WTA")
+    event = week["tournaments"][0]
+    real = list(event["matches"])
+    played = next(m for m in real if m["state"] == "post")
+    unknown = {"name": " tBd "}
+    bad = [dict(played, state="in", players=[unknown, unknown]),
+           dict(played, state="pre", players=[played["players"][0], unknown]),
+           dict(played, round="Final", detail="Canceled", players=[unknown, unknown]),
+           dict(played, detail="Cancelled"),
+           dict(played, date="2026-11-10T05:00Z"),
+           dict(played, players=[{"name": "Player A"}, {"name": "Player B"}])]
+    empty = dict(event, tier="A", name="WTA Finals", matches=bad)
+    assert tennis.build_card({"WTA": {"tournaments": [empty]}}, NOW) is None
+    event["matches"] = bad + real
+    week["tournaments"].insert(0, empty)
+    card = tennis.build_card({"WTA": week}, NOW)
+
+    assert card["columns"][1]["continued"]
+    assert all(m in real for c in card["columns"] for m in c["shown"])
+    assert card["tours"]["WTA"]["tournament"]["matches"] == real
+    assert event["matches"] == bad + real  # Building a card does not rewrite the cache.
+
+
+def test_large_tennis_draw_keeps_live_and_nearest_matches_before_distant_rounds():
+    event = _angers()
+    matches = event["groupings"][0]["competitions"]
+    matches.extend(_match("Round 3", "2026-11-08T19:00Z", "pre",
+                          _player(str(i), f"Player {i}", "", ""), _player(str(i + 1), f"Player {i + 1}", "", ""))
+                   for i in range(100, 150, 2))
+    week = tennis.parse_scoreboard({"events": [event]}, "WTA")
+    assert len(week["tournaments"][0]["matches"]) == tennis.MATCHES_KEPT
+    card = tennis.build_card({"WTA": week}, NOW)
+    assert [m["players"][0]["name"] for m in card["columns"][0]["shown"]] == [
+        "Sonay Kartal", "Sarah Iliev", "Jessika Ponchet"]
+
+
+def test_tennis_does_not_promote_an_unconfirmed_start_over_a_timed_match():
+    event = _angers()
+    matches = event["groupings"][0]["competitions"]
+    matches.append(_match("Quarterfinal", "2026-11-07T18:30Z", "pre",
+                          _player("1", "Player A", "", ""), _player("2", "Player B", "", ""), "M/d - 'TBD'"))
+    matches.append(_match("Round 1", "2026-11-04T18:30Z", "pre",
+                          _player("3", "Player C", "", ""), _player("4", "Player D", "", "")))
+    card = tennis.build_card({"WTA": tennis.parse_scoreboard({"events": [event]}, "WTA")}, NOW)
+    assert card["columns"][0]["shown"][1]["players"][0]["name"] == "Sarah Iliev"
+    assert tennis.candidate(card, NOW)["score"] == event_ranking.score("scheduled", NOW + timedelta(hours=1), NOW)
+
+
+def test_tennis_keeps_real_walkovers_and_labels_a_completed_draw_as_results():
+    event = _angers()
+    event["groupings"][0]["competitions"] = [
+        _match("Final", "2026-11-04T10:00Z", "post", _player("5", "Player A", "", "", winner=True),
+               _player("6", "Player B", "", ""), "Walkover")]
+    card = tennis.build_card({"WTA": tennis.parse_scoreboard({"events": [event]}, "WTA")}, NOW)
+    assert card["status"] == "RECENT"
+    assert card["columns"][0]["shown"][0]["detail"] == "Walkover"
 
 
 SEASONS = [{"id": "s25", "year": 2025, "current": False}, {"id": "s26", "year": 2026, "current": True}]

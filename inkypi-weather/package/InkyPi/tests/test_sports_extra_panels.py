@@ -240,6 +240,19 @@ def test_a_tour_playing_alone_fills_both_columns_of_the_tennis_panel(monkeypatch
     assert {"Quito Open", "Julia Riera", "Sonay Kartal"} <= set(drawn) and "更多对阵" not in drawn
 
 
+def test_tennis_labels_distinguish_old_results_from_the_next_start_in_local_time():
+    from plugins.sports_dashboard.tennis_render import match_state_label
+
+    now = datetime(2026, 12, 16, 11, 39, tzinfo=LA)
+    match = {"state": "post", "date": "2026-12-16T01:00Z", "detail": "Final"}
+    assert match_state_label(match, now) == "12/15 完赛"
+    assert match_state_label(dict(match, date="2026-12-16T15:45Z"), now) == "已结束"
+    assert match_state_label(dict(match, state="pre", date="2026-12-16T19:40Z"), now) == "12/16 11:40"
+    assert match_state_label(dict(match, detail="Walkover", date="2026-12-16T15:45Z"), now) == "不战而胜"
+    assert tennis.tournament_zh("Next Gen ATP Finals") == "ATP 新生代总决赛"
+    assert tennis.tournament_zh("Nitto ATP Finals") == "ATP 年终总决赛"
+
+
 def test_venues_with_their_own_logo_show_it_and_the_rest_are_named():
     import hashlib
     import json
