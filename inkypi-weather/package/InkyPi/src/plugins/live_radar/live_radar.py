@@ -29,6 +29,7 @@ from plugins.live_radar import comic_art, placeholder_art, stage_lights
 from plugins.live_radar.readable_fonts import readable_font
 from plugins.sports_dashboard.render_fonts import render_font_scope
 from utils.doodle_backdrop import paint_doodles
+from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled
 from utils.cache_manager import touch_in_use
 from utils.http_client import get_http_session
@@ -39,6 +40,9 @@ from utils.safe_image import ImageLimits
 logger = logging.getLogger(__name__)
 
 _THEME_RENDER_ONLY_MEDIA = ContextVar("live_radar_theme_render_only_media", default=False)
+_MEDIA_DEADLINE = ContextVar("live_radar_media_deadline", default=None)
+MEDIA_DOWNLOAD_SECONDS = 20
+MEDIA_RENDER_RESERVE_SECONDS = 5
 
 DEFAULT_API_URL = "https://liveradar.pages.dev/api/status/batch"
 DEFAULT_ROOMS_TEXT = "\n".join(
@@ -522,6 +526,7 @@ class LiveRadar(BasePlugin):
                 "snapshot_cache_seconds": snapshot_cache_seconds,
                 "avatar_cache_seconds": avatar_cache_seconds,
             }
+            deadline_token = _MEDIA_DEADLINE.set(self._status_refresh_now() + MEDIA_DOWNLOAD_SECONDS)
             media_token = _THEME_RENDER_ONLY_MEDIA.set(theme_render_only)
             try:
                 image = self._render_dashboard(
@@ -538,6 +543,7 @@ class LiveRadar(BasePlugin):
                 return attach_source_provenance(image, provenance)
             finally:
                 _THEME_RENDER_ONLY_MEDIA.reset(media_token)
+                _MEDIA_DEADLINE.reset(deadline_token)
         except TaskCancelled:
             raise
         except Exception as exc:
@@ -3934,16 +3940,34 @@ class LiveRadar(BasePlugin):
             return seconds
         return max(seconds, IDLE_COVER_CACHE_SECONDS)
 
+    def _media_fetcher(self, url, max_bytes, size):
+        """Share one allowance across optional snapshots and avatars for this page."""
+        context = current_task_context()
+        deadline = _MEDIA_DEADLINE.get()
+        timeout = 12
+        if context is not None:
+            context.raise_if_cancelled()
+        if deadline is not None:
+            remaining = deadline - self._status_refresh_now()
+            if context is not None:
+                remaining = min(remaining, context.remaining_seconds() - MEDIA_RENDER_RESERVE_SECONDS)
+            if remaining < 1:
+                return None
+            # The shared session can retry a GET once.
+            timeout = min(4.0, remaining / 2)
+
+        def fetch():
+            response = get_http_session().get(url, timeout=timeout, headers=self._cover_headers(url), stream=True)
+            with measured_image_response(response, limits=ImageLimits(max_bytes=max_bytes), draft_size=size) as source:
+                source.thumbnail(size, self._resampling_filter())
+                return source.convert("RGB")
+
+        return fetch
+
     def _load_cover_source(self, url, cache_seconds):
         url = str(url or "").strip()
         if not url:
             return None
-
-        def fetch():
-            response = get_http_session().get(url, timeout=12, headers=self._cover_headers(url), stream=True)
-            cover = measured_image_response(response, limits=ImageLimits(max_bytes=COVER_MAX_BYTES)).convert("RGB")
-            cover.thumbnail(COVER_MAX_SIZE, self._resampling_filter())
-            return cover
 
         # Kick keeps a channel's snapshot at one fixed address, which answers 404 until
         # the stream that just started has produced a picture. A missing snapshot is
@@ -3953,7 +3977,7 @@ class LiveRadar(BasePlugin):
         ttl = max(30, int(cache_seconds or 90))
         max_stale = COVER_STALE_SECONDS + (ttl if ttl >= IDLE_COVER_CACHE_SECONDS else 0)
         return cached_resource_image(
-            self._cover_cache_path(url), fetch,
+            self._cover_cache_path(url), self._media_fetcher(url, COVER_MAX_BYTES, COVER_MAX_SIZE),
             ttl=ttl, label="live_snapshots",
             read_only=_THEME_RENDER_ONLY_MEDIA.get(), max_stale=max_stale,
             retry_seconds=COVER_RETRY_SECONDS, missing_retry_seconds=COVER_RETRY_SECONDS,
@@ -3964,14 +3988,8 @@ class LiveRadar(BasePlugin):
         if not url:
             return None
 
-        def fetch():
-            response = get_http_session().get(url, timeout=12, headers=self._cover_headers(url), stream=True)
-            avatar = measured_image_response(response, limits=ImageLimits(max_bytes=AVATAR_MAX_BYTES)).convert("RGB")
-            avatar.thumbnail(AVATAR_MAX_SIZE, self._resampling_filter())
-            return avatar
-
         return cached_resource_image(
-            self._avatar_cache_path(url), fetch,
+            self._avatar_cache_path(url), self._media_fetcher(url, AVATAR_MAX_BYTES, AVATAR_MAX_SIZE),
             ttl=max(300, int(cache_seconds or AVATAR_CACHE_SECONDS)), label="live_avatars",
             read_only=_THEME_RENDER_ONLY_MEDIA.get(),
         )

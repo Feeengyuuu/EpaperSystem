@@ -178,6 +178,8 @@ def cached_resource_image(path, fetch, *, ttl, label, read_only=False,
 
 The callback owns network policy and returns a fully decoded image. Cancellation
 propagates; provider failures may reuse old media without changing its timestamp.
+Pass fetch=None when the caller's download allowance is spent. The same stale
+age limit applies, without recording a provider failure or a negative retry.
 The image is kept as PNG, or as JPEG (without transparency) where ``path`` ends in ``.jpg``.
 A failed fetch is not repeated for ``retry_seconds``, or for ``missing_retry_seconds``
 when the source answered that the image does not exist (404 or 410). The second is
@@ -198,6 +200,9 @@ long by default; a caller whose address is filled in later sets it short.
     if read_only:
         record_resource_event(label, readonly_misses=1)
         return None
+    if fetch is None:
+        record_resource_event(label, deferred_downloads=1)
+        return _stale_image(path, stat, now, max_stale, label)
     retry_path = path.with_suffix(".retry.json")
     if _read_retry(retry_path) > now:
         record_resource_event(label, negative_hits=1)

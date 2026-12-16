@@ -67,6 +67,20 @@ def test_expired_media_survives_failure_and_retry_backoff(tmp_path, monkeypatch)
     assert not path.with_suffix(".retry.json").exists()
 
 
+def test_deferred_download_preserves_expiry_and_never_writes_a_negative_retry(tmp_path, monkeypatch):
+    path = seed(tmp_path / "snapshot.png", stamp=100)
+    now = [250]
+    monkeypatch.setattr(cache.time, "time", lambda: now[0])
+    with cache.cached_resource_image(path, None, ttl=60, max_stale=150, label="test") as image:
+        assert image.info["resource_cache_state"] == "stale"
+    now[0] += 1
+    assert cache.cached_resource_image(path, None, ttl=60, max_stale=150, label="test") is None
+    assert path.stat().st_mtime == 100
+    assert not path.with_suffix(".retry.json").exists()
+    with cache.cached_resource_image(path, lambda: picture("blue"), ttl=60, label="test") as image:
+        assert image.getpixel((0, 0)) == (0, 0, 255, 255)
+
+
 def test_dynamic_snapshot_has_finite_stale_limit(tmp_path, monkeypatch):
     path = seed(tmp_path / "image.png")
     monkeypatch.setattr(cache.time, "time", lambda: 1000)

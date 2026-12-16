@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import plugins.live_radar.live_radar as live_radar_module  # noqa: E402
 from plugins.live_radar.live_radar import LiveRadar  # noqa: E402
-from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded  # noqa: E402
+from runtime.long_task_executor import InstanceIdentity, bind_long_task_runtime  # noqa: E402
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded  # noqa: E402
 
 
 class FakeDeviceConfig:
@@ -67,6 +68,60 @@ def _cover_session(monkeypatch, calls):
             return FakeResponse()
 
     monkeypatch.setattr(live_radar_module, "get_http_session", lambda: FakeSession())
+
+
+def test_slow_snapshots_leave_time_for_the_dashboard_and_do_not_poison_other_media(monkeypatch, tmp_path):
+    plugin = _plugin(tmp_path)
+    plugin._fetch_statuses = lambda *_args: [
+        {"ok": True, "platform": "twitch", "id": "xqc", "error": "", "status": {"isLive": True}}]
+    clock = [0.0]
+    plugin._status_refresh_clock = lambda: clock[0]
+    calls = []
+    last = "https://example.test/later.png"
+
+    class Slow:
+        def get(self, url, timeout, **kwargs):
+            calls.append(url)
+            clock[0] += timeout
+            raise TimeoutError("slow image")
+
+    def draw(*args):
+        for index in range(13):
+            plugin._load_cover_source(f"https://example.test/{index}.jpg", 60)
+        assert plugin._load_avatar_source(last) is None
+        return Image.new("RGB", (800, 480))
+
+    monkeypatch.setattr(live_radar_module, "get_http_session", Slow)
+    plugin._render_dashboard = draw
+    with plugin.generate_image({"roomsText": "twitch|xqc|xQc"}, FakeDeviceConfig()) as image:
+        assert image.size == (800, 480)
+    assert 0 < clock[0] <= 20
+    assert last not in calls
+    assert not plugin._avatar_cache_path(last).with_suffix(".retry.json").exists()
+    # A later render has its own allowance. Skipped media are eligible immediately.
+    _cover_session(monkeypatch, calls)
+    with plugin._load_avatar_source(last) as avatar:
+        assert avatar.size == (32, 18)
+    assert calls[-1] == last
+
+
+def test_dashboard_reserves_the_last_five_seconds_of_an_existing_task(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    plugin._fetch_statuses = lambda *_args: [
+        {"ok": True, "platform": "twitch", "id": "xqc", "error": "", "status": {"isLive": True}}]
+    calls = []
+    _cover_session(monkeypatch, calls)
+    context = TaskContext.never_cancelled(deadline_monotonic=100, clock=lambda: 96)
+
+    def draw(*args):
+        assert plugin._load_cover_source("https://example.test/stream.jpg", 60) is None
+        return Image.new("RGB", (800, 480))
+
+    plugin._render_dashboard = draw
+    with bind_long_task_runtime(context, InstanceIdentity("radar", 1, 1)):
+        plugin.generate_image({"roomsText": "twitch|xqc|xQc"}, FakeDeviceConfig()).close()
+    assert not calls
+    assert not list(tmp_path.glob("*.retry.json"))
 
 
 def test_a_cover_is_reused_for_hours_unless_its_card_is_live():
