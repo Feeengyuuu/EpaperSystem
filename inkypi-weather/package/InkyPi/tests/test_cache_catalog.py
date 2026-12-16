@@ -86,6 +86,65 @@ def test_parse_authoritative_filename_rejects_alias_temp_and_malformed_shape(
     assert parse_authoritative_cache_filename(filename) is None
 
 
+def test_scheduler_reuse_expires_on_invalidation_and_never_authorizes_a_display(tmp_path):
+    catalog = CacheCatalog(tmp_path)
+    instance = _instance()
+    path = Path(authoritative_cache_path(tmp_path, instance.instance_uuid, 2, 5, "day"))
+    state = InstanceRuntimeState()
+    with CacheCatalog.scheduler_scan():
+        assert catalog.resolve_for_schedule(instance, "day", state) is None
+        _write_png(path)
+        candidate = catalog.resolve_for_schedule(instance, "day", state)
+        assert candidate is not None
+        assert catalog.resolve_for_schedule(instance, "day", state, exact_theme_only=True) is candidate
+        path.write_bytes(b"broken")
+        # The planner has metadata only. File use still has its own checks.
+        assert catalog.resolve_exact(instance, "day", state) is None
+        assert catalog.load_image(candidate) is None
+        catalog.invalidate(candidate)
+        assert catalog.resolve_for_schedule(instance, "day", state) is None
+        _write_png(path)
+        assert catalog.resolve_for_schedule(instance, "day", state)
+    path.write_bytes(b"changed on the next turn")
+    with CacheCatalog.scheduler_scan():
+        assert catalog.resolve_for_schedule(instance, "day", state) is None
+
+
+def test_scheduler_does_not_share_fallback_with_exact_theme_or_changed_instance(tmp_path):
+    catalog = CacheCatalog(tmp_path)
+    inst = _instance()
+    path = authoritative_cache_path(tmp_path, inst.instance_uuid, 2, 5, "night")
+    _write_png(path)
+    state = InstanceRuntimeState(last_good_cache=_last_good(mode="night"))
+    with CacheCatalog.scheduler_scan():
+        assert catalog.resolve_for_schedule(inst, "day", state).theme_mode == "night"
+        assert catalog.resolve_for_schedule(inst, "day", state, exact_theme_only=True) is None
+        assert catalog.resolve_for_schedule(inst, "night", state, exact_theme_only=True)
+        assert catalog.resolve_for_schedule(_instance(revision=6), "night", state) is None
+        assert catalog.resolve_for_schedule(_instance(generation=3), "night", state) is None
+        assert CacheCatalog(tmp_path / "other").resolve_for_schedule(inst, "night", state) is None
+        newer = InstanceRuntimeState(last_good_cache=LastGoodCacheState(
+            theme_mode="night", structural_generation=2, settings_revision=5,
+            promoted_at="2099-01-01T00:00:00+00:00",
+        ))
+        assert catalog.resolve_for_schedule(inst, "night", newer) is None
+
+
+def test_scheduler_scan_is_local_and_does_not_outlive_errors(tmp_path):
+    catalog = CacheCatalog(tmp_path)
+    inst = _instance()
+    state = InstanceRuntimeState()
+    path = Path(authoritative_cache_path(tmp_path, inst.instance_uuid, 2, 5, "day"))
+    _write_png(path)
+    with pytest.raises(RuntimeError, match="stop"), CacheCatalog.scheduler_scan():
+        assert catalog.resolve_for_schedule(inst, "day", state)
+        path.write_bytes(b"changed externally")
+        with CacheCatalog.scheduler_scan():
+            assert catalog.resolve_for_schedule(inst, "day", state) is None
+        raise RuntimeError("stop")
+    assert catalog.resolve_for_schedule(inst, "day", state) is None
+
+
 def test_public_identity_prefix_matches_authoritative_path(tmp_path):
     prefix = cache_identity_prefix("instance-one")
     path = Path(authoritative_cache_path(tmp_path, "instance-one", 7, 9, "day"))

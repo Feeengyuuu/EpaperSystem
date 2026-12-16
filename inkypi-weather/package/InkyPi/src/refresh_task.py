@@ -964,6 +964,7 @@ class RefreshTask:
         try:
             if not self.cache_lifecycle.due(now_monotonic, tier):
                 return False
+            self.cache_catalog.clear_scheduler_scan()
             aggregate = LifecycleAggregate()
             allowance = LifecycleAllowance(
                 self._cache_lifecycle_budget(tier).start(now_monotonic),
@@ -1334,6 +1335,7 @@ class RefreshTask:
             return next(iter(self._ian_retained_entries.values()))
         return None
 
+    @CacheCatalog.scheduler_scan()
     def _schedule_if_due(self):
         now = self._clock()
         scheduler = self.scheduler_state.snapshot()
@@ -1906,15 +1908,11 @@ class RefreshTask:
                 if isinstance(resolved_theme, Mapping)
                 else None
             )
-            resolver = (
-                self.cache_catalog.resolve_exact
-                if exact_theme_only
-                else self.cache_catalog.resolve
-            )
-            candidate = resolver(
+            candidate = self.cache_catalog.resolve_for_schedule(
                 instance,
                 theme_mode,
                 runtime_instances.get(instance.instance_uuid, InstanceRuntimeState()),
+                exact_theme_only=exact_theme_only,
             )
             if candidate is not None:
                 candidates[instance.instance_uuid] = candidate

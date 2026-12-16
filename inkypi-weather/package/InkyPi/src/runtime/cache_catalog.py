@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -14,6 +16,7 @@ import threading
 from PIL import Image
 
 
+_SCHEDULER_SCAN = ContextVar("scheduler_cache_scan", default=None)
 _THEME_MODES = {None, "day", "night"}
 _CACHE_PROMOTION_CLOCK_TOLERANCE_SECONDS = 1.0
 _CACHE_NAME_RE = re.compile(
@@ -140,6 +143,48 @@ class CacheCatalog:
         self.cache_root = Path(os.path.abspath(os.fspath(cache_root)))
         self._validation_cache: dict[tuple[str, int, int], bool] = {}
         self._validation_lock = threading.Lock()
+
+    @staticmethod
+    @contextmanager
+    def scheduler_scan():
+        """Reuse candidate metadata for one scheduling decision, never for display I/O."""
+        scan = {}
+        token = _SCHEDULER_SCAN.set(scan)
+        try:
+            yield
+        finally:
+            scan.clear()
+            _SCHEDULER_SCAN.reset(token)
+
+    @staticmethod
+    def clear_scheduler_scan():
+        scan = _SCHEDULER_SCAN.get()
+        if scan is not None:
+            scan.clear()
+
+    def resolve_for_schedule(self, instance, mode, state, *, exact_theme_only=False):
+        """Share the health probe's positive lookups with rotation and DATA admission.
+
+        An exact lookup cannot reuse an opposite-theme fallback. Misses are
+        retried in case an image has just been published. Cache consumers still
+        call resolve/resolve_exact and load_image with fresh descriptor checks.
+        """
+        scan = _SCHEDULER_SCAN.get()
+        resolver = self.resolve_exact if exact_theme_only else self.resolve
+        if scan is None:
+            return resolver(instance, mode, state)
+
+        key = (
+            self, instance.instance_uuid, instance.structural_generation,
+            instance.settings_revision, mode, getattr(state, "last_good_cache", None),
+        )
+        found = scan.get(key)
+        if found is not None and (not exact_theme_only or found.theme_mode == mode):
+            return found
+        candidate = resolver(instance, mode, state)
+        if candidate is not None:
+            scan[key] = candidate
+        return candidate
 
     def resolve_exact(
         self,
@@ -566,6 +611,7 @@ class CacheCatalog:
         )
 
     def invalidate(self, candidate: DisplayCacheCandidate) -> None:
+        self.clear_scheduler_scan()
         try:
             path = str(Path(os.path.abspath(os.fspath(candidate.cache_path))))
         except (AttributeError, TypeError, ValueError):

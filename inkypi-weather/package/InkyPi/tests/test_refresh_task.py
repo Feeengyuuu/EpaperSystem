@@ -4791,6 +4791,52 @@ def test_pinned_mode_survives_environment_flip_through_render_stage_and_commit(
     assert not Path(task._staging_cache_path(instance, "night")).exists()
 
 
+def test_one_scheduler_probe_checks_each_hot_cache_once(tmp_path, monkeypatch):
+    playlist = _runtime_playlist(_runtime_plugin_data())
+    task, config, _clock = _make_runtime_task(tmp_path, playlists=[playlist])
+    now = datetime(2026, 9, 1, 15, tzinfo=timezone.utc)
+    config.config.update(theme_mode="day", active_theme="day", display_triggered_refresh_enabled=False)
+    config.refresh_info.refresh_time = now.isoformat()
+    config.get_plugin = lambda key: {"id": key, "_manifest": _theme_manifest(key, supported=False)}
+    instance = playlist.plugins[0].snapshot()
+    _write_runtime_cache(task, instance)
+    monkeypatch.setattr(task, "_get_current_datetime", lambda: now)
+    monkeypatch.setattr(task, "_memory_watchdog_should_restart", lambda: False)
+    monkeypatch.setattr(task, "_resource_sample", lambda: ResourceSample(512, 0))
+    monkeypatch.setattr(task.cache_lifecycle, "due", lambda *_: False)
+    checks = []
+    validate = task.cache_catalog.validate
+
+    def counted(candidate):
+        checks.append(candidate.cache_path)
+        return validate(candidate)
+
+    monkeypatch.setattr(task.cache_catalog, "validate", counted)
+    task._schedule_if_due()
+    assert len(checks) == 1
+    task._active_cache_candidates(config.get_playlist_manager().snapshot_active_playlist(now), None)
+    assert len(checks) == 2
+
+
+def test_scheduler_rechecks_candidates_across_cache_maintenance(tmp_path):
+    playlist = _runtime_playlist(_runtime_plugin_data())
+    events = []
+    task, _config, _clock = _make_runtime_task(
+        tmp_path, playlists=[playlist], cache_lifecycle_manager=RecordingCacheLifecycle(events),
+        browser_renderer=RecordingLifecycleComponent(events, "browser", tmp_path / "browser"),
+        display_transaction=RecordingLifecycleComponent(events, "display"),
+    )
+    instance = playlist.plugins[0].snapshot()
+    path = _write_runtime_cache(task, instance)
+    catalog = task.cache_catalog
+    with catalog.scheduler_scan():
+        assert catalog.resolve_for_schedule(instance, None, None)
+        path.write_bytes(b"no longer a valid cache")
+        task._run_cache_lifecycle_maintenance(DiskPressureTier.HEALTHY)
+        assert any(event[0] == "maintain" for event in events)
+        assert catalog.resolve_for_schedule(instance, None, None) is None
+
+
 def _write_runtime_cache(task, instance, image=None):
     """Seed the UUID/revision cache used by the production command worker."""
     snapshot = instance.snapshot() if hasattr(instance, "snapshot") else instance
