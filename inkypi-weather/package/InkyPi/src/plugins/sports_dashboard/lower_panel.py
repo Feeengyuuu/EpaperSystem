@@ -94,6 +94,8 @@ class LowerPanelMixin:
                 )
             if kind == "extra":
                 key = choice.get("key")
+                if key == "TENNIS":
+                    tennis.prepare_display(self, settings, choice["card"], now)
                 drawer = next(name for league, _load, _rank, name in _EXTRA_LEAGUES if league == key)
                 getattr(self, drawer)(image, draw, box, choice["card"], extra_states.get(key, ""), now)
                 self._write_nba_live_state(nba_selected, now, nba_source_state)

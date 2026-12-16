@@ -305,7 +305,7 @@ def test_the_live_dot_leads_its_label(monkeypatch):
         image = Image.new("RGB", (270, 64), DAY_COLORS["paper"])
         draw = ImageDraw.Draw(image)
         plugin._draw_tennis_match(image, draw, (2, 2, 266, 60), match, feeds.NOW.astimezone(LA), DAY_COLORS["blue"])
-        label_left = 266 - 6 - plugin._text_width(draw, "进行中", plugin._font(9, True))
+        label_left = 266 - 5 - plugin._text_width(draw, "进行中", plugin._tennis_font(None, 11, True))
     finally:
         _ACTIVE_COLORS.reset(token)
     reds = [x for x in range(150, 266) for y in range(7, 14) if image.getpixel((x, y)) == DAY_COLORS["red"]]
@@ -352,14 +352,17 @@ def test_an_upcoming_tennis_match_shows_both_players_headshots(monkeypatch):
     plugin._draw_tennis_match(image, ImageDraw.Draw(image), (0, 0, 260, 58), upcoming, feeds.NOW, DAY_COLORS["blue"])
     assert asked == [player["headshot"] for player in upcoming["players"]]
     assert asked[0] == "https://a.espncdn.com/i/headshots/tennis/players/full/7.png"
-    # The pictures stand at the block's right edge, where a played match keeps its set scores.
-    assert (90, 60, 40) in set(image.crop((170, 16, 258, 58)).get_flattened_data())
+    # Upcoming and played matches put each face at the start of its own row.
+    for y in (18, 38):
+        assert (90, 60, 40) in set(image.crop((2, y, 26, y + 19)).get_flattened_data())
+    assert (90, 60, 40) not in set(image.crop((170, 16, 258, 58)).get_flattened_data())
     asked.clear()
     image = Image.new("RGB", (270, 70), DAY_COLORS["paper"])
     plugin._draw_tennis_match(image, ImageDraw.Draw(image), (0, 0, 260, 58), played, feeds.NOW, DAY_COLORS["blue"])
-    # A played match shows each face in its player's row, after the seed; the set scores keep the right.
+    # Set scores keep the right edge.
     assert asked == [player["headshot"] for player in played["players"]]
-    assert (90, 60, 40) in set(image.crop((20, 16, 50, 58)).get_flattened_data())
+    for y in (18, 38):
+        assert (90, 60, 40) in set(image.crop((2, y, 26, y + 19)).get_flattened_data())
     assert (90, 60, 40) not in set(image.crop((170, 16, 258, 58)).get_flattened_data())
 
 
@@ -381,7 +384,7 @@ def test_a_player_espn_has_no_photo_of_shows_the_tours_own(monkeypatch):
     plugin._draw_tennis_match(image, ImageDraw.Draw(image), (0, 0, 260, 58), upcoming, feeds.NOW, DAY_COLORS["blue"])
 
     assert asked[:2] == [upcoming["players"][0]["headshot"], upcoming["players"][0]["photo"]]
-    assert (200, 40, 160) in set(image.crop((170, 16, 258, 58)).get_flattened_data())
+    assert (200, 40, 160) in set(image.crop((2, 18, 26, 37)).get_flattened_data())
 
 
 def test_a_tournaments_place_is_its_logo_and_every_shown_player_gets_a_photo(monkeypatch):

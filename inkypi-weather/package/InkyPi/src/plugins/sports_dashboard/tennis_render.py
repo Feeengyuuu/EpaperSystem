@@ -1,18 +1,14 @@
-"""Tennis panel ("two tours").
+"""A two-column tennis scoreboard for the lower-left region.
 
-ATP on the left, WTA on the right: each tour's biggest tournament of the week under its official
-mark (Chinese name where it has one, the city and the round), then three matches, live first: the
-round, court and state, and each player's seed as a medal disc, flag icon, name and set scores in
-boxes (tie-break points small beside the games), the winner's line in ink and the loser's muted; a
-match under way marks the player serving with a small ball. In a week when one tour plays alone,
-the second column is its other tournament, else more matches of the same one under "更多对阵" and
-last year's champion (tennis._columns).
+Each tournament has one heading. The matches share the remaining height between
+two aligned player rows, with space for a total when a liquid market exists.
+A player keeps the same portrait, flag and name positions before and during play.
 """
 
 from datetime import datetime
 
 from .common import *
-from . import tennis, tennis_events
+from . import tennis, tennis_events, tennis_photos
 from .tennis_places import venue_label
 from .icon_marks import espn_flag_url
 from utils.tennis_font import tour_font
@@ -21,17 +17,14 @@ from .sport_type import sport_panel
 SportsDashboard = None
 
 TOUR_MARKS = {"ATP": os.path.join(LOCAL_TEAM_LOGO_DIR, "atp.png"), "WTA": os.path.join(LOCAL_TEAM_LOGO_DIR, "wta.png")}
-COLUMN_GAP = 10
-HEAD_HEIGHT = 24
+COLUMN_GAP = 12
+HEAD_HEIGHT = 26
 SET_W = 20
-# The two headshots of a match still to be played, side by side at the block's right edge.
-HEADSHOT_PAIR_W = 84
+DETAIL_H = 15
 # The share of a WTA torso cut-out kept to match a headshot's framing (head and shoulders).
 TORSO_BUST_SHARE = 0.5
 # The share of a Wikidata photo's width, from its top middle, kept as the player's head.
 WIKI_HEAD_SHARE = 0.62
-# A match under way or played shows each player's face in its row, in this slot after the seed.
-ROW_FACE_W = 24
 # A seeded player's tennis-ball mark (_tennis_seed_icon): optic-yellow felt, a darker rim, white
 # seams and the seed in dark ink; cached by (seed, size).
 SEED_BALL = (214, 232, 60)
@@ -66,39 +59,96 @@ def match_state_label(match, now):
     return f"{local:%m/%d %H:%M}"
 
 
+def _market_layout(match):
+    """Columns per player, then extra lines when set scores need the width."""
+    quotes = (match.get("prices") or {}) if match.get("state") != "post" else {}
+    sets = max((len(p.get("sets") or []) for p in match.get("players") or []), default=0)
+    columns, details = [], []
+    for key, title in (("kalshi", "K 胜"), ("poly", "P 胜")):
+        if key in quotes:
+            columns.append((title, 35, [f"{price:g}" for price in quotes[key]]))
+    if sets >= 4 and len(columns) == 2:
+        details.append("     ".join(f"{label}  {a:g} / {b:g}" for label, (a, b) in
+                                    (("K", quotes["kalshi"]), ("P", quotes["poly"]))))
+        columns.clear()
+    handicap = quotes.get("handicap")
+    if handicap:
+        line = handicap["line"]
+        a, b = handicap["prices"]
+        label = "P 让" + handicap["unit"]
+        if sets * SET_W + len(columns) * 35 + 63 <= 140:
+            columns.append((label + " / 价", 63, [f"{line:+g}  {a:g}", f"{-line:+g}  {b:g}"]))
+        else:
+            details.append(f"{label}    上 {line:+g}  {a:g}      下 {-line:+g}  {b:g}")
+    total = quotes.get("total")
+    if total:
+        a, b = total["prices"]
+        details.append(f"P 总{total['unit']} {total['line']:g}       大 {a:g}       小 {b:g}")
+    return columns, details
+
+
+def _short_name(player):
+    name = str(player.get("name") or "").strip()
+    parts = name.split()
+    return (name, f"{parts[0][0]}. {' '.join(parts[1:])}", parts[-1]) if len(parts) > 1 else (name,)
+
+
 class TennisRenderMixin:
     @sport_panel("TENNIS")
     def _draw_tennis_panel(self, image, draw, bounds, card, source_state, now):
         x1, y1, x2, y2 = [int(value) for value in bounds]
-        accent = COLORS["blue"]
         draw.rectangle((x1, y1, x2, y2), fill=COLORS["panel"])
-        self._draw_halftone(draw, (x1, y1, x2, y2), accent, COLORS["panel"], 22, 1)
-        self._draw_standalone_sport_header(image, draw, x1, y1, x2, "TENNIS", card, source_state)
-        left, top, right, bottom = x1 + 12, y1 + 56, x2 - 12, y2 - 6
         columns = tennis.card_columns(card)
         if not columns:
-            self._draw_centered_in_box(draw, (left, top, right, bottom), "本周暂无网球赛事", self._font(14, True), COLORS["muted"])
+            self._draw_centered_in_box(draw, bounds, "本周暂无网球赛事", self._font(15, True), COLORS["text"])
             return
+        left, top, right, bottom = x1 + 5, y1 + 2, x2 - 5, y2 - 2
+        prices = next((m["prices"] for c in columns for m in c["shown"] if m.get("prices")), {})
+        if prices or "STALE" in str(source_state):
+            self._tennis_sources(draw, (left, bottom - 15, right, bottom), source_state, prices, now)
+            bottom -= 16
         width = (right - left - COLUMN_GAP * (len(columns) - 1)) // len(columns)
         for index, entry in enumerate(columns):
-            column = (left + index * (width + COLUMN_GAP), top, left + index * (width + COLUMN_GAP) + width, bottom)
-            self._draw_tennis_column(image, draw, column, entry["tour"], entry, now, accent)
+            x = left + index * (width + COLUMN_GAP)
+            if index:
+                draw.line((x - COLUMN_GAP // 2, top, x - COLUMN_GAP // 2, bottom), fill=COLORS["line"])
+            self._draw_tennis_column(image, draw, (x, top, x + width, bottom), entry["tour"], entry, now, COLORS["blue"])
+
+    def _tennis_sources(self, draw, box, state, prices, now):
+        x1, y1, x2, y2 = box
+        draw.line((x1, y1, x2, y1), fill=COLORS["line"])
+        font = self._font(11, True)
+        credit = "ESPN  旧缓存" if "STALE" in str(state) else "ESPN  网球"
+        self._draw_text_in_box(draw, (x1 + 3, y1 + 1, x1 + 98, y2), credit, font, COLORS["text"])
+        if prices:
+            when = tennis._date(prices.get("as_of"))
+            stamp = when.astimezone(now.tzinfo).strftime("%m/%d %H:%M") if when and isinstance(now, datetime) else ""
+            self._draw_text_in_box(draw, (x1 + 104, y1 + 1, x2 - 165, y2), "K  Kalshi       P  Polymarket",
+                                   font, COLORS["blue"], align="center")
+            self._draw_text_in_box(draw, (x2 - 162, y1 + 1, x2 - 3, y2), f"报价（美分）  {stamp}", font,
+                                   COLORS["text"], align="right")
 
     def _draw_tennis_column(self, image, draw, box, tour, entry, now, accent):
         x1, y1, x2, y2 = [int(value) for value in box]
         tournament = entry.get("tournament") or {}
-        self._draw_hub_card_shell(draw, x1, y1, x2, y1 + HEAD_HEIGHT, accent)
+        header = (x1, y1, x2, y1 + HEAD_HEIGHT)
         if entry.get("continued"):
-            self._draw_tennis_continued_head(draw, (x1, y1, x2, y1 + HEAD_HEIGHT), tour, tournament, accent)
+            self._draw_tennis_continued_head(draw, header, tour, tournament, accent)
         else:
-            self._draw_tennis_event_head(image, draw, (x1, y1, x2, y1 + HEAD_HEIGHT), tour, tournament, accent)
-        shown = entry.get("shown") or []
-        block_top = y1 + HEAD_HEIGHT + 4
-        block_h = (y2 - block_top - 4 * max(0, len(shown) - 1)) // max(1, len(shown)) if shown else 0
-        block_h = min(block_h, 58)
-        for index, match in enumerate(shown):
-            top = block_top + index * (block_h + 4)
-            self._draw_tennis_match(image, draw, (x1, top, x2, top + block_h), match, now, accent, tour=tour)
+            self._draw_tennis_event_head(image, draw, header, tour, tournament, accent)
+        top = y1 + HEAD_HEIGHT + 2
+        draw.rectangle((x1, top - 2, x2, top - 1), fill=COLORS["text"])
+        matches = entry.get("shown") or []
+        extras = [len(_market_layout(m)[1]) * DETAIL_H for m in matches]
+        # Three simultaneous long matches with multiple quoted lines would squeeze the
+        # faces and names. In that case keep the highest-priority two at a readable size.
+        if len(matches) > 2 and y2 - top - sum(extras) < 60 * len(matches):
+            matches, extras = matches[:2], extras[:2]
+        available = y2 - top - sum(extras)
+        for index, (match, extra) in enumerate(zip(matches, extras)):
+            height = available * (index + 1) // len(matches) - available * index // len(matches) + extra
+            self._draw_tennis_match(image, draw, (x1, top, x2, top + height - 1), match, now, accent, tour=tour)
+            top += height
 
     def _draw_tennis_continued_head(self, draw, box, tour, tournament, accent):
         """The header of a column that carries on the tournament beside it: what it holds and, where
@@ -133,7 +183,7 @@ class TennisRenderMixin:
         event = tennis_events.event_for(tournament) or {}
         path = os.path.join(LOCAL_TEAM_LOGO_DIR, f"{key}.png") if key else TOUR_MARKS[tour]
         boxed = key == event.get("mark") and event.get("ink") == "boxed"
-        mark = self._load_local_logo(path, (66, 20) if key else (40, 14), alpha_threshold=8,
+        mark = self._load_local_logo(path, (66, 20) if key and key != "wta" else (40, 14), alpha_threshold=8,
                                      keep_ground=boxed)
         x = x1 + 8
         if mark:
@@ -143,7 +193,7 @@ class TennisRenderMixin:
             image.paste(mark, (x, y1 + (HEAD_HEIGHT - mark.height) // 2), mark)
             x += mark.width + 6
         category = tennis.tournament_category(tournament)
-        if not key and category in ("1000", "500", "250"):
+        if key in (None, "wta") and category in ("1000", "500", "250", "125"):
             badge_font = self._font(9, True)
             badge_w = self._text_width(draw, category, badge_font) + 10
             draw.rounded_rectangle((x, y1 + 6, x + badge_w, y1 + HEAD_HEIGHT - 6), radius=4,
@@ -170,7 +220,7 @@ class TennisRenderMixin:
             city, city_font = self._tennis_fit(draw, city, (x2 - x1) * VENUE_SHARE - icon_room,
                                               9, tour, min_size=8)
         city_w = place.width if place is not None else (self._text_width(draw, city, city_font) + icon_room if city else 0)
-        name, name_font = self._tennis_fit(draw, name, x2 - x - city_w - 14, 12, tour, bold=True, min_size=9)
+        name, name_font = self._tennis_fit(draw, name, x2 - x - city_w - 14, 14, tour, bold=True, min_size=10)
         self._draw_text_in_box(draw, (x, y1, x2 - city_w - 10, y1 + HEAD_HEIGHT), name, name_font, COLORS["text"])
         if place is not None:
             if place_key not in tennis_events.VENUE_MARKS_IN_COLOUR:
@@ -199,77 +249,77 @@ class TennisRenderMixin:
     def _draw_tennis_match(self, image, draw, box, match, now, accent, tour=None):
         x1, y1, x2, y2 = [int(value) for value in box]
         live = match.get("state") == "in"
-        draw.rounded_rectangle((x1, y1, x2, y2), radius=5, fill=COLORS["panel"],
-                               outline=COLORS["red"] if live else COLORS["border"], width=2 if live else 1)
-        label_font = self._tennis_font(tour, 9, True)
-        round_label = match.get("round_zh") or match.get("round") or ""
-        self._draw_text_in_box(draw, (x1 + 7, y1 + 2, x2 - 80, y1 + 15), round_label, label_font, accent)
-        # The court the match is on, after its round and a dot ("第二轮 · 中央球场"); the dot is drawn,
-        # since the fonts' own middle dot is a full-width glyph.
-        court_left = x1 + 7 + self._text_width(draw, round_label, label_font) + (9 if round_label else 0)
-        court = match.get("court_zh") or match.get("court") or ""
-        if court and x2 - 80 - court_left > 30:
-            court, court_font = self._tennis_fit(draw, court, x2 - 80 - court_left, 9, tour, min_size=8)
-            if round_label:
-                draw.ellipse((court_left - 6, y1 + 8, court_left - 4, y1 + 10), fill=COLORS["muted"])
-            self._draw_text_in_box(draw, (court_left, y1 + 2, x2 - 78, y1 + 15), court, court_font, COLORS["muted"])
-        state = match_state_label(match, now)
-        if live:
-            # The live dot leads its own label ("● 进行中"), right against it.
-            label_left = x2 - 6 - self._text_width(draw, state, self._tennis_font(tour, 9, True))
-            draw.ellipse((label_left - 10, y1 + 5, label_left - 3, y1 + 12), fill=COLORS["red"], outline=COLORS["border"],
-                         width=1)
-        if match.get("state") == "pre" and state != "待定":
-            # A match to come by the page's clock icon and its local start.
-            font = self._tennis_font(tour, 9)
-            width = self._text_width(draw, state, font)
-            # The generic icon helper refits in the base UI face. Keep the tour
-            # face used for measuring this clock, so its minutes stay complete.
-            self._draw_sport_info_icon(draw, "CLOCK", x2 - 6 - width - 12, y1 + 4, accent)
-            self._draw_text_in_box(draw, (x2 - 6 - width, y1 + 2, x2 - 4, y1 + 15), state, font, COLORS["muted"])
-        else:
-            self._draw_text_in_box(draw, (x2 - 58, y1 + 2, x2 - 6, y1 + 15), state, self._tennis_font(tour, 9, live),
-                                   COLORS["red"] if live else COLORS["muted"], align="right")
+        columns, details = _market_layout(match)
         players = match.get("players") or []
-        sets = max((len(player.get("sets") or []) for player in players), default=0)
-        # A match still to be played has no set scores: its two players' headshots stand there instead.
-        faces = ([(player.get("headshot"), player.get("photo")) for player in players[:2]]
-                 if match.get("state") == "pre" and not sets else [])
-        reserve = HEADSHOT_PAIR_W if any(url for pair in faces for url in pair) else 0
-        row_h = (y2 - y1 - 17) // 2
-        for index, player in enumerate(players[:2]):
-            top = y1 + 16 + index * row_h
-            self._draw_tennis_player(image, draw, (x1 + 5, top, x2 - 5 - reserve, top + row_h), player, match, sets,
-                                     face=not faces, tour=tour)
-        if reserve:
-            self._draw_tennis_headshots(image, (x2 - 4 - reserve, y1 + 18, x2 - 3, y2 - 1), faces)
+        sets = max((len(p.get("sets") or []) for p in players), default=0)
+        # Keep the numbers aligned under their own heading, separate from the set scores.
+        right = x2 - sum(width for _, width, _ in columns)
+        bar = y1 + 17
+        draw.rectangle((x1, y1, x2, bar), fill=COLORS["panel_gold"] if live else COLORS["paper"])
+        draw.line((x1, y1, x2, y1), fill=COLORS["line"])
+        state = match_state_label(match, now)
+        scheduled = match.get("state") == "pre" and state != "待定"
+        state_font = self._tennis_font(tour, 11, not scheduled)
+        state_left = right - 5 - self._text_width(draw, state, state_font)
+        self._draw_text_in_box(draw, (state_left, y1 + 1, right - 5, bar), state, state_font,
+                               COLORS["text"], align="right")
+        if live:
+            draw.ellipse((state_left - 10, y1 + 5, state_left - 3, y1 + 12), fill=COLORS["red"], outline=COLORS["text"])
+        elif scheduled:
+            self._draw_sport_info_icon(draw, "CLOCK", state_left - 12, y1 + 4, accent)
+        round_end = state_left - (17 if live or scheduled else 6)
+        label = match.get("round_zh") or match.get("round") or ""
+        label, font = self._tennis_fit(draw, label, round_end - x1 - 5, 11, tour, bold=True, min_size=10)
+        self._draw_text_in_box(draw, (x1 + 4, y1 + 1, round_end, bar), label, font, accent)
+        court_left = x1 + 13 + self._text_width(draw, label, font)
+        court = match.get("court_zh") or match.get("court") or ""
+        if court and round_end - court_left >= 37:
+            court, font = self._tennis_fit(draw, court, round_end - court_left, 10, tour, min_size=10)
+            self._draw_text_in_box(draw, (court_left, y1 + 1, round_end, bar), court, font, COLORS["text"])
 
-    def _draw_tennis_headshots(self, image, box, faces):
-        """The players' headshots side by side, standing on the block's bottom edge: ESPN's, else the
-        tour's own photo (a WTA torso cut-out cropped to head and shoulders)."""
-        x1, y1, x2, y2 = [int(value) for value in box]
-        height = y2 - y1
-        slot = (x2 - x1) // 2
-        for index, urls in enumerate(faces):
-            face = None
-            for url in urls:
-                if url and face is None:
-                    face = self._tennis_face(url, height)
-            if face is None:
-                continue
-            left = x1 + index * slot + (slot - face.width) // 2
-            image.paste(face, (left, y2 - face.height), face)
+        foot = y2 - DETAIL_H * len(details)
+        for i, text in enumerate(details):
+            top = foot + i * DETAIL_H + 1
+            draw.rectangle((x1, top, x2, top + DETAIL_H - 1), fill=COLORS["panel_gold"])
+            self._draw_centered_in_box(draw, (x1, top, x2, top + DETAIL_H - 1), text,
+                                       self._tennis_font(tour, 11, True), COLORS["text"])
+        split = (bar + foot) // 2
+        rows = [(bar + 1, split), (split + 1, foot)]
+        x = right
+        for title, width, values in columns:
+            draw.line((x, y1 + 2, x, foot - 1), fill=COLORS["line"])
+            self._draw_centered_in_box(draw, (x + 1, y1 + 1, x + width, bar), title,
+                                       self._tennis_font(tour, 10, True), accent)
+            for (top, bottom), value in zip(rows, values):
+                value, font = self._tennis_fit(draw, value, width - 2, 13, tour, bold=True, min_size=10)
+                self._draw_centered_in_box(draw, (x + 1, top, x + width, bottom), value, font, COLORS["text"])
+            x += width
+        for (top, bottom), player in zip(rows, players):
+            self._draw_tennis_player(image, draw, (x1 + 2, top, right - 2, bottom), player, match, sets, tour=tour)
 
     def _tennis_face(self, url, height):
         size = int(height * 1.22)
+        if url.startswith("https://media.prod.tennis.com/"):
+            # The cutouts include shoulders. Keep the face recognisable even on a 24 px row.
+            photo = self._load_team_logo_for_render(url, height * 5)
+            if photo is None:
+                return None
+            side = min(photo.height, max(1, round(photo.width * 0.71)))
+            left = (photo.width - side) // 2
+            face = photo.crop((left, 0, left + side, side))
+            return face.resize((height, height), Image.LANCZOS)
         if "upload.wikimedia.org/" in url:
             # A Wikidata photo shows the player at play: its top middle (the head) is shown round.
             photo = self._load_icon_flag(url, (height * 6, height * 6))
             if photo is None or min(photo.size) < 4:
                 return None
             side = max(2, round(photo.width * WIKI_HEAD_SHARE))
-            left = (photo.width - side) // 2
-            photo = photo.convert("RGBA").crop((left, 0, left + side, min(photo.height, side)))
+            left, top = (photo.width - side) // 2, 0
+            if framing := tennis_photos.COMMONS_FRAMING.get(url):
+                x, y, share = framing
+                side = max(2, round(photo.width * share))
+                left, top = round(photo.width * x), round(photo.height * y)
+            photo = photo.convert("RGBA").crop((left, top, left + side, min(photo.height, top + side)))
             photo = ImageOps.fit(photo, (height - 2, height - 2), Image.LANCZOS, centering=(0.5, 0.3))
             mask = Image.new("L", photo.size, 0)
             ImageDraw.Draw(mask).ellipse((0, 0, photo.width - 1, photo.height - 1), fill=255)
@@ -293,50 +343,56 @@ class TennisRenderMixin:
         bust = torso.crop((0, 0, torso.width, int(torso.height * TORSO_BUST_SHARE)))
         return ImageOps.contain(bust, (size, height), Image.LANCZOS)
 
-    def _draw_tennis_player(self, image, draw, box, player, match, sets, *, face=False, tour=None):
-        """A player's row: seed, (with ``face``) their headshot standing on the row's foot, flag, name,
-        the winner's tick and the set scores."""
+    def _draw_tennis_player(self, image, draw, box, player, match, sets, *, tour=None):
         x1, y1, x2, y2 = [int(value) for value in box]
-        decided = match.get("state") == "post"
-        lost = decided and not player.get("winner")
-        seed = player.get("seed")
-        disc = min(16, y2 - y1 - 2)
-        if seed:
-            icon = self._tennis_seed_icon(seed, disc)
-            image.paste(icon, (x1, y1 + (y2 - y1 - icon.height) // 2), icon)
-        flag_x = x1 + disc + 4
-        if face:
-            # The slot stays when ESPN and the tour have no photo, so the match's flags line up.
-            self._paste_tennis_row_face(image, (x1 + disc + 2, y1, x1 + disc + 2 + ROW_FACE_W, y2), player)
-            flag_x += ROW_FACE_W
-        self._draw_flag_icon(image, draw, player.get("flag") or espn_flag_url(player.get("country")),
-                             (flag_x, y1 + 3, flag_x + 18, y2 - 3), player.get("country"))
-        sets_w = sets * SET_W
-        name_x = flag_x + 23
-        name = player.get("name") or "TBD"
-        name, name_font = self._tennis_fit(draw, name, x2 - sets_w - name_x - 18, 11, tour,
-                                           bold=not lost, min_size=8)
-        self._draw_text_in_box(draw, (name_x, y1, x2 - sets_w - 14, y2), name, name_font,
-                               COLORS["muted"] if lost else COLORS["text"])
-        if decided and player.get("winner"):
-            check_x = x2 - sets_w - 12
-            draw.line((check_x, (y1 + y2) // 2, check_x + 3, (y1 + y2) // 2 + 3), fill=COLORS["green"], width=2)
-            draw.line((check_x + 3, (y1 + y2) // 2 + 3, check_x + 9, (y1 + y2) // 2 - 4), fill=COLORS["green"], width=2)
-        elif match.get("state") == "in" and player.get("serving"):
-            # The player serving, by a small ball where a finished match has its tick.
-            ball_x, ball_y = x2 - sets_w - 12, (y1 + y2) // 2 - 4
-            draw.ellipse((ball_x, ball_y, ball_x + 8, ball_y + 8), fill=SEED_BALL, outline=SEED_RIM, width=1)
+        middle = (y1 + y2) // 2
+        winner = match.get("state") == "post" and player.get("winner")
+        serving = match.get("state") == "in" and player.get("serving")
+        size = min(36, y2 - y1)
+        left = x1 + 1
+        top = middle - size // 2
+        avatar = (left, top, left + size, top + size)
+        if not self._paste_tennis_row_face(image, avatar, player):
+            parts = str(player.get("name") or "").split()
+            initials = "".join(word[0] for word in (parts[:1] + parts[-1:] if len(parts) > 1 else parts)).upper()
+            draw.ellipse(avatar, fill=COLORS["panel_gold"], outline=COLORS["line"])
+            self._draw_centered_in_box(draw, avatar, initials, self._font(min(13, size // 2), True), COLORS["text"])
+        if player.get("seed"):
+            seed = self._tennis_seed_icon(player["seed"], min(14, size - 2))
+            image.paste(seed, (left + size - seed.width // 2, top + size - seed.height), seed)
+        score_x = x2 - SET_W * sets
+        name_end = score_x - (14 if sets or winner or serving else 2)
+        name_x = left + size + 9
+        if name_end - name_x >= 89:
+            flag = player.get("flag") or espn_flag_url(player.get("country"))
+            self._draw_flag_icon(image, draw, flag, (name_x, middle - 6, name_x + 18, middle + 6), player.get("country"))
+            name_x += 23
+        # Prefer a shorter given name to shrinking the whole row to 8 px.
+        bold = bool(winner or match.get("state") != "post")
+        name_width = name_end - name_x
+        for candidate in _short_name(player):
+            name, font = self._tennis_fit(draw, candidate, name_width, 15, tour, bold=bold, min_size=13)
+            if name == candidate:
+                break
+        self._draw_text_in_box(draw, (name_x, y1, name_end, y2), name, font, COLORS["text"])
+        if winner:
+            x = score_x - 13
+            draw.line((x, middle, x + 3, middle + 3, x + 10, middle - 4), fill=COLORS["green"], width=2)
+        elif serving:
+            draw.ellipse((score_x - 12, middle - 4, score_x - 4, middle + 4), fill=SEED_BALL, outline=COLORS["text"])
         for index, (games, tiebreak) in enumerate(player.get("sets") or []):
-            cell = (x2 - sets_w + index * SET_W, y1 + 2, x2 - sets_w + (index + 1) * SET_W - 2, y2 - 2)
+            start = score_x + index * SET_W
+            cell = (start, middle - 9, start + SET_W - 2, middle + 9)
             won_set = self._tennis_set_won(match, index, player)
-            draw.rectangle(cell, fill=COLORS["panel_gold"] if won_set else COLORS["panel"], outline=COLORS["line"], width=1)
-            # The tie-break points sit small in the cell's top-right corner, the games left of them.
-            mark_font = self._tennis_font(tour, 7)
+            if won_set:
+                draw.rectangle(cell, fill=COLORS["panel_gold"])
+            mark_font = self._tennis_font(tour, 8, True)
             mark_w = self._text_width(draw, str(tiebreak), mark_font) + 1 if tiebreak is not None else 0
-            self._draw_centered_in_box(draw, (cell[0] + 1, cell[1], cell[2] - mark_w, cell[3]),
-                                       str(games), self._tennis_font(tour, 11, won_set), COLORS["text"] if won_set else COLORS["muted"])
+            self._draw_centered_in_box(draw, (start, cell[1], cell[2] - mark_w, cell[3]), str(games),
+                                       self._tennis_font(tour, 14, won_set), COLORS["text"])
             if tiebreak is not None:
-                draw.text((cell[2] - mark_w, cell[1]), str(tiebreak), font=mark_font, fill=COLORS["muted"])
+                self._draw_centered_in_box(draw, (cell[2] - mark_w, cell[1], cell[2], middle),
+                                           str(tiebreak), mark_font, COLORS["text"])
 
     def _tennis_font(self, tour, size, bold=False):
         """The tour's own typeface (the ATP's Creato Display, the WTA's General Sans) when installed on the
@@ -396,14 +452,16 @@ class TennisRenderMixin:
         return icon
 
     def _paste_tennis_row_face(self, image, box, player):
-        """The player's face (ESPN's headshot, else the tour's photo) centred in ``box``, on its foot."""
+        """Frame a portrait beside its own name at the same position in every state."""
         x1, y1, x2, y2 = box
-        for url in (player.get("headshot"), player.get("photo")):
+        urls = [player.get("headshot"), player.get("photo")]
+        if str(urls[1] or "").startswith(("https://media.prod.tennis.com/", "https://upload.wikimedia.org/")):
+            urls.reverse()
+        for url in urls:
             face = self._tennis_face(url, y2 - y1) if url else None
             if face is not None:
-                if face.width > x2 - x1 or face.height > y2 - y1 + 2:
-                    face = ImageOps.contain(face, (x2 - x1, y2 - y1 + 2), Image.LANCZOS)
-                image.paste(face, (x1 + (x2 - x1 - face.width) // 2, y2 - face.height), face)
+                face = ImageOps.contain(face, (x2 - x1, y2 - y1), Image.LANCZOS)
+                image.paste(face, (x1 + (x2 - x1 - face.width) // 2, y1 + (y2 - y1 - face.height) // 2), face)
                 return True
         return False
 

@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 
 from runtime.refresh_contracts import TaskCancelled
 
-from . import event_ranking, extra_feeds, tennis_events, tennis_photos
+from . import event_ranking, extra_feeds, tennis_events, tennis_markets, tennis_photos
 
 logger = logging.getLogger(__name__)
 SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/tennis/{tour}/scoreboard"
@@ -29,7 +29,7 @@ TOURS = ("ATP", "WTA")
 # v2: each tournament keeps ESPN's whole place line ("place"), which finds its own mark and venue.
 VERSION = "tennis-scoreboard-v3"
 MAX_BYTES = 1536 * 1024
-TTL_SECONDS = 30 * 60
+TTL_SECONDS = 5 * 60
 MATCHES_KEPT = 16
 SHOWN = 3
 UNKNOWN_NAMES = {"", "tbd", "tba", "bye", "qualifier", "to be determined"}
@@ -119,6 +119,8 @@ def tournament_category(tournament):
     if _match_name(name, FINALS):
         return "finals"
     if tournament.get("tour") == "WTA":
+        if re.search(r"\b(?:limoges|wta 125)\b", name):
+            return "125"
         if re.search(WTA_1000, name) or "1000" in name:
             return "1000"
         return "500" if re.search(WTA_500, name) else "250"
@@ -140,6 +142,8 @@ def tournament_mark(tournament):
         return event["mark"]
     if category == "finals":
         return "tennis_atp_finals" if tour == "atp" else None
+    if category == "125":
+        return "wta"
     return f"tennis_{tour}_{category}"
 
 
@@ -165,6 +169,8 @@ def tournament_tier(tournament):
 
 
 def tournament_zh(name):
+    if re.search(r"\blimoges\b", str(name or ""), re.I):
+        return "利摩日公开赛"
     return _match_name(name, SLAMS) or _match_name(name, FINALS) or _match_name(name, THOUSANDS)
 
 
@@ -374,15 +380,25 @@ def load_card(plugin, settings, now):
         return data
 
     data, state = extra_feeds.load(plugin, settings, "tennis", VERSION, fetch, TTL_SECONDS, now, label="ESPN TENNIS")
-    card = build_card(data, now)
-    if card:
-        attach_photos(plugin, settings, card, now)
-    return card, state
+    return build_card(data, now), state
+
+
+def prepare_display(plugin, settings, card, now):
+    """Only the chosen panel needs portraits and prices. A failed optional feed keeps the score."""
+    columns = card_columns(card)
+    if not columns:
+        return
+    for label, load, target in (("prices", tennis_markets.attach_prices, columns), ("photos", attach_photos, card)):
+        try:
+            load(plugin, settings, target, now)
+        except TaskCancelled:
+            raise
+        except Exception as exc:  # noqa: BLE001 - independent of the scoreboard.
+            logger.warning("Tennis %s unavailable: %s", label, type(exc).__name__)
 
 
 def attach_photos(plugin, settings, card, now):
-    """Give each shown player the tour's own photo (``photo``), for when ESPN has no headshot of them:
-    every match shows its players' faces."""
+    """Attach an identified portrait for each shown player. The scoreboard can still use ESPN."""
     shown = [(column["tour"], player) for column in card_columns(card) for match in column["shown"]
              for player in match["players"]]
     photos = tennis_photos.official_photos(plugin, settings, [dict(player, tour=tour) for tour, player in shown], now)

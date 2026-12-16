@@ -1,4 +1,7 @@
-"""The tours' own player photos, for tennis players ESPN has no headshot of.
+"""Player portraits, cached independently from the scoreboard.
+
+Tennis.com supplies identified headshots even for players missing from ESPN's CDN.
+The tours and Wikimedia fill in absent portraits.
 
 ATP: its site search answers a player's official headshot URL (a transparent face cut-out). WTA: its
 player search gives the player's id, whose page carries the official torso cut-out
@@ -21,6 +24,7 @@ import re
 import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from urllib.parse import quote
 
 from runtime.refresh_contracts import TaskCancelled
@@ -28,6 +32,7 @@ from runtime.refresh_contracts import TaskCancelled
 from . import extra_feeds
 
 logger = logging.getLogger(__name__)
+PROFILE_URL = "https://www.tennis.com/players-rankings/"
 ATP_SEARCH = "https://www.atptour.com/en/-/www/site-search/{query}/"
 WTA_SEARCH = "https://api.wtatennis.com/tennis/players/"
 WTA_PAGE = "https://www.wtatennis.com/players/{id}/{slug}"
@@ -42,10 +47,10 @@ WIKI_HEADERS = {"User-Agent": "InkyPi/1.0 (https://github.com/Feeengyuuu/EpaperS
 WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 WIKI_PHOTO_WIDTH = 250
 CACHE_FILE = "extra_tennis_photos.json"
-# 3: the Wikipedia fallback; old misses are looked up again.
-VERSION = 3
+# Revisit v3 misses and unverified headshot links, retaining old URLs for offline redraws.
+VERSION = 4
 FOUND_TTL, MISSED_TTL = timedelta(days=60), timedelta(days=7)
-LOOKUPS_PER_REFRESH = 6
+LOOKUPS_PER_REFRESH = 12
 MAX_BYTES = 768 * 1024
 
 
@@ -53,6 +58,40 @@ def name_key(name):
     """"Iga Świątek" -> "iga swiatek": letters and spaces only, accents dropped."""
     text = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode("ascii").lower()
     return " ".join(re.sub(r"[^a-z ]+", " ", text).split())
+
+
+def _portrait(client, name, deadline):
+    """Use the portrait from a matching singles profile. Ignore generic share artwork."""
+    wanted = name_key(name)
+    if not wanted or len(wanted.split()) < 2:
+        return ""
+    page = client.request_text("GET", PROFILE_URL + wanted.replace(" ", "-"), headers=HEADERS,
+                               timeout=min(3, extra_feeds.remaining(deadline)), max_bytes=MAX_BYTES)
+    text = str(page.data or "")
+    title = re.search(r'<meta\s+property="og:title"\s+content="([^"]+)"', text)
+    if not title or name_key(unescape(title[1])) != wanted:
+        return ""
+    picture = re.search(r'<meta\s+property="og:image"\s+content="(https://media\.prod\.tennis\.com/'
+                        r'v1/tcf/images/(?:headshots|players)/[A-Za-z0-9_/-]+\.png)(?:\?[^"]*)?"', text)
+    return picture[1] + "?w=192&fm=png&q=84" if picture else ""
+
+
+def _find_photo(client, player, deadline):
+    """An identified portrait, tour photo or Commons fallback, within the shared deadline."""
+    name, tour = player["name"], player["tour"]
+    verified = COMMONS_PORTRAITS.get((tour, str(player.get("id")), name_key(name)))
+    if verified:
+        return verified, True
+    for lookup in (_portrait, _atp if tour == "ATP" else _wta):
+        try:
+            url = lookup(client, name, deadline)
+            if url:
+                return url, True
+        except (TaskCancelled, TimeoutError):
+            raise
+        except Exception as exc:  # noqa: BLE001 - try an independent source.
+            logger.info("Tennis %s photo unavailable: %s", lookup.__name__, type(exc).__name__)
+    return _wiki_photo(client, name, deadline)
 
 
 def _atp(client, name, deadline):
@@ -83,7 +122,11 @@ def _wta(client, name, deadline):
         return found.group(0) + WTA_SIZE
     # A player without a torso cut-out still has the WTA's plain headshot photo.
     headshot = WTA_HEADSHOT.format(id=player["id"])
-    return headshot if headshot in text else ""
+    if headshot not in text:
+        return ""
+    # The WTA template may point at a JPG that returns 404. Let the wiki lookup try next.
+    client.request_bytes("HEAD", headshot, timeout=min(2, extra_feeds.remaining(deadline)), max_bytes=2 * 1024 * 1024)
+    return headshot
 
 
 def commons_thumb(file_name, width=WIKI_PHOTO_WIDTH):
@@ -94,6 +137,15 @@ def commons_thumb(file_name, width=WIKI_PHOTO_WIDTH):
     digest = hashlib.md5(name.encode("utf-8")).hexdigest()  # noqa: S324 - Commons' own path scheme
     quoted = quote(name, safe="")
     return COMMONS_THUMB.format(a=digest[0], ab=digest[:2], name=quoted, width=int(width))
+
+
+# Verified exceptions when the profile has only a generic share image and the tour JPG is missing.
+# Liv Boulard 2026 (1), Martial51(26), CC BY 4.0. Cropped to the head in the scoreboard.
+# https://commons.wikimedia.org/wiki/File:Liv_Boulard_2026_(1).jpg
+# https://creativecommons.org/licenses/by/4.0/
+COMMONS_PORTRAITS = {("WTA", "18648", "liv boulard"): commons_thumb("Liv Boulard 2026 (1).jpg")}
+# Fractional left, top and width for a square crop within the full-length image.
+COMMONS_FRAMING = {COMMONS_PORTRAITS[("WTA", "18648", "liv boulard")]: (0.30, 0.09, 0.27)}
 
 
 def _wikidata(client, name, deadline):
@@ -162,10 +214,12 @@ def official_photos(plugin, settings, players, now):
     now = now.astimezone(timezone.utc)
     path = plugin._sports_dashboard_cache_dir() / CACHE_FILE
     cache = plugin._read_json_file(path)
-    kept = cache.get("photos") if isinstance(cache, dict) and cache.get("version") == VERSION else None
+    kept = cache.get("photos") if isinstance(cache, dict) and cache.get("version") in (3, VERSION) else None
     kept = kept if isinstance(kept, dict) else {}
 
     def current(entry):
+        if entry.get("version") != VERSION:
+            return False
         try:
             at = datetime.fromisoformat(entry["at"])
         except (KeyError, TypeError, ValueError):
@@ -181,24 +235,13 @@ def official_photos(plugin, settings, players, now):
             with extra_feeds.create_single_attempt_http_client() as client:
                 deadline = time.monotonic() + extra_feeds.DEADLINE_SECONDS
                 for key in wanted[:LOOKUPS_PER_REFRESH]:
-                    tour, name = keys[key]["tour"], keys[key]["name"]
-                    url = ""
                     try:
-                        url = (_atp if tour == "ATP" else _wta)(client, name, deadline)
-                    except TaskCancelled:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - Wikidata answers in its place.
-                        logger.info("No %s photo for a player: %s", tour, type(exc).__name__)
-                        if isinstance(exc, TimeoutError):
-                            break
-                    if not url:
-                        try:
-                            url, settled = _wiki_photo(client, name, deadline)
-                        except TimeoutError:
-                            break
-                        if not settled:
-                            continue
-                    kept[key] = {"url": url, "at": now.isoformat()}
+                        url, settled = _find_photo(client, keys[key], deadline)
+                    except TimeoutError:
+                        break
+                    if not settled:
+                        continue
+                    kept[key] = {"url": url, "at": now.isoformat(), "version": VERSION}
                     changed = True
         except TaskCancelled:
             raise

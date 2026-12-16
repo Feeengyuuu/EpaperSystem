@@ -583,6 +583,10 @@ class _TourClient:
         return _Response('<img src="https://photoresources.wtatennis.com/photo-resources/2026/04/08/c67/Eala-Torso_330332.png'
                          '?width=790&height=740">')
 
+    def request_bytes(self, method, url, **kwargs):
+        assert method == "HEAD" and url.startswith("https://wtafiles.blob.core.windows.net/images/headshots/")
+        return _Response(b"")
+
 
 def test_a_player_without_an_espn_photo_gets_the_tours_official_one(tmp_path, monkeypatch):
     from plugins.sports_dashboard import tennis_photos
