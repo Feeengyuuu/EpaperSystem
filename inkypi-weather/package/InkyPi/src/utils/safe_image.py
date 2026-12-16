@@ -1,13 +1,14 @@
 """Bounded image decoding for untrusted plugin inputs.
 
-The returned image is fully loaded and detached from its input.  Callers retain
-ownership of file-like inputs; seekable streams are restored to their original
-position and non-seekable streams are left open.
+Use safe_open_image for an independent image or safe_image_view to transform
+the frame within a context manager. Callers retain ownership of file-like
+inputs. Seekable streams are restored to their original position.
 """
 
 import base64
 import binascii
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 import os
@@ -128,15 +129,19 @@ def _validate_header(opened, limits):
         raise ImageLimitError(f"image format is not allowed: {image_format or 'unknown'}")
 
 
-def safe_open_image(
+@contextmanager
+def safe_image_view(
     source: object,
     *,
     limits: ImageLimits = ImageLimits(),
     first_frame: bool = True,
     draft_size: tuple[int, int] | None = None,
-) -> Image.Image:
-    """Decode one bounded image and return an independent, fully loaded copy."""
+) -> Iterator[Image.Image]:
+    """Yield the loaded, oriented frame for local operations such as crop or thumbnail.
 
+    Keep only independent results after leaving the context. Input ownership and
+    header checks are the same as for safe_open_image.
+    """
     if not isinstance(limits, ImageLimits):
         raise TypeError("limits must be an ImageLimits instance")
     if draft_size is not None:
@@ -147,29 +152,40 @@ def safe_open_image(
         ):
             raise ValueError("draft_size must be a pair of positive integers")
 
-    try:
-        with ExitStack() as stack:
-            prepared_source = _prepare_source(source, limits, stack)
+    with ExitStack() as stack:
+        prepared_source = _prepare_source(source, limits, stack)
+        try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", Image.DecompressionBombWarning)
                 opened = stack.enter_context(Image.open(prepared_source))
+                # Release the pixel core on exit even if the caller still holds
+                # the view. The decoder context manages files separately so a
+                # multi-frame image cannot close a caller-owned file object.
+                stack.callback(Image.Image.close, opened)
                 _validate_header(opened, limits)
                 if first_frame:
                     opened.seek(0)
                 if draft_size is not None and str(opened.format or "").upper() == "JPEG":
                     opened.draft("RGB", draft_size)
-                normalized = ImageOps.exif_transpose(opened)
-                # exif_transpose returns an independent image, even when no
-                # orientation is present. Copying it again retains three full
-                # pixel buffers during decode on memory-constrained devices.
-                try:
-                    normalized.load()
-                except BaseException:
-                    normalized.close()
-                    raise
-                return normalized
-    except (Image.DecompressionBombWarning, Image.DecompressionBombError) as error:
-        raise ImageLimitError("image decompression bomb protection triggered") from error
+                # This loads the pixels, allocating a second full frame only
+                # when the image really needs to be rotated or mirrored.
+                ImageOps.exif_transpose(opened, in_place=True)
+        except (Image.DecompressionBombWarning, Image.DecompressionBombError) as error:
+            raise ImageLimitError("image decompression bomb protection triggered") from error
+        yield opened
+
+
+def safe_open_image(
+    source: object,
+    *,
+    limits: ImageLimits = ImageLimits(),
+    first_frame: bool = True,
+    draft_size: tuple[int, int] | None = None,
+) -> Image.Image:
+    """Decode one bounded image and return an independent, fully loaded copy."""
+
+    with safe_image_view(source, limits=limits, first_frame=first_frame, draft_size=draft_size) as opened:
+        return opened.copy()
 
 
 def safe_open_image_response(

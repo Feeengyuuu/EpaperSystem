@@ -267,6 +267,74 @@ def test_safe_open_validates_header_before_jpeg_draft(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG", "GIF", "WEBP"])
+def test_image_transform_keeps_a_single_loaded_frame_and_restores_owner(fmt):
+    body = _encoded_image(fmt, size=(64, 48))
+    stream = io.BytesIO(body)
+    stream.seek(3)
+    with safe_image.safe_image_view(stream) as picture:
+        assert picture.size == (64, 48)
+        picture.thumbnail((24, 24), Image.Resampling.LANCZOS)
+        cropped = picture.crop((0, 0, 12, 12))
+    assert not stream.closed and stream.tell() == 3
+    stream.close()
+    assert cropped.size == (12, 12)
+    cropped.load()
+    cropped.close()
+
+
+def test_transform_obeys_all_limits_and_restores_the_caller_even_on_errors():
+    data = _encoded_image("JPEG", size=(32, 16))
+    stream = io.BytesIO(data)
+    stream.seek(2)
+    with pytest.raises(ImageLimitError, match="dimension"):
+        with safe_image.safe_image_view(stream, limits=ImageLimits(max_width=16), draft_size=(8, 4)):
+            pytest.fail("limit was bypassed")
+    assert stream.tell() == 2
+    with pytest.raises(RuntimeError, match="stop"):
+        with safe_image.safe_image_view(stream) as picture:
+            assert picture.getpixel((0, 0)) is not None
+            raise RuntimeError("stop")
+    assert stream.tell() == 2
+    assert not stream.closed
+
+
+@pytest.mark.parametrize("orientation", range(1, 9))
+def test_borrowed_and_detached_decodes_have_the_same_oriented_pixels(orientation):
+    from PIL import ImageOps
+
+    buffer = io.BytesIO()
+    with Image.new("RGB", (40, 24), "blue") as source:
+        source.paste("red", (0, 0, 16, 11))
+        tags = source.getexif()
+        tags[274] = orientation
+        source.save(buffer, "JPEG", exif=tags)
+    payload = buffer.getvalue()
+    with Image.open(io.BytesIO(payload)) as encoded, ImageOps.exif_transpose(encoded) as expected:
+        with safe_image.safe_image_view(payload) as view, safe_open_image(payload) as detached:
+            assert view.size == detached.size == expected.size
+            assert view.tobytes() == detached.tobytes() == expected.tobytes()
+            assert view.getexif().get(274, 1) == detached.getexif().get(274, 1) == 1
+            view.paste("white", (0, 0, 4, 4))
+            assert detached.tobytes() == expected.tobytes()
+
+
+def test_transform_releases_pixels_without_closing_a_borrowed_animated_stream():
+    stream = io.BytesIO()
+    with Image.new("RGB", (25, 13), "blue") as head, Image.new("RGB", (25, 13), "white") as tail:
+        head.save(stream, format="GIF", save_all=True, append_images=[tail])
+    stream.seek(9)
+    with safe_image.safe_image_view(stream) as frame:
+        assert frame.tell() == 0
+        first = frame.convert("RGB")
+    assert not stream.closed and stream.tell() == 9
+    assert first.getpixel((3, 2)) == (0, 0, 255)
+    with pytest.raises(ValueError, match="closed image"):
+        frame.getpixel((0, 0))
+    first.close()
+    stream.close()
+
+
 def _call_name(node):
     if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
         return f"{node.value.id}.{node.attr}"

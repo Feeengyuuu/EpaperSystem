@@ -16,7 +16,7 @@ from PIL import Image
 
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, cache_namespace_for_directory
-from utils.safe_image import ImageLimits, safe_open_image
+from utils.safe_image import ImageLimits, safe_image_view
 from utils.svg_logo import is_svg_url, render_svg
 
 
@@ -53,6 +53,17 @@ def _drawn_svg(payload, side):
         return render_svg(payload, side)
     except Exception as error:
         raise ValueError("SVG could not be drawn") from error
+
+
+def _thumbnail(original, size, mode):
+    # Pillow cannot reduce all 16-bit PNGs directly. Scale their full range
+    # before resampling so that highlights do not clip to white.
+    if original.mode == "I;16":
+        with original.point(lambda v: v / 257 + 0.5).convert("L") as gray:
+            gray.thumbnail(size, Image.Resampling.LANCZOS)
+            return gray.convert(mode)
+    original.thumbnail(size, Image.Resampling.LANCZOS)
+    return original.convert(mode)
 
 
 def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, user_agent,
@@ -95,7 +106,7 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
             if path.is_symlink():
                 continue
             if path.is_file():
-                with safe_open_image(path, limits=LIMITS) as cached:
+                with safe_image_view(path, limits=LIMITS) as cached:
                     images[url] = cached.convert(mode)
                 continue
             if cached_only or task.remaining_seconds() < MIN_SECONDS_PER_IMAGE:
@@ -104,9 +115,8 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
                                           headers={**(headers or {}), "User-Agent": user_agent},
                                           allow_redirects=False)
             with (_drawn_svg(response.data, svg_side) if svg_side and is_svg_url(url)
-                  else safe_open_image(response.data, limits=download_limits)) as original:
-                original.thumbnail(size, Image.Resampling.LANCZOS)
-                thumb = original.convert(mode)
+                  else safe_image_view(response.data, limits=download_limits)) as original:
+                thumb = _thumbnail(original, size, mode)
             output = BytesIO()
             thumb.save(output, format="PNG", compress_level=6)
             task.raise_if_cancelled()

@@ -87,6 +87,55 @@ def _asking(http, **extra):
             "safe_url": lambda url: url, "user_agent": "test", "cached_only": False, "keep_alpha": True, **extra}
 
 
+@pytest.mark.parametrize("orientation", [1, 6])
+def test_large_download_is_reduced_without_a_full_size_copy_and_reopens_from_cache(tmp_path, monkeypatch, orientation):
+    url = "https://example.test/large.jpg"
+    payload = io.BytesIO()
+    with Image.new("RGB", (1800, 1200), "#a13045") as image:
+        image.paste("#2c8ed0", (0, 0, 900, 200))
+        tags = image.getexif()
+        tags[274] = orientation
+        image.save(payload, "JPEG", exif=tags)
+
+    from PIL import ImageOps
+
+    with Image.open(io.BytesIO(payload.getvalue())) as source:
+        reference = ImageOps.exif_transpose(source)
+        reference.thumbnail((200, 200), Image.Resampling.LANCZOS)
+        expected = reference.convert("RGBA").tobytes()
+    original_copy = Image.Image.copy
+
+    def copy(self):
+        assert self.width * self.height < 1800 * 1200
+        return original_copy(self)
+
+    monkeypatch.setattr(Image.Image, "copy", copy)
+    http = _Pages({url: payload.getvalue()})
+    for cached in (False, True):
+        args = {**_asking(http), "cached_only": cached}
+        with load_thumbnails([url], tmp_path, size=(200, 200), **args)[url] as thumb:
+            assert thumb.size == ((133, 200) if orientation == 6 else (200, 133))
+            assert thumb.tobytes() == expected
+    assert http.asked == [url]
+
+
+def test_sixteen_bit_grayscale_downloads_keep_midtones_in_small_thumbnails(tmp_path):
+    url = "https://example.test/sensor.png"
+    encoded = io.BytesIO()
+    row = b"".join(v.to_bytes(2, "little") * 200 for v in (0, 16384, 32768, 65535))
+    with Image.frombytes("I;16", (800, 240), row * 240) as image:
+        image.save(encoded, "PNG")
+    http = _Pages({url: encoded.getvalue()})
+    for cached in (False, True):
+        args = {**_asking(http), "cached_only": cached}
+        with load_thumbnails([url], tmp_path, size=(100, 30), **args)[url] as thumb:
+            assert thumb.size == (100, 30)
+            assert [thumb.getpixel((x, 15)) for x in (12, 37, 62, 87)] == [
+                (v, v, v, 255) for v in (0, 64, 128, 255)
+            ]
+    assert http.asked == [url]
+
+
 def test_deadline_on_a_later_picture_keeps_the_lead_and_the_render_reserve(tmp_path):
     clock = [0.0]
     task = TaskContext.never_cancelled(deadline_monotonic=12, clock=lambda: clock[0])
