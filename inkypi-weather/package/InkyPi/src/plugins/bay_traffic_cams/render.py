@@ -43,8 +43,6 @@ STRIP = (12, 380, 452, 470)
 # The patrol strip's cameras are named on guide signs this tall under their stills.
 PATROL_SIGN_HEIGHT = 17
 SIDE = (464, 58, 788, 470)
-# A still older than this is marked as not updating.
-STALE_MINUTES = 30
 WEEKDAYS = "一二三四五六日"
 # Caltrans' logo in the header's note, this tall.
 CALTRANS_LOGO_HEIGHT = 15
@@ -71,14 +69,11 @@ def route_colour(route):
 
 def age_label(frame, now):
     """(label, stale) for a still: "2分钟前", or its age once it stops updating."""
-    stamp = (frame or {}).get("taken") or (frame or {}).get("fetched")
-    try:
-        taken = datetime.fromisoformat(str(stamp))
-        minutes = max(0, int((now - taken).total_seconds() // 60))
-    except (TypeError, ValueError):
+    minutes = sources.frame_age_minutes(frame, now)
+    if minutes is None:
         return ("时间未知", True) if frame else ("", False)
     text = "刚刚" if minutes < 1 else f"{minutes}分钟前" if minutes < 60 else f"{minutes // 60}小时前"
-    return text, minutes >= STALE_MINUTES
+    return text, minutes >= sources.STALE_MINUTES
 
 
 @lru_cache(maxsize=64)

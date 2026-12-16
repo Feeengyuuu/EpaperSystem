@@ -188,7 +188,11 @@ def _plugin(monkeypatch, tmp_path):
 
     class Http:
         def request_bytes(self, method, url, **kwargs):
-            return _Response(_jpeg())
+            # The sign clock advances by hours. These cameras keep updating with
+            # each fetch, independently of the fixture date in the camera tests.
+            response = _Response(_jpeg())
+            response.headers = {}
+            return response
 
     monkeypatch.setattr(plugin_module, "get_http_client", lambda: Http())
     return plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})

@@ -29,6 +29,7 @@ MAX_KEPT = 60
 # The main view patrols the whole district instead: a new camera each slot, the same one for
 # every render within it (so a cached redraw matches), bridges, tolls and tunnels more often.
 PATROL_SLOT_SECONDS = 900
+STALE_MINUTES = 30
 PATROL_KEPT = 400
 LANDMARK_WEIGHT = 4
 LANDMARK = re.compile(r"bridge|toll|plaza|tunnel|golden gate|sfobb|caldecott|maze|treasure|span", re.IGNORECASE)
@@ -233,6 +234,19 @@ def frame_time(headers):
     return stamp.astimezone(timezone.utc)
 
 
+def frame_age_minutes(frame, now):
+    """Use capture time when provided, even for a freshly downloaded JPEG."""
+    stamp = (frame or {}).get("taken") or (frame or {}).get("fetched")
+    try:
+        taken = datetime.fromisoformat(str(stamp))
+        if taken.tzinfo is None or now.tzinfo is None:
+            return None
+        seconds = (now.astimezone(timezone.utc) - taken.astimezone(timezone.utc)).total_seconds()
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return max(0, int(seconds // 60)) if seconds >= -300 else None
+
+
 def history_is_fresh(camera, frames, now, slack_minutes=90):
     """True when each of the camera's past stills is in hand and was taken near the hour it
     stands for; a camera whose reference stills Caltrans stopped renewing has no time-lapse."""
@@ -240,11 +254,10 @@ def history_is_fresh(camera, frames, now, slack_minutes=90):
     if not history:
         return False
     for hours, url in enumerate(history, start=1):
-        try:
-            taken = datetime.fromisoformat(str((frames.get(url) or {}).get("taken")))
-        except (TypeError, ValueError):
-            return False
-        if abs((now - taken).total_seconds() / 60 - hours * 60) > slack_minutes:
+        # Reference stills require their original capture time. The time we
+        # downloaded a file cannot establish which hour its picture represents.
+        minutes = frame_age_minutes({"taken": (frames.get(url) or {}).get("taken")}, now)
+        if minutes is None or abs(minutes - hours * 60) > slack_minutes:
             return False
     return True
 

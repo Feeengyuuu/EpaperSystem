@@ -96,6 +96,32 @@ def test_stills_caltrans_never_renewed_give_the_strip_to_more_of_the_patrol():
     stale = dict(fresh, b={"taken": (NOW - timedelta(days=3)).isoformat()})
     assert not sources.history_is_fresh(camera, stale, NOW)
     assert not sources.history_is_fresh(camera, {"a": fresh["a"], "b": {}}, NOW)
+    assert not sources.history_is_fresh(camera, dict(fresh, a={"taken": "2026-10-24T09:50:00"}), NOW)
+    assert not sources.history_is_fresh(camera, dict(fresh, a={"taken": (NOW + timedelta(minutes=20)).isoformat()}), NOW)
+
+
+def test_cancel_after_drawing_releases_output_and_input_frames(monkeypatch):
+    from plugins.bay_traffic_cams import render
+
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    still = _road()
+    output = Image.new("RGB", (800, 480))
+    monkeypatch.setattr(plugin, "get_dimensions", lambda _: output.size)
+    monkeypatch.setattr(plugin, "_payload", lambda *a, **kw: {"frames": {"a": {"image": still}}})
+
+    def cancel(_):
+        raise plugin_module.TaskCancelled("cancelled")
+
+    def draw(*args):
+        monkeypatch.setattr(plugin_module, "_checkpoint", cancel)
+        return output
+
+    monkeypatch.setattr(render, "render_page", draw)
+    with pytest.raises(plugin_module.TaskCancelled):
+        plugin.generate_image({"_inkypi_theme": {"mode": "day"}}, None)
+    for image in (still, output):
+        with pytest.raises(ValueError, match="closed"):
+            image.load()
     # Some cameras send the epoch for a still they never renewed: no time at all.
     assert sources.frame_time({"Last-Modified": "Thu, 01 Jan 1970 00:00:00 GMT"}) is None
 
@@ -141,6 +167,9 @@ def test_a_no_video_frame_over_a_garbled_feed_is_told_from_a_night_road():
 
 def test_ages_mark_a_still_that_stopped_updating():
     assert age_label({"taken": (NOW - timedelta(minutes=3)).isoformat()}, NOW) == ("3分钟前", False)
+    assert age_label({"taken": (NOW - timedelta(minutes=30)).isoformat()}, NOW) == ("30分钟前", True)
+    assert age_label({"taken": (NOW + timedelta(hours=1)).isoformat()}, NOW) == ("时间未知", True)
+    assert age_label({"taken": "bad", "fetched": NOW.isoformat()}, NOW) == ("时间未知", True)
     assert age_label({"taken": (NOW - timedelta(hours=2)).isoformat()}, NOW) == ("2小时前", True)
     assert age_label(None, NOW) == ("", False)
     assert route_colour("I-880") != route_colour("SR-84")
@@ -216,6 +245,123 @@ def test_cancel_loading_side_cameras_closes_the_main_frame(monkeypatch, tmp_path
         plugin._payload({}, NOW, allow_network=False, context=context)
     with pytest.raises(ValueError, match="closed"):
         frame.load()
+
+
+def test_patrol_skips_a_two_hour_old_road_view_when_another_camera_is_current(monkeypatch, tmp_path):
+    rows = [_row(f"TVA{i} -- I-880 : Road {i}", "I-880", "South", 37.55 + i / 1000, -121.99)
+            for i in range(7)]
+    data = sources.normalize_cameras({"data": rows}, sources.FREMONT)
+    leads = sources.patrol(data["patrol"], NOW, {c["id"] for c in sources.choose(data["cameras"], 4)})
+    first, second = leads[:2]
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_cameras", lambda home, context: data)
+
+    class Http:
+        def request_bytes(self, method, url, **kwargs):
+            response = _Response(_jpeg())
+            if url == first["image"]:
+                response.headers["Last-Modified"] = "Sat, 24 Oct 2026 15:48:00 GMT"
+            return response
+
+    monkeypatch.setattr(plugin_module, "get_http_client", lambda: Http())
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    payload = plugin._payload({}, NOW, allow_network=True, context=context)
+    try:
+        assert payload["cameras"][0]["id"] == second["id"]
+        assert len({camera["image"] for camera in payload["cameras"]}) == 5
+        assert all(age_label(payload["frames"][c["image"]], NOW)[1] is False for c in payload["cameras"])
+    finally:
+        for frame in payload["frames"].values():
+            frame["image"].close()
+
+
+def test_current_nearby_cameras_can_replace_a_stalled_unpinned_patrol(monkeypatch, tmp_path):
+    rows = [_row(f"TVA{i} -- I-880 : Road {i}", "I-880", "South", 37.55 + i / 1000, -121.99)
+            for i in range(9)]
+    data = sources.normalize_cameras({"data": rows}, sources.FREMONT)
+    data["patrol"] = data["cameras"][5:]
+    stopped = {camera["image"] for camera in data["patrol"]}
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_cameras", lambda home, context: data)
+    requests = []
+
+    class Http:
+        def request_bytes(self, method, url, **kwargs):
+            requests.append(url)
+            response = _Response(_jpeg())
+            if url in stopped:
+                response.headers["Last-Modified"] = "Sat, 24 Oct 2026 15:48:00 GMT"
+            return response
+
+    monkeypatch.setattr(plugin_module, "get_http_client", Http)
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    for network in (True, False):
+        payload = plugin._payload({}, NOW, allow_network=network, context=context)
+        try:
+            assert [c["id"] for c in payload["cameras"]] == [f"TVA{i}" for i in range(5)]
+            assert len(set(requests)) == len(requests) == 11
+            assert stopped.isdisjoint(payload["frames"])
+        finally:
+            for frame in payload["frames"].values():
+                frame["image"].close()
+
+
+def test_preserve_pinned_still_and_replace_a_stale_side_without_repeating_a_request(monkeypatch, tmp_path):
+    rows = [_row(f"TVA{i} -- I-880 : Road {i}", "I-880", "South", 37.55 + i / 1000, -121.99)
+            for i in range(8)]
+    data = sources.normalize_cameras({"data": rows}, sources.FREMONT)
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_cameras", lambda home, context: data)
+    requests = []
+
+    class Http:
+        def request_bytes(self, method, url, **kwargs):
+            requests.append(url)
+            response = _Response(_jpeg())
+            if "tva0" in url or "tva1" in url:
+                response.headers["Last-Modified"] = "Sat, 24 Oct 2026 15:48:00 GMT"
+            return response
+
+    monkeypatch.setattr(plugin_module, "get_http_client", Http)
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    for network in (True, False):
+        payload = plugin._payload({"mainCamera": "TVA0"}, NOW, allow_network=network, context=context)
+        try:
+            assert [camera["id"] for camera in payload["cameras"]] == ["TVA0", "TVA2", "TVA3", "TVA4", "TVA5"]
+            assert payload["provenance"] is plugin_module.SourceProvenance.STALE_CACHE
+            assert len(set(requests)) == len(requests) == 9
+        finally:
+            for frame in payload["frames"].values():
+                frame["image"].close()
+
+
+def test_patrol_limits_spare_requests_and_releases_unused_full_resolution_frames(monkeypatch, tmp_path):
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    urls = [f"{BASE}/tv{i}/tv{i}.jpg" for i in range(10)]
+    requested = []
+
+    class Http:
+        def request_bytes(self, method, url, **kwargs):
+            requested.append(url)
+            return _Response(_jpeg())
+
+    monkeypatch.setattr(plugin_module, "get_http_client", Http)
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    # All cameras have stopped at the same capture. Keep the first still with its true age.
+    now = NOW + timedelta(hours=2)
+    for network in (True, False):
+        frames = plugin._load_frames(urls, now, allow_network=network, context=context, want=1)
+        try:
+            assert requested == urls[:3]
+            assert list(frames) == [urls[0]]
+            assert age_label(frames[urls[0]], now) == ("2小时前", True)
+        finally:
+            for frame in frames.values():
+                frame["image"].close()
 
 
 def test_a_camera_that_is_down_gives_way_to_the_next_nearest(monkeypatch, tmp_path):

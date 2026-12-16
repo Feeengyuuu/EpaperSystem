@@ -47,6 +47,17 @@ PATROL_CANDIDATES = 10
 # Cameras the strip shows instead when the main view has no real time-lapse.
 EXTRA_PATROL = 3
 MIN_SECONDS_PER_FRAME = 3.0
+# When the wall is already full of usable fallbacks, bound the work to improve it.
+FRESHNESS_PROBES = 2
+MIN_SECONDS_FOR_SPARE = 12.0
+
+
+def _frame_rank(frame, now, allow_network):
+    """Keep camera order within each tier. A cached redraw never needs a network hit."""
+    minutes = sources.frame_age_minutes(frame, now)
+    if minutes is None or minutes >= sources.STALE_MINUTES:
+        return 2
+    return 1 if allow_network and not frame.get("live") else 0
 
 
 def _checkpoint(context):
@@ -108,21 +119,37 @@ class BayTrafficCams(BasePlugin):
                 recent[name] = entry
         return recent
 
-    def _load_frames(self, urls, now, *, allow_network, context, want=None):
+    def _load_frames(self, urls, now, *, allow_network, context, want=None, attempted=None):
         """{url: {"image", "taken", "fetched", "live"}} for every still that is fetched or on disk.
 
         Caltrans' "Temporarily Unavailable" card is left out, as if that camera had no still.
-        With ``want`` it stops once that many stills are in hand, so spare cameras are only
-        fetched when nearer ones are down.
+        With ``want`` try a bounded number of spares for stopped feeds. Historical
+        stills omit ``want`` and have no requirement to be current.
         """
         directory = self._frames_dir()
         meta = self._recent_meta(self._read_meta(directory), now)
         namespace = None
         frames, changed = {}, False
         http = get_http_client()
+        probes = 0
+
+        def retain(url, entry, source, live):
+            frames[url] = {**entry, "image": source.convert("RGB"), "live": live}
+            if want is not None and len(frames) > want:
+                # Drop the last of equally good candidates. Release native pixels
+                # before decoding another still, including on an offline redraw.
+                worst = max(reversed(frames), key=lambda key: _frame_rank(frames[key], now, allow_network))
+                frames.pop(worst)["image"].close()
+
         for url in dict.fromkeys(url for url in urls if sources.safe_image_url(url)):
             if want is not None and len(frames) >= want:
-                break
+                if all(_frame_rank(frame, now, allow_network) == 0 for frame in frames.values()):
+                    break
+                if allow_network and (probes >= FRESHNESS_PROBES or context.remaining_seconds() < MIN_SECONDS_FOR_SPARE):
+                    break
+                probes += 1
+            if attempted is not None:
+                attempted.add(url)
             name = self._frame_name(url)
             path = directory / f"{name}.jpg"
             if allow_network and context.remaining_seconds() >= MIN_SECONDS_PER_FRAME:
@@ -137,7 +164,7 @@ class BayTrafficCams(BasePlugin):
                             namespace = namespace or cache_namespace_for_directory(directory, FRAME_BUDGET)
                             namespace.put_bytes(path.name, response.data)
                             meta[name] = {"taken": taken.isoformat() if taken else None, "fetched": now.isoformat()}
-                            frames[url] = {**meta[name], "image": source.convert("RGB"), "live": True}
+                            retain(url, meta[name], source, True)
                             changed = True
                             continue
                 except TaskCancelled:
@@ -150,7 +177,7 @@ class BayTrafficCams(BasePlugin):
                 if name in meta and path.is_file() and not path.is_symlink():
                     with safe_open_image(path, limits=FRAME_LIMITS) as source:
                         if not sources.is_placeholder(source):
-                            frames[url] = {**meta[name], "image": source.convert("RGB"), "live": False}
+                            retain(url, meta[name], source, False)
             except Exception as exc:
                 logger.debug("Stored traffic still unreadable: %s", exc)
         if changed:
@@ -189,25 +216,40 @@ class BayTrafficCams(BasePlugin):
             # The main view patrols the whole Bay Area; the wall stays the nearest to home.
             leads = [dict(camera, patrol=True) for camera in sources.patrol(
                 data.get("patrol"), now, {camera["id"] for camera in nearby[:SIDE_COUNT]}, PATROL_CANDIDATES)]
+        attempted = set()
+
         def collect(urls, want=None):
-            pending = [url for url in urls if url not in frames]
-            frames.update(self._load_frames(pending, now, allow_network=allow_network, context=context, want=want))
+            pending = [url for url in urls if url not in attempted]
+            frames.update(self._load_frames(pending, now, allow_network=allow_network, context=context,
+                                            want=want, attempted=attempted))
+
+        def available(candidates):
+            usable = [camera for camera in candidates if camera["image"] in frames]
+            return sorted(usable, key=lambda camera: _frame_rank(frames[camera["image"]], now, allow_network))
 
         collect([camera["image"] for camera in leads], want=1)
-        lead = next((camera for camera in leads if camera["image"] in frames), None)
+        lead = next(iter(available(leads)), None)
         # Spare cameras stand by in order for any of the nearest that are down.
         nearby = [camera for camera in nearby if lead is None or camera["id"] != lead["id"]]
-        collect([camera["image"] for camera in nearby], want=SIDE_COUNT + (0 if lead else 1))
-        chosen = ([lead] if lead else []) + [camera for camera in nearby if camera["image"] in frames]
-        chosen = chosen[:CAMERA_COUNT]
+        # If every patrol probe is stale, a current nearby feed can take the
+        # main slot. A user-pinned camera stays first even when it is stale.
+        replaceable = lead is not None and not main_id and _frame_rank(frames[lead["image"]], now, allow_network) > 0
+        collect([camera["image"] for camera in nearby], want=SIDE_COUNT if lead and not replaceable else CAMERA_COUNT)
+        if replaceable:
+            chosen = available([lead, *nearby])[:CAMERA_COUNT]
+            for url in frames.keys() - {camera["image"] for camera in chosen}:
+                frames.pop(url)["image"].close()
+        else:
+            chosen = (([lead] if lead else []) + available(nearby))[:CAMERA_COUNT]
         extras = []
         if chosen:
             collect(chosen[0].get("history") or [])
             if chosen[0].get("patrol") and not sources.history_is_fresh(chosen[0], frames, now):
                 # Old reference stills would mislead: the strip patrols more of the Bay Area instead.
-                others = [camera for camera in leads if camera["image"] != chosen[0]["image"]]
+                used = {camera["image"] for camera in chosen}
+                others = [camera for camera in leads if camera["image"] not in used]
                 collect([camera["image"] for camera in others], want=EXTRA_PATROL)
-                extras = [camera for camera in others if camera["image"] in frames][:EXTRA_PATROL]
+                extras = available(others)[:EXTRA_PATROL]
         # What the district's message signs report, for the header's board: an extra, asked last so
         # it never takes a still's time, and never part of the page's health.
         signs = book.load(Source("signs", {"home": [round(home[0], 3), round(home[1], 3)]},
@@ -215,12 +257,11 @@ class BayTrafficCams(BasePlugin):
                                  usable_seconds=30 * 60, validate=sources.valid_signs, timeout_seconds=8),
                           now, allow_network=allow_network, context=context, force=force)
         sign = sources.pick_message(signs["data"], chosen + extras)
-        live = sum(1 for camera in chosen if (frames.get(camera["image"]) or {}).get("live"))
-        if not frames:
+        if not chosen:
             provenance = SourceProvenance.LOCAL_FALLBACK
-        elif allow_network and live < len(chosen):
+        elif any(_frame_rank(frames[camera["image"]], now, allow_network) for camera in chosen):
             provenance = SourceProvenance.STALE_CACHE
-        elif cameras["state"] == LIVE or live:
+        elif allow_network or cameras["state"] == LIVE:
             provenance = SourceProvenance.LIVE
         else:
             provenance = SourceProvenance.FRESH_CACHE
@@ -249,5 +290,9 @@ class BayTrafficCams(BasePlugin):
         finally:
             for frame in payload["frames"].values():
                 frame["image"].close()
-        _checkpoint(context)
-        return attach_source_provenance(image, payload["provenance"], detail=PLUGIN_ID)
+        try:
+            _checkpoint(context)
+            return attach_source_provenance(image, payload["provenance"], detail=PLUGIN_ID)
+        except BaseException:
+            image.close()
+            raise
