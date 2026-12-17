@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+from datetime import timedelta, timezone
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import SourceProvenance, attach_source_provenance
@@ -15,15 +16,17 @@ from runtime.long_task_executor import (
 )
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.app_utils import bounded_int, coerce_bool, get_available_font_names
-from utils.cache_manager import CacheBudget, touch_in_use
+from utils.cache_manager import CacheBudget, CacheError, touch_in_use
 
-from . import sierra, sources
+from . import sierra, source_health, sources
 
 
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "bay_commute"
 CACHE_SCHEMA = 2
 MAX_CACHE_BYTES = 512 * 1024
+ROAD_FRESH_SECONDS = 3600
+ROAD_KEEP_SECONDS = 48 * 3600
 # The extras that never decide whether the page counts as live: (fresh, usable) seconds. BART's
 # advisories change within the hour, the signs' travel times every few minutes (a 220 KB reading,
 # so ten minutes apart at most), NOAA's observed level every six minutes.
@@ -37,6 +40,39 @@ CACHE_BUDGET = CacheBudget(max(window[1] for window in EXTRA_FRESH.values()), 16
 DEFAULT_FONT = "Microsoft YaHei"
 # The cache entry that keeps when each Sierra source was last tried without success.
 SIERRA_ATTEMPTS = {"sierra": "attempts"}
+
+
+class _RoadTimestampError(ValueError):
+    """A known reason code, never provider text."""
+
+
+def _road_timing(data, cached, now):
+    """Bound retries by the normal hourly refresh. A new version never inherits an old rest."""
+    stamp = sources.parse_time(data.get("source_updated_at"))
+    if not stamp:
+        raise _RoadTimestampError("source_timestamp_missing")
+    age = (now - stamp).total_seconds()
+    if age < -300:
+        raise _RoadTimestampError("source_timestamp_future")
+    previous = sources.parse_time(cached["data"].get("source_updated_at")) if cached else None
+    if previous and stamp < previous and (now - previous).total_seconds() >= -300:
+        raise _RoadTimestampError("source_regressed")
+    if age <= ROAD_FRESH_SECONDS:
+        return {}
+    repeated = previous == stamp and bool(cached.get("road_reason"))
+    delay = ROAD_FRESH_SECONDS if repeated else 15 * 60
+    retry = now.astimezone(timezone.utc) + timedelta(seconds=delay)
+    return {"road_reason": "source_unchanged" if repeated else "source_timestamp_stale",
+            "next_retry_at": retry.astimezone(sources.PACIFIC).isoformat()}
+
+
+def _road_display(source, now):
+    """Never renew a closure's lifetime by downloading an unchanged file."""
+    stamp = sources.parse_time(source["data"].get("source_updated_at"))
+    if source["state"] == "unavailable" or (stamp and -300 <= (now - stamp).total_seconds() <= ROAD_KEEP_SECONDS):
+        return source
+    return {**source, "data": {"items": [], "source_updated_at": stamp.isoformat() if stamp else None},
+            "state": "stale_cache", "rows_expired": True}
 
 
 def _checkpoint(context):
@@ -137,6 +173,16 @@ class BayCommute(BasePlugin):
         namespace = self.managed_cache_namespace(self._cache_dir(create=True), CACHE_BUDGET)
         namespace.put_bytes(self._cache_key(name, identity), encoded)
 
+    def _write_health(self, now, *, roads, tides, bart):
+        try:
+            report = source_health.report(current_instance_identity(), now, roads=roads, tides=tides, bart=bart)
+            encoded = json.dumps(report, allow_nan=False).encode("utf-8")
+            if len(encoded) < 4096:
+                namespace = self.managed_cache_namespace(self._cache_dir(create=True), CACHE_BUDGET)
+                namespace.put_bytes(source_health.HEALTH_FILE, encoded)
+        except (CacheError, OSError, ValueError, TypeError) as exc:
+            logger.warning("Bay Commute could not record source health (%s)", type(exc).__name__)
+
     @staticmethod
     def _fresh(name, cache, now):
         fetched = sources.parse_time(cache.get("fetched_at"))
@@ -150,8 +196,8 @@ class BayCommute(BasePlugin):
             return -300 <= (now - fetched).total_seconds() < EXTRA_FRESH[name][0]
         if name == "roads":
             source = sources.parse_time(cache["data"].get("source_updated_at"))
-            return (0 <= (now - fetched).total_seconds() < 3600
-                    and (source is None or -300 <= (now - source).total_seconds() <= 3600))
+            return (source is not None and 0 <= (now - fetched).total_seconds() < ROAD_FRESH_SECONDS
+                    and -300 <= (now - source).total_seconds() <= ROAD_FRESH_SECONDS)
         return (cache["data"].get("prediction_date") == now.date().isoformat()
                 and -300 <= (now - fetched).total_seconds() < 27 * 3600)
 
@@ -174,6 +220,12 @@ class BayCommute(BasePlugin):
         cached = self._read_cache(name, identity)
         if cached and not force and self._fresh(name, cached, now):
             return {**cached, "state": "fresh_cache", "error": ""}
+        if name == "roads" and cached and not force:
+            retry = sources.parse_time(cached.get("next_retry_at"))
+            fetched = sources.parse_time(cached["fetched_at"])
+            if retry and fetched <= now < retry and (retry - fetched).total_seconds() <= ROAD_FRESH_SECONDS:
+                return {**cached, "state": "stale_cache", "retry_deferred": True,
+                        "error": cached.get("road_reason") or "source_timestamp_stale"}
         error = ""
         if allow_network:
             try:
@@ -184,17 +236,18 @@ class BayCommute(BasePlugin):
                 _checkpoint(context)
                 payload = {"schema": CACHE_SCHEMA, "identity": identity,
                            "fetched_at": now.isoformat(), "data": data}
-                if name == "roads" and cached:
-                    old_stamp = sources.parse_time(cached["data"].get("source_updated_at"))
-                    new_stamp = sources.parse_time(data.get("source_updated_at"))
-                    if old_stamp and new_stamp and new_stamp < old_stamp:
-                        raise ValueError("Caltrans returned an older source snapshot")
+                if name == "roads":
+                    payload.update(_road_timing(data, cached, now))
                 self._write_cache(name, identity, payload)
                 fresh = self._fresh(name, payload, now)
                 return {**payload, "state": "live" if fresh else "stale_cache",
-                        "error": "" if fresh else "source_timestamp_stale"}
+                        "error": "" if fresh else payload.get("road_reason", "source_timestamp_stale")}
+            except _RoadTimestampError as exc:
+                error = str(exc)
+            except sources.MissingRoadTimestamp:
+                error = "source_timestamp_missing"
             except TaskDeadlineExceeded:
-                if name not in sierra.REST:
+                if name != "roads" and name not in sierra.REST:
                     raise
                 context.raise_if_cancelled()
                 error = "source_deadline"
@@ -205,6 +258,11 @@ class BayCommute(BasePlugin):
                 logger.warning("Bay Commute %s refresh failed (%s)", name, error)
         if cached and self._usable(name, cached, now):
             return {**cached, "state": "stale_cache", "error": error}
+        if cached and name in {"roads", "tides", "bart"}:
+            # Keep the age available for diagnostics even after the rows are too old for display.
+            return {"data": {}, "fetched_at": None, "state": "unavailable", "error": error or "cache_expired",
+                    "last_fetched_at": cached["fetched_at"],
+                    "last_source_updated_at": cached["data"].get("source_updated_at")}
         return {"data": {}, "fetched_at": None, "state": "unavailable", "error": error or "no_cache"}
 
     def _sierra(self, now, *, allow_network, context):
@@ -251,9 +309,15 @@ class BayCommute(BasePlugin):
         station = sources.station_setting(settings.get("tideStation"))
         window_days = bounded_int(settings.get("windowDays"), 7, 1, 7)
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
+        # Reserve the rest of the page budget for independent sources even on a long Retry-After.
+        child = TaskContext(context.cancel_event,
+                            min(context.deadline_monotonic, context.clock() + sum(sources.REQUEST_TIMEOUT)),
+                            context.clock)
         roads = self._source("roads", {"routes": list(routes), "window_days": window_days}, now,
                              allow_network=allow_network, force=force, context=context,
-                             fetcher=lambda: sources.fetch_roads(routes, now, context, window_days=window_days))
+                             fetcher=lambda: sources.fetch_roads(routes, now, child, window_days=window_days))
+        roads = _road_display(roads, now)
+        road_network = allow_network and not roads.get("retry_deferred")
         # Force refresh deliberately keeps a valid same-day NOAA prediction cache.
         tides = self._source("tides", {"station": station}, now,
                              allow_network=allow_network, force=False, context=context,
@@ -279,7 +343,7 @@ class BayCommute(BasePlugin):
                                    allow_network=allow_network, force=force, context=context,
                                    fetcher=lambda: sources.fetch_bart_status(now, context))
         signs = self._source("signs", {"routes": list(routes)}, now,
-                             allow_network=allow_network, force=force, context=context,
+                             allow_network=road_network, force=force, context=context,
                              fetcher=lambda: sources.fetch_signs(routes, context))
         water = self._source("water", {"station": station}, now,
                              allow_network=allow_network, force=force, context=context,
@@ -297,11 +361,14 @@ class BayCommute(BasePlugin):
         provenance = (SourceProvenance.LOCAL_FALLBACK if "unavailable" in states
                       else SourceProvenance.STALE_CACHE if "stale_cache" in states
                       else SourceProvenance.LIVE if "live" in states else SourceProvenance.FRESH_CACHE)
+        if allow_network:
+            _checkpoint(context)
+            self._write_health(now, roads=roads, tides=tides, bart=network)
         return {"roads": roads, "tides": tides, "buoy": buoy, "bart": bart, "bart_status": bart_status,
                 "sign": sources.pick_sign(signs.get("data"), now), "signs_state": signs["state"],
                 "water": sources.water_versus_prediction(water.get("data"), tides.get("data"), now),
                 "bikes": bikes, "routes": list(routes), "station": station, "window_days": window_days,
-                "sierra": self._sierra(now, allow_network=allow_network, context=context),
+                "sierra": self._sierra(now, allow_network=road_network, context=context),
                 "provenance": provenance}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
@@ -321,7 +388,9 @@ class BayCommute(BasePlugin):
         now = sources.local_now()
         _checkpoint(context)
         payload = self._payload(settings, now, allow_network=not cache_only, context=context)
-        payload["nearby_cameras"] = load_nearby(self, payload, now, context=context, allow_network=not cache_only)
+        payload["nearby_cameras"] = load_nearby(
+            self, payload, now, context=context, allow_network=not cache_only and not payload["roads"].get("retry_deferred")
+        )
         try:
             image = render_page(self.get_dimensions(device_config), payload, settings, now)
         finally:

@@ -506,6 +506,52 @@ def _aggregator_rooms():
     ]
 
 
+def test_douyu_splits_large_failed_batches_until_full_batch_can_be_tried_again(tmp_path):
+    plugin = _plugin(tmp_path)
+    now = [0.0]
+    plugin._batch_clock = lambda: now[0]
+    rooms = [{"platform": "douyu", "id": str(i)} for i in range(22)]
+    sizes = []
+
+    class Session:
+        def post(self, url, json, timeout, headers):
+            chunk = json["rooms"]
+            sizes.append(len(chunk))
+            if len(chunk) > 5 and now[0] == 0:
+                raise RuntimeError("large batch failed")
+            return JsonResponse({"results": [
+                {**room, "ok": True, "status": {"isLive": False}} for room in reversed(chunk)
+            ]})
+
+    for when, expected in [(0, [10, 5, 5, 5, 5, 2]), (60, [5, 5, 5, 5, 2]), (301, [10, 10, 2])]:
+        sizes.clear()
+        now[0] = when
+        results = plugin._fetch_aggregator_platform(Session(), rooms, "https://example.test/b", 9, False, "douyu")
+        assert sizes == expected
+        assert [r["id"] for r in results if r["ok"]] == [r["id"] for r in rooms]
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_douyu_outage_stops_after_two_failed_probes_or_immediately_on_rate_limit(tmp_path, limited):
+    from requests import HTTPError, Response
+
+    plugin = _plugin(tmp_path)
+    sizes = []
+    rooms = [{"platform": "douyu", "id": str(i)} for i in range(22)]
+
+    class Session:
+        def post(self, url, json, timeout, headers):
+            sizes.append(len(json["rooms"]))
+            response = Response()
+            response.status_code = 429 if limited else 502
+            raise HTTPError(response=response)
+
+    results = plugin._fetch_aggregator_platform(Session(), rooms, "https://example.test/b", 9, False, "douyu")
+    assert sizes == ([10] if limited else [10, 5, 5])
+    assert [r["id"] for r in results if not r["ok"]] == [r["id"] for r in rooms]
+    assert not plugin._batch_circuit_is_open("kick")
+
+
 def test_a_cancelled_batch_request_ends_the_refresh_and_leaves_batching_on(tmp_path):
     plugin = _plugin(tmp_path)
     calls = []

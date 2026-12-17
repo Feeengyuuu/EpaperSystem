@@ -113,11 +113,12 @@ from runtime.refresh_policy import (
     display_freshness,
     evaluate_data_due,
     evaluate_presentation_due,
-    renderer_start_margin,
+    renderer_limits, renderer_start_margin,
     soft_spacing_deadline,
 )
 from runtime.refresh_progress import RefreshProgressTracker
 from runtime.runtime_status import RuntimeStatusObserver
+from runtime.source_diagnostics import record_panel
 from runtime.parallel_health import parallel_runtime_health_snapshot
 from runtime.retry_policy import source_retry_policy
 from runtime.expected_failures import (
@@ -143,7 +144,9 @@ from runtime.sports_isolated_renderer import (
     SportsIsolatedResourcePressure,
     render_sports_dashboard_isolated,
 )
-from runtime.weather_admission import WeatherDisplayStarvation, WeatherPressureRecovery, weather_start_margin
+from runtime.weather_admission import (
+    WeatherDisplayStarvation, WeatherPressureRecovery, weather_concession_margin, weather_start_margin,
+)
 from runtime.weather_liveness import WeatherQuietWindow
 from runtime.liveness_window import LivenessOutcome, LivenessSettings, StarvationLiveness
 from runtime.runtime_state import (
@@ -714,6 +717,7 @@ class RefreshTask:
         )
         self._weather_pressure_recovery = WeatherPressureRecovery()
         self._weather_display_starvation = WeatherDisplayStarvation()
+        self._renderer_reclaim_after = 0.0
         self._burst_liveness_yield_ordinary_pending = False
         self._burst_liveness_yield_deadline_monotonic = 0.0
         self._sports_isolated_renderer = (
@@ -2051,6 +2055,7 @@ class RefreshTask:
 
     def _select_cached_display_command(self, current_dt) -> RefreshCommand | None:
         """Select one random eligible cache without loading plugin code."""
+        self._weather_display_starvation.preparing = False
         self._rotation_deadline_guard_active = False
         self._rotation_has_ready_candidates = False
         manager = self.device_config.get_playlist_manager()
@@ -2140,12 +2145,18 @@ class RefreshTask:
         starvation_cap = self._rotation_starvation_concession_seconds()
         if recovery_elapsed is not None:
             starvation_cap = max(0.0, starvation_cap - recovery_elapsed)
+        preferred = self._weather_display_starvation.rotation_preference(
+            active, candidates, now=current_dt, latest_display=latest_display_dt,
+            interval=interval, due=rotation_due, sample=self._resource_sample,
+            margin=self._weather_background_start_margin, maintain=self._run_memory_maintenance,
+        )
         selection = manager.reserve_next_active_instance(
             current_dt,
             latest_refresh=latest_display_dt,
             interval_seconds=interval,
             eligible_instance_uuids=frozenset(candidates),
             max_starvation_seconds=starvation_cap,
+            preferred_instance_uuid=preferred,
         )
         if selection is None:
             self._rotation_deadline_guard_active = bool(
@@ -2623,7 +2634,8 @@ class RefreshTask:
         due = collect_due_candidates(inputs, now=current_dt, display_freshness=display_freshness(
             self._get_config_value("pre_display_data_freshness_seconds", None),
             self._config_float("plugin_cycle_interval_seconds", DEFAULT_PLUGIN_CYCLE_INTERVAL_SECONDS), len(inputs),
-        ))
+        ), rotation_wait_seconds=(self._get_rotation_wait_seconds()
+            if upcoming and upcoming.instance.plugin_id == "steam_profile_dashboard" else None))
         for wakeup in due.wakeups:
             self._note_scheduler_due_at(wakeup, current_dt)
         for plugin_id, invalid_fields in due.invalid_fields:
@@ -2646,6 +2658,7 @@ class RefreshTask:
             background_live_refresh=plan.background_live_refresh,
             presentation_request_id=plan.presentation_request_id,
             automatic_rotation=plan.automatic_rotation,
+            presence_probe=plan.presence_probe,
         )
 
     def _select_independent_refresh_command(
@@ -2688,7 +2701,16 @@ class RefreshTask:
         )
 
         thresholds = self._resource_thresholds()
-        resource_sample = self._resource_sample()
+        safe_light_only = safe_light_only or self._weather_display_starvation.preparing
+        # An unproven Sports retry can be excluded before reaching Ian's execution gate.
+        # Both renderers share one reclamation cooldown and the post-trim measurement.
+        due_ids = {c.instance.plugin_id for c in data_candidates} if not safe_light_only else set()
+        if "ticketmaster_events" in due_ids:
+            resource_sample = self._renderer_start_sample("ticketmaster_events")
+        elif "sports_dashboard" in due_ids:
+            resource_sample = self._renderer_start_sample("sports_dashboard")
+        else:
+            resource_sample = self._resource_sample()
         tier = classify_resource_tier(resource_sample, thresholds)
         if tier is ResourceTier.SOFT:
             self._note_scheduler_deadline(soft_spacing_deadline(self._admission_state, thresholds))
@@ -2705,6 +2727,12 @@ class RefreshTask:
             theme_context,
             current_dt,
         )
+        # Let an existing quiet window observe the true due set and its original
+        # deadline. Weather's temporary admission filter must not erase its target.
+        protect_window = self._weather_display_starvation.preparing and (
+            self._ticketmaster_liveness_window is not None or self._sports_liveness_window is not None
+        )
+        window_candidates = data_candidates
         if safe_light_only:
             data_candidates = [
                 candidate
@@ -2759,8 +2787,12 @@ class RefreshTask:
             sports_liveness_holds_independent,
             sports_liveness_excluded_uuids,
         ) = self._burst_liveness_decisions(
-            active, data_candidates, runtime_instances, current_dt, resource_sample,
+            active, window_candidates if protect_window else data_candidates,
+            runtime_instances, current_dt, resource_sample,
         )
+        if protect_window and (ticketmaster_liveness_candidate is not None or sports_liveness_candidate is not None):
+            # Margin recovered, but the approaching Weather display still owns this slot.
+            return None
         weather_liveness_candidate = None
         weather_liveness_holds_independent = False
         weather_liveness_concession = False
@@ -3246,6 +3278,7 @@ class RefreshTask:
                 priority=priority,
                 kind=CommandKind.CACHE_REFRESH,
                 current_dt=current_dt,
+                presence_probe=candidate.presence_probe,
                 **options,
             ),
             resource_sample,
@@ -3821,7 +3854,7 @@ class RefreshTask:
         )
 
     def _sample_ian_resources(self):
-        sample = self._resource_sample()
+        sample = self._renderer_start_sample("sports_dashboard")
         return IanResourceSample(
             available_mb=sample.available_mb,
             swap_percent=sample.swap_percent,
@@ -4272,7 +4305,7 @@ class RefreshTask:
             )
             self._signal_completion(finished.id)
             return True
-        resource_sample = self._resource_sample()
+        resource_sample = self._renderer_start_sample("ticketmaster_events")
         (
             margin_available,
             required_available_mb,
@@ -4370,6 +4403,8 @@ class RefreshTask:
             self._signal_completion(finished.id)
             return True
         if starved_since is not None:
+            if command.payload.get("automatic_rotation"):
+                self._weather_display_starvation.finish_rotation_retry(command.instance_uuid)
             logger.warning(
                 "Admitting memory-deferred Weather display at its starved start margin. | "
                 "available_mb: %s | required_available_mb: %s | swap_percent: %s | starved_since: %s",
@@ -4377,42 +4412,45 @@ class RefreshTask:
             )
         return False
 
-    def _trim_for_sports_start(self, sample):
-        """Return unused allocator pages only for a known RAM shortfall."""
-        _, minimum_mb, max_swap = self._sports_isolated_start_margin(sample)
+    def _renderer_start_sample(self, plugin_id):
+        """Reclaim idle pages once per minute for a soft RAM shortfall, then recheck both limits."""
+        sample = self._resource_sample()
+        now = self._clock()
+        if (now < self._renderer_reclaim_after
+                or classify_resource_tier(sample, self._resource_thresholds()) is not ResourceTier.SOFT):
+            return sample
+        margin = (
+            self._sports_isolated_start_margin if plugin_id == "sports_dashboard"
+            else self._ticketmaster_background_start_margin
+        )
+        _, minimum_mb, max_swap = margin(sample)
         try:
             available_mb = float(sample.available_mb)
             swap_percent = float(sample.swap_percent)
         except (AttributeError, TypeError, ValueError, OverflowError):
-            return False
-        return (
-            0 <= available_mb < minimum_mb
-            and 0 <= swap_percent < max_swap
-            and self._malloc_trim()
+            return sample
+        if not (0 <= available_mb < minimum_mb and 0 <= swap_percent < max_swap):
+            return sample
+        self._renderer_reclaim_after = now + DEFAULT_MEMORY_MAINTENANCE_INTERVAL_SECONDS
+        if not self._malloc_trim():
+            return sample
+        sample = self._resource_sample()
+        logger.info(
+            "Rechecked renderer start after returning allocator pages. | plugin_id: %s | "
+            "available_mb_before: %s | available_mb_after: %s | swap_percent: %s",
+            plugin_id, available_mb, sample.available_mb, sample.swap_percent,
         )
+        return sample
 
     def _reject_heavyweight_admission(self, entry, command):
         isolated_sports_refresh = self._is_isolated_sports_refresh_command(
             command
         )
         thresholds = self._resource_thresholds()
-        resource_sample = self._resource_sample()
+        resource_sample = (
+            self._renderer_start_sample("sports_dashboard") if isolated_sports_refresh else self._resource_sample()
+        )
         resource_tier = classify_resource_tier(resource_sample, thresholds)
-        if (
-            isolated_sports_refresh
-            and resource_tier is ResourceTier.SOFT
-            and self._trim_for_sports_start(resource_sample)
-        ):
-            # Live turns can reach this gate before the worker's parent cleanup.
-            # A successful trim is never permission to launch a worker on its own.
-            previous_mb = resource_sample.available_mb
-            resource_sample = self._resource_sample()
-            resource_tier = classify_resource_tier(resource_sample, thresholds)
-            logger.info(
-                "Rechecked sports start after returning allocator pages. | "
-                "available_mb_before: %s | available_mb_after: %s | swap_percent: %s",
-                previous_mb, resource_sample.available_mb, resource_sample.swap_percent,
-            )
         self._resource_tier = resource_tier
         if (
             resource_tier is ResourceTier.HARD
@@ -4882,7 +4920,11 @@ class RefreshTask:
             minimum_seconds=minimum_seconds,
         )
         if fresh_display:
-            self._weather_display_starvation.remember(command.instance_uuid, self._runtime_now_iso())
+            if command.plugin_id == "weather":
+                self._weather_display_starvation.remember(
+                    command.instance_uuid, self._runtime_now_iso(), retry_at=retry_at,
+                    rotation=command if command.payload.get("automatic_rotation") else None,
+                )
             self._release_failed_rotation_reservation(command, defer=True)
         return retry_at
 
@@ -4996,24 +5038,9 @@ class RefreshTask:
         )
 
     def _weather_concession_margin(self, sample):
-        min_available_mb = self._config_float(
-            "weather_liveness_concession_min_available_mb",
-            DEFAULT_WEATHER_LIVENESS_CONCESSION_MIN_AVAILABLE_MB,
-        )
-        if not math.isfinite(min_available_mb) or min_available_mb < 0:
-            min_available_mb = (
-                DEFAULT_WEATHER_LIVENESS_CONCESSION_MIN_AVAILABLE_MB
-            )
-        try:
-            available_mb = float(sample.available_mb)
-            swap_percent = float(sample.swap_percent)
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            return False, min_available_mb
-        return (
-            math.isfinite(available_mb)
-            and math.isfinite(swap_percent)
-            and available_mb >= min_available_mb,
-            min_available_mb,
+        minimum = DEFAULT_WEATHER_LIVENESS_CONCESSION_MIN_AVAILABLE_MB
+        return weather_concession_margin(
+            sample, self._config_float("weather_liveness_concession_min_available_mb", minimum), minimum,
         )
 
     def _liveness_seconds(self, key, default, maximum):
@@ -5333,33 +5360,11 @@ class RefreshTask:
         return decision.target, decision.holds_independent
 
     def _ticketmaster_background_start_margin(self, sample):
-        min_available_mb = self._config_float(
-            "ticketmaster_background_start_min_available_mb",
-            DEFAULT_TICKETMASTER_BACKGROUND_START_MIN_AVAILABLE_MB,
-        )
-        if not math.isfinite(min_available_mb) or min_available_mb < 0:
-            min_available_mb = (
-                DEFAULT_TICKETMASTER_BACKGROUND_START_MIN_AVAILABLE_MB
-            )
-        max_swap_percent = self._resource_thresholds().hard_max_swap_percent
-        if (
-            not math.isfinite(max_swap_percent)
-            or max_swap_percent < 0
-            or max_swap_percent > 100
-        ):
-            max_swap_percent = DEFAULT_MEMORY_WATCHDOG_MAX_SWAP_PERCENT
-        try:
-            available_mb = float(sample.available_mb)
-            swap_percent = float(sample.swap_percent)
-        except (AttributeError, TypeError, ValueError, OverflowError):
-            return False, min_available_mb, max_swap_percent
-        return (
-            math.isfinite(available_mb)
-            and math.isfinite(swap_percent)
-            and available_mb >= min_available_mb
-            and swap_percent < max_swap_percent,
-            min_available_mb,
-            max_swap_percent,
+        minimum = DEFAULT_TICKETMASTER_BACKGROUND_START_MIN_AVAILABLE_MB
+        return renderer_start_margin(
+            sample, self._config_float("ticketmaster_background_start_min_available_mb", minimum),
+            self._resource_thresholds().hard_max_swap_percent,
+            defaults=(minimum, DEFAULT_MEMORY_WATCHDOG_MAX_SWAP_PERCENT),
         )
 
     @staticmethod
@@ -5513,23 +5518,13 @@ class RefreshTask:
         )
 
     def _sports_isolated_abort_thresholds(self):
-        min_available_mb = self._config_float(
-            "sports_isolated_abort_min_available_mb",
-            DEFAULT_SPORTS_ISOLATED_ABORT_MIN_AVAILABLE_MB,
+        minimum = DEFAULT_SPORTS_ISOLATED_ABORT_MIN_AVAILABLE_MB
+        ceiling = DEFAULT_SPORTS_ISOLATED_ABORT_MAX_SWAP_PERCENT
+        return renderer_limits(
+            self._config_float("sports_isolated_abort_min_available_mb", minimum),
+            self._config_float("sports_isolated_abort_max_swap_percent", ceiling),
+            defaults=(minimum, ceiling),
         )
-        if not math.isfinite(min_available_mb) or min_available_mb < 0:
-            min_available_mb = DEFAULT_SPORTS_ISOLATED_ABORT_MIN_AVAILABLE_MB
-        max_swap_percent = self._config_float(
-            "sports_isolated_abort_max_swap_percent",
-            DEFAULT_SPORTS_ISOLATED_ABORT_MAX_SWAP_PERCENT,
-        )
-        if (
-            not math.isfinite(max_swap_percent)
-            or max_swap_percent < 0
-            or max_swap_percent > 100
-        ):
-            max_swap_percent = DEFAULT_SPORTS_ISOLATED_ABORT_MAX_SWAP_PERCENT
-        return min_available_mb, max_swap_percent
 
     def _isolated_instance_identity_is_current(self, command, identity):
         expected = InstanceIdentity(
@@ -6550,6 +6545,8 @@ class RefreshTask:
         settings = thaw_payload(instance.settings)
         if command.payload.get("fresh_display") is True:
             settings["_inkypiFreshDisplay"] = True
+        if command.plugin_id == "steam_profile_dashboard":
+            settings["_presence_probe"] = command.payload.get("presence_probe") is True
         if command.plugin_id in {"box_office_top_movies", "china_box_office_top_movies"}:
             settings["_movie_media_only"] = command.intent is RefreshIntent.LIVE_REFRESH
         isolated_sports_refresh = self._is_isolated_sports_refresh_command(command)
@@ -7302,6 +7299,7 @@ class RefreshTask:
                 if thawed_theme_context:
                     self._persist_active_theme(thawed_theme_context, current_dt)
                 self._write_playlist_display_commit(command)
+                record_panel(instance, display_commit)
                 if command.payload.get("automatic_rotation") is True:
                     self._request_next_presentation_after_display(
                         current_dt,
@@ -7464,6 +7462,7 @@ class RefreshTask:
         if theme_context:
             self._persist_active_theme(thaw_payload(theme_context), current_dt)
         self._write_playlist_display_commit(command)
+        record_panel(instance, display_commit)
 
         receipt = PresentationCommitReceipt(
             request_id=prepared_selection.request.request_id,
@@ -8088,6 +8087,7 @@ class RefreshTask:
         force_hardware_write=False,
         background_live_refresh=False,
         weather_liveness_concession=False,
+        presence_probe=False,
     ):
         now = self._clock()
         normalized_intent = RefreshIntent(intent)
@@ -8141,6 +8141,11 @@ class RefreshTask:
         }
         if fresh_display:
             payload["fresh_display"] = True
+        if (presence_probe and instance.plugin_id == "steam_profile_dashboard"
+                and source is CommandSource.BACKGROUND and normalized_intent is RefreshIntent.DATA_REFRESH
+                and kind is CommandKind.CACHE_REFRESH and not force):
+            payload["presence_probe"] = True
+            deadline_monotonic = min(deadline_monotonic, now + min(12.0, max(0.1, self._get_rotation_wait_seconds() - 3)))
         if theme_context:
             payload["theme_context"] = theme_context
         if theme_render_only:

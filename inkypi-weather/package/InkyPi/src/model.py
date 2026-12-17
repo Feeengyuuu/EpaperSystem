@@ -305,6 +305,7 @@ class PlaylistManager:
         interval_seconds,
         eligible_instance_uuids=None,
         max_starvation_seconds=None,
+        preferred_instance_uuid=None,
     ) -> PlaylistSelectionSnapshot | None:
         """Reserve, but do not consume, one due automatic display candidate."""
         eligible_instance_uuids = self._normalize_eligible_instance_uuids(
@@ -347,7 +348,9 @@ class PlaylistManager:
             ):
                 return None
 
-            instance = playlist.reserve_next_plugin(eligible_instance_uuids)
+            instance = playlist.reserve_next_plugin(
+                eligible_instance_uuids, preferred_instance_uuid=preferred_instance_uuid,
+            )
             if instance is None:
                 starved_since = self._parse_rotation_timestamp(
                     playlist.plugin_rotation_starved_since,
@@ -366,6 +369,7 @@ class PlaylistManager:
                 instance = playlist.reserve_next_plugin(
                     eligible_instance_uuids,
                     allow_round_concession=True,
+                    preferred_instance_uuid=preferred_instance_uuid,
                 )
                 if instance is None:
                     return None
@@ -1285,6 +1289,7 @@ class Playlist:
         eligible_instance_uuids=None,
         *,
         allow_round_concession=False,
+        preferred_instance_uuid=None,
     ):
         """Reserve an eligible member from the full persisted shuffle bag.
 
@@ -1333,7 +1338,7 @@ class Playlist:
 
         if reserved_key is None:
             reserved_key = self._select_rotation_reservation_key(
-                eligible_instance_uuids,
+                eligible_instance_uuids, preferred_instance_uuid,
             )
             if reserved_key is None:
                 if not allow_round_concession:
@@ -1347,7 +1352,7 @@ class Playlist:
                 random.shuffle(self.plugin_rotation_queue)
                 self._avoid_automatic_round_boundary_repeat()
                 reserved_key = self._select_rotation_reservation_key(
-                    eligible_instance_uuids,
+                    eligible_instance_uuids, preferred_instance_uuid,
                 )
                 if reserved_key is None:
                     return None
@@ -1527,7 +1532,7 @@ class Playlist:
                 self.plugin_rotation_queue[0],
             )
 
-    def _select_rotation_reservation_key(self, eligible_instance_uuids):
+    def _select_rotation_reservation_key(self, eligible_instance_uuids, preferred_instance_uuid=None):
         candidates = [
             key
             for key in self.plugin_rotation_queue
@@ -1558,6 +1563,10 @@ class Playlist:
             max(0, len(plugin_keys) - 1),
         )
         cooldown = frozenset(recent_history[:repeat_gap])
+        # A recovered member can reclaim its turn within this bag. Never replace
+        # an existing reservation, resurrect a consumed member or bypass cooldown.
+        if preferred_instance_uuid in candidates and preferred_instance_uuid not in cooldown:
+            return preferred_instance_uuid
         return next(
             (key for key in candidates if key not in cooldown),
             candidates[0],

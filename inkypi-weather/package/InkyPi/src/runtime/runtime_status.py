@@ -11,6 +11,7 @@ from pathlib import Path
 
 from plugins.plugin_registry import plugin_refreshes_data_before_display
 from runtime.runtime_state import InstanceRuntimeState
+from runtime.source_diagnostics import recent_measurements
 from utils.atomic_file import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,11 @@ RECOVERY_REASONS = frozenset({"isolated_worker_cleanup_failed", "memory_pressure
 SOURCE_LIMIT = 128 * 1024
 ISSUE_MARKERS = (("stale_cache", "source_stale"), ("deadline", "deadline"),
                  ("resource", "resource_pressure"), ("cleanup", "worker_cleanup"))
+FEED_REASONS = frozenset({
+    "source_timestamp_stale", "source_unchanged", "source_deadline", "source_regressed",
+    "source_timestamp_missing", "source_timestamp_future", "refresh_failed", "invalid_data",
+    "cache_expired", "no_cache",
+})
 
 
 def _stamp(value):
@@ -98,6 +104,8 @@ class RuntimeStatusObserver:
 
     def _cached_read(self, path):
         try:
+            if path.is_symlink():
+                return {}
             stat = path.stat()
             identity = (stat.st_mtime_ns, stat.st_size)
         except OSError:
@@ -110,6 +118,40 @@ class RuntimeStatusObserver:
             self._files.clear()
         self._files[str(path)] = (identity, value)
         return value
+
+    def _feeds(self, item, observed, now):
+        feeds = observed.get("feeds", {})
+        if item.plugin_id == "bay_commute" and self.cache_dir is not None:
+            report = self._cached_read(self.cache_dir / "plugins/bay_commute/cache/source-health.json")
+            if report.get("schema") != 1 or any(
+                report.get(key) != getattr(item, key, None)
+                for key in ("instance_uuid", "structural_generation", "settings_revision")
+            ):
+                return {}
+            stored = report.get("sources")
+            if not isinstance(stored, dict):
+                return {}
+            feeds = {k: dict(stored[k], checked_at=report.get("checked_at"))
+                     for k in ("roads", "tides", "bart") if isinstance(stored.get(k), dict)}
+        result = {}
+        for name, entry in feeds.items():
+            seen = _stamp(entry.get("source_updated_at"))
+            fetched = _stamp(entry.get("fetched_at"))
+            reason = entry.get("reason")
+            state = entry.get("state")
+            if state not in ("live", "fresh_cache", "stale_cache", "unavailable"):
+                continue
+            result[name] = {
+                "state": state, "reason": reason if isinstance(reason, str) and reason in FEED_REASONS else None,
+                "checked_at": _safe_stamp(entry.get("checked_at")),
+                "observed_at": _safe_stamp(seen), "fetched_at": _safe_stamp(fetched),
+                "age_seconds": (now - seen).total_seconds() if seen and seen <= now else None,
+                "fetch_age_seconds": (now - fetched).total_seconds() if fetched and fetched <= now else None,
+                "next_retry_at": _safe_stamp(entry.get("next_retry_at")),
+            }
+            if name not in ("roads", "tides", "bart") and entry.get("total", 0) > 1:
+                result[name].update(total=entry["total"], failed=entry["failed"])
+        return result
 
     def _source(self, plugin_id, now):
         if self.cache_dir is None:
@@ -129,6 +171,7 @@ class RuntimeStatusObserver:
             connectivity = snapshot.get("vehicle_connectivity")
             freshness = snapshot.get("freshness")
             source = {"observed_at": _safe_stamp(snapshot.get("captured_at")),
+                      "fetched_at": _safe_stamp(record.get("fetched_at")),
                       "state": freshness if freshness in {"live", "fresh_cache", "stale_cache"} else "unknown",
                       "connectivity": connectivity if connectivity in {"online", "offline", "asleep"} else "unknown"}
         elif plugin_id == "steam_charts":
@@ -167,6 +210,7 @@ class RuntimeStatusObserver:
                 source = self._source(item.plugin_id, now) if counts[item.plugin_id] == 1 else None
             except (OSError, TypeError, ValueError, AttributeError):
                 source = None
+            observed = recent_measurements(item)
             rows.append({
                 "id": hashlib.sha256(item.instance_uuid.encode()).hexdigest()[:16],
                 "name": str(item.name)[:100], "plugin_id": str(item.plugin_id)[:80],
@@ -179,6 +223,9 @@ class RuntimeStatusObserver:
                 "cache_present": state.last_good_cache is not None,
                 "cache_committed_at": _safe_stamp(state.last_good_cache.promoted_at) if state.last_good_cache else None,
                 "source": source,
+                "feeds": self._feeds(item, observed, now),
+                "last_hardware_write_at": _safe_stamp(observed.get("last_hardware_write_at")),
+                "last_live_success_at": _safe_stamp(state.live.last_success_at),
             })
         self._snapshot = {"observed_at": now.isoformat(), "instances": rows,
                           "recoveries": recovery_events(self.data_dir)}

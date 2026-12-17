@@ -13,7 +13,7 @@ from plugins.bay_commute import sierra, sources
 from plugins.bay_commute.bay_commute import BayCommute
 from plugins.bay_commute.command_render import Page as Canvas
 from plugins.bay_commute.render import render_page
-from runtime.refresh_contracts import TaskCancelled, TaskContext
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 
 
 NOW = datetime(2026, 9, 29, 22, 30, tzinfo=sources.PACIFIC)
@@ -181,6 +181,8 @@ def quiet_extras(monkeypatch):
     monkeypatch.setattr(sources, "fetch_bart_status", status)
     monkeypatch.setattr(sources, "fetch_signs", signs)
     monkeypatch.setattr(sources, "fetch_water_level", water)
+    monkeypatch.setattr(sources, "fetch_bike_stations", lambda task: sources.parse_bike_stations(BIKE_INFO))
+    monkeypatch.setattr(sources, "fetch_bike_status", lambda ids, task: sources.parse_bike_status(BIKE_STATUS, set(ids)))
     # The Sierra's three readings stay out of these tests (tests/test_bay_commute_sierra.py has them).
     for name in ("fetch_road_conditions", "fetch_chain_controls", "fetch_resort"):
         monkeypatch.setattr(sierra, name, lambda *args: (_ for _ in ()).throw(OSError("offline")))
@@ -484,6 +486,163 @@ def test_old_source_snapshot_is_stale_even_after_http_success(plugin,monkeypatch
     payload=plugin._payload(SETTINGS,NOW,allow_network=True,context=context())
     assert payload["roads"]["state"] == "stale_cache"
     assert payload["provenance"] == SourceProvenance.STALE_CACHE
+
+
+def test_repeated_old_roads_rest_without_blocking_tides_or_trains_and_recover(plugin, monkeypatch):
+    from plugins.bay_commute import bay_commute as module
+    from runtime.long_task_executor import InstanceIdentity
+
+    monkeypatch.setattr(module, "current_instance_identity", lambda: InstanceIdentity("test-instance", 3, 5))
+    mock_sources(monkeypatch, [])
+    old = road_data()
+    old["source_updated_at"] = (NOW - timedelta(hours=4)).isoformat()
+    calls = []
+
+    def fetch(routes, now, task, **kwargs):
+        calls.append(now)
+        return old if len(calls) < 3 else road_data(now)
+
+    monkeypatch.setattr(sources, "fetch_roads", fetch)
+    start = NOW + timedelta(minutes=50)
+    def read(minutes):
+        return plugin._payload(SETTINGS, start + timedelta(minutes=minutes), allow_network=True, context=context())
+
+    first = read(0)
+    repeat = read(30)
+    assert len(calls) == 2
+    assert first["roads"]["error"] == "source_timestamp_stale"
+    assert repeat["roads"]["error"] == "source_unchanged"
+    assert repeat["roads"]["next_retry_at"] == (start + timedelta(minutes=90)).isoformat()
+    with monkeypatch.context() as guard:
+        guard.setattr(sources, "fetch_signs", lambda *a: pytest.fail("road extras retried"))
+        held = read(60)
+    assert len(calls) == 2 and held["roads"]["fetched_at"] == repeat["roads"]["fetched_at"]
+    assert held["roads"]["data"]["source_updated_at"] == old["source_updated_at"]
+    assert held["provenance"] == SourceProvenance.STALE_CACHE
+    assert held["tides"]["state"] == held["bart"]["state"] == "live"
+    path = plugin._cache_dir() / "source-health.json"
+    assert path.stat().st_size < 4096
+    text = path.read_text(encoding="utf-8")
+    assert all(private not in text for private in ("I-880", "9414523", "Warm Springs", "Oakland", "Adeline"))
+    report = json.loads(text)
+    assert report["schema"] == 1 and "settings_hash" not in report
+    assert report["instance_uuid"] == "test-instance"
+    assert report["structural_generation"] == 3 and report["settings_revision"] == 5
+    assert report["checked_at"] == (start + timedelta(minutes=60)).isoformat()
+    roads = report["sources"]["roads"]
+    assert roads["state"] == "stale_cache" and roads["reason"] == "source_unchanged"
+    assert roads["age_seconds"] == 350 * 60 and roads["fetch_age_seconds"] == 30 * 60
+    assert roads["next_retry_at"] == repeat["roads"]["next_retry_at"]
+    assert report["sources"]["tides"]["age_seconds"] == report["sources"]["bart"]["age_seconds"] == 0
+    assert read(90)["provenance"] == SourceProvenance.LIVE and len(calls) == 3
+    roads = json.loads(path.read_text(encoding="utf-8"))["sources"]["roads"]
+    assert roads["reason"] == "" and roads["next_retry_at"] is None and roads["age_seconds"] == 0
+
+
+def test_forced_refresh_bypasses_road_rest_and_ignores_older_snapshots(plugin, monkeypatch):
+    mock_sources(monkeypatch, [])
+    old = road_data()
+    old["source_updated_at"] = (NOW - timedelta(hours=4)).isoformat()
+    earlier = {**old, "source_updated_at": (NOW - timedelta(hours=5)).isoformat()}
+    sequence = iter([old, old, earlier, road_data()])
+    monkeypatch.setattr(sources, "fetch_roads", lambda *a, **kw: next(sequence))
+
+    def read(minutes):
+        return plugin._payload({**SETTINGS, "forceRefresh": True}, NOW + timedelta(minutes=minutes),
+                               allow_network=True, context=context())["roads"]
+    first = read(0)
+    assert read(1)["error"] == "source_unchanged"
+    assert read(2)["data"] == first["data"]
+    assert read(3)["state"] == "live"
+
+
+def test_road_rest_survives_redraw_without_renewing_the_report(plugin, monkeypatch):
+    mock_sources(monkeypatch, [])
+    old = road_data()
+    monkeypatch.setattr(sources, "fetch_roads", lambda *a, **kw: old)
+    plugin._payload(SETTINGS, NOW, allow_network=True, context=context())
+    one_hour = NOW + timedelta(minutes=61)
+    stale = plugin._payload(SETTINGS, one_hour, allow_network=True, context=context())["roads"]
+    # The previous successful copy was fresh. Only a second stale response justifies the longer rest.
+    assert stale["next_retry_at"] == (one_hour + timedelta(minutes=15)).isoformat()
+    path = plugin._cache_dir() / "source-health.json"
+    saved = path.read_bytes()
+    redrawn = plugin._payload(SETTINGS, one_hour + timedelta(minutes=3), allow_network=False, context=context())
+    assert redrawn["roads"]["state"] == "stale_cache" and redrawn["roads"]["retry_deferred"]
+    assert redrawn["roads"]["fetched_at"] == stale["fetched_at"]
+    assert path.read_bytes() == saved
+
+
+def test_status_file_failure_leaves_page_healthy(plugin, monkeypatch):
+    from utils.cache_manager import CacheError, CacheNamespace
+
+    put = CacheNamespace.put_bytes
+    def fail_report(namespace, key, data, **kwargs):
+        if key == "source-health.json":
+            raise CacheError("no diagnostics space")
+        return put(namespace, key, data, **kwargs)
+    monkeypatch.setattr(CacheNamespace, "put_bytes", fail_report)
+    mock_sources(monkeypatch, [])
+    data = plugin._payload(SETTINGS, NOW, allow_network=True, context=context())
+    assert data["provenance"] == SourceProvenance.LIVE
+    assert not (plugin._cache_dir() / "source-health.json").exists()
+
+
+def test_road_deadline_does_not_consume_the_page_budget(plugin, monkeypatch):
+    mock_sources(monkeypatch, [])
+    task = context()
+    def fail(routes, now, child, **kwargs):
+        assert child.deadline_monotonic < task.deadline_monotonic
+        raise TaskDeadlineExceeded("private request detail")
+    monkeypatch.setattr(sources, "fetch_roads", fail)
+    result = plugin._payload(SETTINGS, NOW, allow_network=True, context=task)
+    assert result["roads"]["error"] == "source_deadline"
+    assert result["roads"]["state"] == "unavailable"
+    assert result["tides"]["state"] == result["bart"]["state"] == "live"
+    assert result["provenance"] == SourceProvenance.LOCAL_FALLBACK
+    report = (plugin._cache_dir() / "source-health.json").read_text(encoding="utf-8")
+    assert "private" not in report and json.loads(report)["sources"]["roads"]["reason"] == "source_deadline"
+
+
+def test_missing_record_timestamp_keeps_last_age_but_hides_expired_rows(plugin, monkeypatch):
+    mock_sources(monkeypatch, [])
+    plugin._payload(SETTINGS, NOW, allow_network=True, context=context())
+    broken = csv_text([csv_row(recordEpoch="")])
+    monkeypatch.setattr(sources, "fetch_roads", lambda routes, now, task, **kw:
+                        sources.parse_roads_csv(broken, routes, now))
+    payload = plugin._payload(SETTINGS, NOW + timedelta(hours=49), allow_network=True, context=context())
+    assert payload["roads"]["state"] == "unavailable" and payload["roads"]["data"] == {}
+    status = json.loads((plugin._cache_dir() / "source-health.json").read_text(encoding="utf-8"))
+    assert status["sources"]["roads"]["reason"] == "source_timestamp_missing"
+    assert status["sources"]["roads"]["age_seconds"] == 49 * 3600
+
+
+@pytest.mark.parametrize("theme", ["day", "night"])
+def test_stale_closures_show_source_time_and_never_claim_live_work(plugin, monkeypatch, theme):
+    mock_sources(monkeypatch, [])
+    old = road_data()
+    old["source_updated_at"] = (NOW - timedelta(hours=4)).isoformat()
+    monkeypatch.setattr(sources, "fetch_roads", lambda *a, **kw: old)
+    payload = plugin._payload(SETTINGS, NOW, allow_network=True, context=context())
+    with render_page((800, 480), payload, {"themeMode": theme}, NOW) as page:
+        drawn = dict(page.info["bay_text_bounds"])
+        title = next(text for text in drawn if "已过期" in text)
+        x0, y0, x1, y1 = drawn[title]
+        assert "09/29 18:30" in title and "4 小时前" in title
+        assert 223 <= x0 < x1 <= 483 and 75 <= y0 < y1 <= 103
+        assert "待确认" in drawn and not {"施工中", "计划时段中", "即将开始"} & drawn.keys()
+        assert any("NOAA 预测" in text for text in drawn)
+
+
+@pytest.mark.parametrize("hours", [None, 49, -2])
+def test_missing_expired_future_road_time_never_certifies_active_closures(plugin, monkeypatch, hours):
+    mock_sources(monkeypatch, [])
+    invalid = {**road_data(), "source_updated_at": (NOW - timedelta(hours=hours)).isoformat() if hours else None}
+    monkeypatch.setattr(sources, "fetch_roads", lambda *a, **kw: invalid)
+    result = plugin._payload(SETTINGS, NOW, allow_network=True, context=context())
+    assert result["roads"]["state"] in {"unavailable", "stale_cache"}
+    assert not result["roads"]["data"].get("items")
+    assert result["tides"]["state"] == "live"
 
 
 def test_changed_route_settings_never_show_another_route_cache(plugin,monkeypatch):

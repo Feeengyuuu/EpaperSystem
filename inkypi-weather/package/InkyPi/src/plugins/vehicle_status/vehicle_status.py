@@ -35,6 +35,7 @@ from utils.cache_manager import touch_in_use
 from utils.http_client import HttpStatusError, get_http_client
 from utils.local_wordmark import load_source_logo
 from utils.safe_image import ImageLimits, safe_open_image
+from utils.theme_utils import _device_timezone
 
 from . import superchargers
 
@@ -905,6 +906,7 @@ class VehicleStatus(BasePlugin):
 
     def generate_image(self, settings, device_config):
         settings = dict(settings or {})
+        settings["_clock_zone"] = _device_timezone(device_config)
         language = _language(settings)
         dimensions = self.get_dimensions(device_config)
         theme = settings.get("_inkypi_theme")
@@ -3527,7 +3529,7 @@ def _draw_dashboard(canvas, draw, summary, theme, settings, colors, language, lo
         _draw_supercharger_strip(canvas, draw, news, colors, language)
     else:
         _draw_vehicle_strip(canvas, draw, vehicle, software_update, extended, settings, preferences, colors, language)
-    _draw_dashboard_footer(canvas, draw, snapshot, colors, language)
+    _draw_dashboard_footer(canvas, draw, snapshot, colors, language, settings.get("_clock_zone", timezone.utc))
 
 
 def _draw_dashboard_header(canvas, draw, vehicle, lamps, colors, language):
@@ -4072,17 +4074,38 @@ def _draw_supercharger_strip(canvas, draw, cells, colors, language):
                   fill=colors["ink"])
 
 
-def _draw_dashboard_footer(canvas, draw, snapshot, colors, language):
+def _snapshot_label(snapshot, language, zone=timezone.utc):
+    """Keep the vehicle's capture clock visible even after the panel has slept for hours."""
+    age = snapshot.get("age_seconds")
+    relative = _age_text(age, language)
+    if age is not None and age >= 3600 and int(age // 60) % 60:
+        minutes = int(age // 60) % 60
+        relative += f"{minutes}分" if language == "zh-CN" else f" {minutes}M"
+    stamp = snapshot.get("captured_at")
+    freshness = _enum_text(language, "freshness", snapshot["freshness"])
+    when = ""
+    if stamp:
+        try:
+            when = datetime.fromtimestamp(_timestamp_epoch(stamp), zone).strftime("%m/%d %H:%M")
+        except (SummaryContractError, ValueError, TypeError, OverflowError, OSError):
+            pass
+    if age is not None:
+        relative += "前" if language == "zh-CN" else " AGO"
+    title = "观测" if language == "zh-CN" else "SAMPLE"
+    return " / ".join(filter(None, (f"{title} {when}".strip(), relative, freshness)))
+
+
+def _draw_dashboard_footer(canvas, draw, snapshot, colors, language, zone=timezone.utc):
     left = PAGE_LEFT + 22 if _draw_dashboard_icon(canvas, "freshness", PAGE_LEFT, FOOTER_Y - 1, colors, size=16) \
         else PAGE_LEFT
-    freshness = _enum_text(language, "freshness", snapshot["freshness"])
-    updated = _t(language, "updated", age=_age_text(snapshot["age_seconds"], language), freshness=freshness)
-    font = _font(12, True)
+    updated = _snapshot_label(snapshot, language, zone)
+    font = _font(14 if language == "zh-CN" else 12, True)
     draw.text((left, FOOTER_Y), updated, font=font, fill=colors["ink"])
     logo = load_source_logo(TESLA_LOGO_PATH, TESLA_LOGO_HEIGHT)
     if logo is not None:
         top, bottom = draw.textbbox((left, FOOTER_Y), updated, font=font)[1::2]
-        x = left + draw.textlength(updated, font=font) + TESLA_LOGO_GAP
+        # Keep the badge still as the age and freshness text change.
+        x = max(395, left + draw.textlength(updated, font=font) + TESLA_LOGO_GAP)
         canvas.paste(logo, (round(x), round((top + bottom - logo.height) / 2)), logo)
     _right_text(draw, PAGE_RIGHT, FOOTER_Y, _t(language, "read_only_footer"), _font(12), colors["ink"])
 

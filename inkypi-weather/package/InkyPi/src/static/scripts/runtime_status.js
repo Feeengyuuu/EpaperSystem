@@ -3,6 +3,17 @@
     'use strict';
     const node = id => document.getElementById(id);
     const labels = {
+        roads: '道路施工', tides: '潮汐预测', bart: 'BART 到站', unavailable: '不可用',
+        steam_presence: 'Steam 在线状态', 'news-nyt': '纽约时报', 'news-dw': '德国之声',
+        'news-sspai': '少数派', music: '音乐', douban: '豆瓣', gas: '油价', space: '太空',
+        debt: '国债', poem: '诗词', markets: '行情', fx: '汇率', crypto: '数字货币', news: '新闻',
+        macro: '宏观数据', fear_greed: '市场情绪', filings: '公告', earnings: '财报', trending: '热榜',
+        papers: '论文', figure: '插图', repos: '代码仓库', species: '物种', recent: '近期观测',
+        groups: '类别', stats: '统计', taxon: '分类', birds: '鸟类', snow: '积雪', forecast: '预报',
+        source_timestamp_stale: '上游时间过旧', source_unchanged: '上游版本未更新',
+        source_regressed: '上游版本倒退', source_timestamp_missing: '缺少来源时间',
+        source_timestamp_future: '来源时间异常', source_deadline: '请求超时',
+        refresh_failed: '请求失败', invalid_data: '数据无效', no_cache: '没有缓存', cache_expired: '缓存过期',
         ready: '运行正常', degraded: '运行中，有降级项', not_ready: '暂未就绪', starting: '启动中',
         committed: '写屏已提交', display_unknown: '写屏状态未知',
         source_stale: '来源缓存已过期', deadline: '任务超时', resource_pressure: '资源不足，等待重试',
@@ -54,7 +65,17 @@
         node('resource-detail').textContent = `可用内存 ${sample.available_mb == null ? '未知' : Math.round(sample.available_mb) + ' MiB'} · swap ${sample.swap_percent == null ? '未知' : sample.swap_percent + '%'}`;
         node('reasons').replaceChildren();
         for (const reason of body.error_codes || []) text(node('reasons'), 'li', `${label(reason)} (${reason})`);
-        if (!(body.error_codes || []).length) text(node('reasons'), 'li', '当前没有服务级降级项。来源健康情况请看下表。');
+        const flagged = feed => ['stale_cache', 'unavailable'].includes(feed.state);
+        for (const item of runtime.instances || []) {
+            const problems = Object.entries(item.feeds || {}).filter(([, feed]) => flagged(feed));
+            if (problems.length || item.issue || (item.source && flagged(item.source))) {
+                const details = problems.map(([key, feed]) => label(key) + ' · ' + label(feed.reason || feed.state));
+                if (item.issue) details.unshift(label(item.issue));
+                if (item.source && flagged(item.source)) details.push(label(item.source.state));
+                text(node('reasons'), 'li', [item.name || item.plugin_id, ...details].join('  /  '));
+            }
+        }
+        if (!node('reasons').childElementCount) text(node('reasons'), 'li', '当前没有服务或来源告警。');
         node('instances').replaceChildren();
         for (const item of runtime.instances || []) {
             const row = text(node('instances'), 'tr', '');
@@ -66,6 +87,8 @@
             text(execution, 'strong', item.issue ? label(item.issue) : item.last_success_at ? '最近成功后无新失败' : '尚无成功记录');
             text(execution, 'p', `数据成功：${time(item.last_success_at)}`);
             text(execution, 'p', `缓存生成：${time(item.cache_committed_at)}`);
+            if (item.last_live_success_at) text(execution, 'p', '实时更新 ' + time(item.last_live_success_at));
+            if (item.last_hardware_write_at) text(execution, 'p', '硬件写屏 ' + time(item.last_hardware_write_at));
             if (item.last_attempt_at) text(execution, 'p', `最近尝试：${time(item.last_attempt_at)}`);
             if (item.last_failure_at) text(execution, 'p', `最近失败：${time(item.last_failure_at)}`);
             if (item.issue && item.next_retry_at) text(execution, 'p', `计划重试：${time(item.next_retry_at)}`);
@@ -78,7 +101,18 @@
                 const media = source.media || {};
                 if (media.covers_requested != null) text(sourceCell, 'p', `封面 ${media.covers_available ?? '?'} / ${media.covers_requested}`);
                 if (media.metadata_checked != null) text(sourceCell, 'p', `商店元数据缺失 ${media.metadata_missing ?? '?'} / ${media.metadata_checked} 次语言查询`);
-            } else text(sourceCell, 'p', '暂无可归属的来源时间；不能用生成时间替代。');
+            }
+            const feeds = Object.entries(item.feeds || {}).sort((a, b) => Number(flagged(b[1])) - Number(flagged(a[1])));
+            if (!source && !feeds.length) text(sourceCell, 'p', '暂无可归属的来源时间。');
+            for (const [key, feed] of feeds) {
+                const line = text(sourceCell, 'p', [label(key), label(feed.state), feed.reason && label(feed.reason)]
+                    .filter(Boolean).join(' · '));
+                if (flagged(feed)) line.className = 'feed-warning';
+                if (feed.age_seconds != null) text(line, 'span', ' · 来源 ' + duration(feed.age_seconds) + '前');
+                if (feed.total > 1) text(line, 'span', ' · 异常 ' + feed.failed + ' / ' + feed.total);
+                if (feed.fetch_age_seconds != null) text(line, 'span', ' · ' + (feed.total > 1 ? '最早 ' : '') + duration(feed.fetch_age_seconds) + '前获取');
+                if (feed.next_retry_at) text(line, 'span', ' · 最早重试 ' + time(feed.next_retry_at));
+            }
         }
         node('recoveries').replaceChildren();
         for (const event of [...(runtime.recoveries || [])].reverse()) text(node('recoveries'), 'li', `${time(event.at)} · ${label(event.reason)} · ${event.release_id}`);

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from plugins.base_plugin.render_provenance import SourceProvenance
+from runtime.long_task_executor import current_instance_identity
+from runtime.source_diagnostics import record_groups
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
 from utils.http_client import HttpStatusError
@@ -82,6 +84,7 @@ class SourceBook:
         self.checkpoint = checkpoint or (lambda context: context.raise_if_cancelled())
         self.reserve_seconds = max(0.0, float(reserve_seconds))
         self._groups = {}
+        self._diagnostics = {}
 
     @staticmethod
     def _identity(source):
@@ -163,11 +166,18 @@ class SourceBook:
                 stats["oldest_s"] = max(stats["oldest_s"] or 0, int(age))
             state = result["state"]
             stats[state] = stats.get(state, 0) + 1
+            self._checked_at = now
+            if source.name in {"news-nyt", "news-sspai", "news-dw"}:
+                self._diagnostics[source.name] = {state: 1, "oldest_s": int(age) if age is not None else None}
+            else:
+                self._diagnostics[group or source.name] = stats
         return result
 
     def log_summary(self, plugin_id, context):
         """One line per page, without request parameters, identities, data or error text."""
         if self._groups:
+            record_groups(current_instance_identity(), self._diagnostics, self._checked_at)
+            self._diagnostics.clear()
             groups = ["group=" + name + " " + " ".join(f"{key}={value}" for key, value in stats.items())
                       for name, stats in self._groups.items()]
             logger.info("Source summary plugin=%s remaining_s=%.2f | %s",

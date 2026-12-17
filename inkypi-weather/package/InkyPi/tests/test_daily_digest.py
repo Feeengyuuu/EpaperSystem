@@ -2,6 +2,7 @@ import json
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
@@ -204,6 +205,41 @@ def test_douban_asks_with_its_mobile_page_as_referer(monkeypatch):
     assert seen["params"] == {"start": 0, "count": 10}
 
 
+def test_nyt_retries_transport_once_in_the_same_feed_budget(monkeypatch):
+    context = TaskContext.never_cancelled(deadline_monotonic=8, clock=lambda: 0)
+    attempts = []
+
+    class Client:
+        def request_bytes(self, method, url, **kwargs):
+            attempts.append((url, kwargs["context"]))
+            if len(attempts) == 1:
+                raise sources.HttpClientError("connection interrupted")
+            return SimpleNamespace(data=RSS)
+
+    monkeypatch.setattr(sources, "get_http_client", Client)
+    monkeypatch.setattr(sources, "create_single_attempt_http_client", lambda: nullcontext(Client()))
+    assert sources.fetch_news("nyt", context) == sources.normalize_news(RSS)
+    assert attempts == [(sources.NEWS_FEEDS["nyt"], context)] * 2
+
+
+@pytest.mark.parametrize("feed,remaining,status", [("dw", 8, None), ("nyt", 1, None), ("nyt", 8, 429)])
+def test_news_does_not_repeat_other_feeds_late_failures_or_http_rejections(monkeypatch, feed, remaining, status):
+    from utils.http_client import HttpStatusError
+
+    context = TaskContext.never_cancelled(deadline_monotonic=remaining, clock=lambda: 0)
+
+    class Client:
+        def request_bytes(self, method, url, **kwargs):
+            if status:
+                raise HttpStatusError(method, url, status)
+            raise sources.HttpClientError("connection interrupted")
+
+    monkeypatch.setattr(sources, "get_http_client", Client)
+    monkeypatch.setattr(sources, "create_single_attempt_http_client", lambda: pytest.fail("unexpected retry"))
+    with pytest.raises(sources.HttpClientError):
+        sources.fetch_news(feed, context)
+
+
 def test_headlines_come_newest_first_once_each_from_rss_and_rdf():
     nyt = sources.normalize_news(RSS)["items"]
     dw = sources.normalize_news(RDF)["items"]
@@ -365,6 +401,32 @@ def test_a_failing_source_only_loses_its_own_card(monkeypatch, tmp_path):
     assert page.size == (800, 480)
     # Gasoline's tile and NetEase's panel are left out; the rest close up.
     assert drawn == ["debt", "fear_greed", "wordle", "正在热映", "热门美剧"]
+
+
+def test_nyt_outage_preserves_the_original_timestamp_and_usable_limit(monkeypatch, tmp_path):
+    monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
+    fetch_news = sources.fetch_news
+    _fake_fetchers(monkeypatch)
+    plugin = DailyDigest({"id": "daily_digest"})
+    initial = plugin._payload({}, NOW, allow_network=True, context=_context())["news"]["nyt"]
+    other_news = sources.fetch_news
+    attempts = []
+
+    class Offline:
+        def request_bytes(self, method, url, **kwargs):
+            attempts.append(url)
+            raise sources.HttpClientError("connection interrupted")
+
+    monkeypatch.setattr(sources, "get_http_client", Offline)
+    monkeypatch.setattr(sources, "create_single_attempt_http_client", lambda: nullcontext(Offline()))
+    monkeypatch.setattr(sources, "fetch_news", lambda name, ctx:
+                        fetch_news(name, ctx) if name == "nyt" else other_news(name, ctx))
+    later = plugin._payload({}, NOW.replace(hour=20), allow_network=True, context=_context())["news"]
+    assert attempts == [sources.NEWS_FEEDS["nyt"]] * 2
+    assert later["nyt"]["state"] == "stale_cache" and later["dw"]["state"] == "live"
+    assert later["nyt"]["fetched_at"] == initial["fetched_at"]
+    expired = plugin._payload({}, NOW.replace(day=3, hour=20), allow_network=True, context=_context())["news"]
+    assert expired["nyt"]["state"] == "unavailable" and not expired["nyt"]["data"]
 
 
 def test_a_cache_only_redraw_never_touches_the_network(monkeypatch, tmp_path):

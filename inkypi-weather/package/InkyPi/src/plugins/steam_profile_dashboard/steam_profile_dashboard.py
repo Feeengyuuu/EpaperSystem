@@ -5,6 +5,8 @@ from plugins.steam_profile_dashboard.avatar_frame import next_avatar_frame
 from plugins.steam_profile_dashboard.game_assets import SteamGameAssets
 from plugins.base_plugin.base_plugin import BasePlugin
 from runtime.refresh_contracts import TaskCancelled
+from runtime.long_task_executor import current_instance_identity
+from runtime.source_diagnostics import record_presence
 from plugins.base_plugin.render_provenance import (
     SourceProvenance,
     attach_source_provenance,
@@ -144,6 +146,9 @@ class SteamProfileDashboard(BasePlugin):
         if not self._valid_snapshot(cache_entry, steam_id, now, exact_key=True):
             cache_entry = {}
         force_refresh = self._force_refresh_requested(settings)
+        if (settings.get("_presence_probe") is True and not force_refresh and
+                (not cache_entry or now - cache_entry["full_updated_at"] >= full_cache_minutes * 60)):
+            cache_entry = self._compatible_display_cache(cache_settings, dimensions, steam_id, theme_context) or {}
 
         if (
             not force_refresh
@@ -155,6 +160,7 @@ class SteamProfileDashboard(BasePlugin):
                 full_cache_minutes,
             )
         ):
+            record_presence(current_instance_identity(), cache_entry["status_updated_at"], "fresh_cache")
             image = self._cached_picture(cache_entry)
             if image is not None:
                 logger.info("Using cached Steam profile dashboard.")
@@ -181,7 +187,16 @@ class SteamProfileDashboard(BasePlugin):
                 force_refresh=force_refresh,
             )
             self._apply_friend_remarks(data, settings)
-            image = self._render_dashboard(data, dimensions, theme_context)
+            if data.get("refresh_mode") == "presence":
+                # Reuse the ordinary offline media renderer. Do not download new
+                # artwork, progress or game metadata in the final seconds of a turn.
+                image = self._render_saved_data(
+                    {"data": data, "status_updated_at": data["_status_updated_at"],
+                     "full_updated_at": data["_full_updated_at"]},
+                    settings, dimensions, theme_context, fresh=True,
+                )
+            else:
+                image = self._render_dashboard(data, dimensions, theme_context)
             image_path = self._cache_image_path(cache_key)
             os.makedirs(os.path.dirname(image_path), exist_ok=True)
             atomic_write_image(image_path, image)
@@ -194,7 +209,8 @@ class SteamProfileDashboard(BasePlugin):
                 "persona": data.get("profile", {}).get("personaname", ""),
                 "data": self._json_safe(data),
             })
-            self._write_steam_profile_context(data, now)
+            self._write_steam_profile_context(data, data.get("_status_updated_at", now))
+            record_presence(current_instance_identity(), data.get("_status_updated_at", now))
             provenance = (
                 SourceProvenance.FRESH_CACHE
                 if data.get("refresh_mode") == "cache"
@@ -205,13 +221,18 @@ class SteamProfileDashboard(BasePlugin):
             raise
         except Exception as e:
             safe_error = redact_sensitive_text(e)
-            logger.error("Steam Profile Dashboard failed: %s", safe_error)
+            record_presence(current_instance_identity(), None, "unavailable")
+            if settings.get("_presence_probe") is True:
+                logger.warning("Steam presence unavailable before rotation (%s)", type(e).__name__)
+            else:
+                logger.error("Steam Profile Dashboard failed: %s", safe_error)
             # The last successful sample may be under the opposite theme, while
             # today's target theme still has yesterday's picture or none at all.
             # Match owner and settings before recomposing with offline media.
             try:
                 saved = self._compatible_display_cache(cache_settings, dimensions, steam_id, theme_context)
                 if saved is not None:
+                    record_presence(current_instance_identity(), saved.get("status_updated_at"), "stale_cache")
                     return self._render_saved_data(saved, settings, dimensions, theme_context, fresh=False)
             except TaskCancelled:
                 raise
@@ -219,6 +240,7 @@ class SteamProfileDashboard(BasePlugin):
                 logger.warning("Could not redraw saved Steam profile (%s)", type(exc).__name__)
             image = self._cached_picture(cache_entry)
             if image is not None:
+                record_presence(current_instance_identity(), cache_entry.get("status_updated_at"), "stale_cache")
                 logger.warning("Using stale Steam profile dashboard cache.")
                 image.info["inkypi_skip_cache"] = True
                 return attach_source_provenance(
@@ -412,6 +434,12 @@ class SteamProfileDashboard(BasePlugin):
             and now - cache_entry.get("status_updated_at", 0) < status_cache_seconds
         )
 
+        if settings.get("_presence_probe") is True and not force_refresh:
+            if not full_is_fresh:
+                raise ValueError("No current Steam snapshot for a presence-only update")
+            if not status_is_fresh:
+                return self._presence_snapshot(api_key, steam_id, cache_entry, now)
+
         if force_refresh or not full_is_fresh:
             data = self._fetch_dashboard_data(
                 api_key, steam_id, settings,
@@ -501,6 +529,49 @@ class SteamProfileDashboard(BasePlugin):
             data["api_calls"] += progress_calls
 
         data["api_calls"] += self._enrich_localized_game_names(data)
+        return data
+
+    def _presence_snapshot(self, api_key, steam_id, entry, now):
+        """Refresh only public presence in one bounded batch, retaining the full sample age."""
+        # The potentially large game library is immutable for this narrow update.
+        data = dict(entry["data"])
+        if str(data["profile"].get("steamid")) != steam_id or not steam_id.isdigit():
+            raise ValueError("Unmatched Steam snapshot")
+        friends = data.get("friends") or []
+        ids = [str(row.get("steamid")) for row in friends if str(row.get("steamid")).isdigit()]
+        selected = [steam_id, *ids[:99]]
+        response = get_http_client().request_json(
+            "GET", STEAM_API_BASE + "/ISteamUser/GetPlayerSummaries/v2/",
+            params={"key": api_key, "format": "json", "steamids": ",".join(selected)},
+            timeout=5, max_bytes=512 * 1024,
+        )
+        players = {str(player.get("steamid")): player
+                   for player in response.data.get("response", {}).get("players", [])
+                   if isinstance(player, dict) and "personastate" in player}
+        profile = players.get(steam_id)
+        if profile is None:
+            raise ValueError("Steam did not return the requested presence")
+        if profile.get("gameid") != data["profile"].get("gameid"):
+            data["spotlight_game"] = self._spotlight_game(
+                profile, data.get("recent_games") or [], data.get("owned_games") or [],
+            )
+            data.update(game_progress={}, app_details={})
+        if friends:
+            # Missing players have unknown presence. Keep identities for a later
+            # poll without presenting old game/status values as newly observed.
+            updated = []
+            for row in friends:
+                current = players.get(str(row.get("steamid")))
+                if current is None:
+                    current = {k: v for k, v in row.items() if k not in ("personastate", "gameid", "gameextrainfo")}
+                updated.append(current)
+            data["friends"] = self._sort_friends(updated)
+            data["online_friend_count"] = sum(
+                int(row.get("personastate") or 0) != 0 for row in data["friends"]
+            )
+        data.update(profile=profile, api_calls=1, refresh_mode="presence",
+                    updated_at=datetime.fromtimestamp(now).strftime("%Y-%m-%d %H:%M"),
+                    _status_updated_at=now, _full_updated_at=entry["full_updated_at"])
         return data
 
     def _refresh_cached_friend_statuses(self, api_key, data):

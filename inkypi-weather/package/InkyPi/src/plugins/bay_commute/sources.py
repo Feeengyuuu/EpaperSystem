@@ -73,6 +73,10 @@ MAX_ROWS = 10000
 MAX_CACHED_ROADS = 500
 
 
+class MissingRoadTimestamp(ValueError):
+    """The file has no usable record timestamp."""
+
+
 def parse_time(value):
     try:
         result = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
@@ -240,7 +244,7 @@ def parse_roads_csv(text, routes, now, *, window_days=7):
             "lanes": _text(raw.get("lanesClosed"), 60),
         })
     if feed_rows and not source_times:
-        raise ValueError("Caltrans source timestamp is unavailable")
+        raise MissingRoadTimestamp("Caltrans source timestamp is unavailable")
     ordered = rank_roads(rows, now)
     return {"items": ordered[:MAX_CACHED_ROADS], "total": len(ordered),
             "source_updated_at": max(source_times).isoformat() if source_times else None,

@@ -62,6 +62,7 @@ class DueCandidate:
     is_displayed_instance: bool = False
     # Data of the page the rotation shows next: its first attempt goes before other data.
     precedes_display: bool = False
+    presence_probe: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,15 @@ def renderer_start_margin(
     defaults: tuple[float, float],
 ) -> tuple[bool, float, float]:
     """Use configured limits, allowing equality only for the minimum free RAM."""
+    minimum, ceiling = renderer_limits(min_available_mb, max_swap_percent, defaults=defaults)
+    available = _finite_metric(getattr(sample, "available_mb", None))
+    swap = _finite_metric(getattr(sample, "swap_percent", None))
+    allowed = available is not None and swap is not None and available >= minimum and swap < ceiling
+    return allowed, minimum, ceiling
+
+
+def renderer_limits(min_available_mb, max_swap_percent, *, defaults):
+    """Validate RAM and swap settings independently for both start and abort gates."""
     minimum = _finite_metric(min_available_mb)
     ceiling = _finite_metric(max_swap_percent)
     if minimum is None or minimum < 0:
@@ -130,10 +140,7 @@ def renderer_start_margin(
     if ceiling is None or not 0 <= ceiling <= 100:
         ceiling = defaults[1]
 
-    available = _finite_metric(getattr(sample, "available_mb", None))
-    swap = _finite_metric(getattr(sample, "swap_percent", None))
-    allowed = available is not None and swap is not None and available >= minimum and swap < ceiling
-    return allowed, minimum, ceiling
+    return minimum, ceiling
 
 
 def classify_resource_tier(

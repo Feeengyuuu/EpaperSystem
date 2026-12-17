@@ -12,7 +12,7 @@ from utils.app_utils import (
 from utils.content_fonts import CJK_PATH, LATIN_PATHS, content_font
 from utils.steam_font import private_path as steam_private_path
 from utils.atomic_file import atomic_write_json
-from utils.http_client import get_http_client
+from utils.http_client import HttpStatusError, get_http_client
 from utils.draw_utils import fit_text as fit_text_to_width
 from utils.image_badges import draw_image_badge
 from utils.safe_image import ImageLimits, safe_open_base64_image, safe_open_image
@@ -103,6 +103,7 @@ STUDIO_LOGO_SIZE = 96
 STUDIO_PAGE_BYTES = 512 * 1024
 STEAM_STORE_TIMEOUT = 20
 STEAM_STORE_METADATA_TTL = 6 * 3600
+STEAM_MISSING_COVER_TTL = 3600
 STEAM_PRIMARY_GAME_LANGUAGE = "schinese"
 STEAM_SECONDARY_GAME_LANGUAGE = "english"
 STEAMCHARTS_REQUESTS_PER_SECOND = 2
@@ -222,7 +223,13 @@ class _RateLimiter:
             self._next_request_at = now + self._interval
 
 
-# {(app id, language): (time.monotonic() it is due again, store details)}, newest last.
+class _MissingStoreCover(ValueError):
+    """Steam returned the page without any verified cover for the requested app."""
+
+
+# An explicit rejection in both regions is distinct from a transient empty result.
+_STORE_REJECTED = {}
+# Language None denotes an app with neither localized listing nor usable cover.
 _STORE_DETAILS = {}
 _STORE_DETAILS_LOCK = threading.Lock()
 steamcharts_rate_limiter = _RateLimiter(STEAMCHARTS_REQUESTS_PER_SECOND)
@@ -1380,8 +1387,11 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
             key = str(app_id).strip()
             if key not in details:
-                details[key] = (self._fetch_store_appdetails(app_id, STEAM_PRIMARY_GAME_LANGUAGE),
-                                self._fetch_store_appdetails(app_id, STEAM_SECONDARY_GAME_LANGUAGE))
+                if self._cached_store_details((key, None)) is not None:
+                    details[key] = ({}, {})
+                else:
+                    details[key] = (self._fetch_store_appdetails(app_id, STEAM_PRIMARY_GAME_LANGUAGE),
+                                    self._fetch_store_appdetails(app_id, STEAM_SECONDARY_GAME_LANGUAGE))
             primary, secondary = details[key]
             game["_metadata_checked"] = 2
             game["_metadata_missing"] = int(not primary) + int(not secondary)
@@ -1582,6 +1592,13 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         ))
         if image:
             return image
+        legacy = (STEAM_HEADER_URL.format(appid=app_id), STEAM_CAPSULE_URL.format(appid=app_id))
+        missing_key = (str(app_id).strip(), None)
+        if not primary and not secondary and self._cached_store_details(missing_key) is not None:
+            # The CDN has its own negative cache: transient download failures
+            # may recover sooner than the missing store listing.
+            return try_images(legacy)
+        page_missing = False
         try:
             urls = self._fetch_store_page_images(
                 str(app_id), int(time.monotonic() // STEAM_STORE_METADATA_TTL)
@@ -1591,10 +1608,16 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         except Exception as error:
             logger.debug("Steam store page unavailable for app %s: %s", app_id, error)
             urls = ()
-        image = try_images(urls) or try_images((STEAM_HEADER_URL.format(appid=app_id),
-                                                STEAM_CAPSULE_URL.format(appid=app_id)))
+            page_missing = isinstance(error, _MissingStoreCover) or (
+                isinstance(error, HttpStatusError) and error.status in (404, 410)
+            )
+        image = try_images(urls) or try_images(legacy)
         if not image:
             logger.warning("No usable Steam cover found for app %s", app_id)
+            # Hidden games can still have valid CDN art. Only cool down after
+            # both languages, both regions, the storefront and legacy art fail.
+            if page_missing and primary is _STORE_REJECTED and secondary is _STORE_REJECTED:
+                self._remember_store_details(missing_key, {}, STEAM_MISSING_COVER_TTL)
         return image
 
     @staticmethod
@@ -1619,8 +1642,22 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                         and f"/steam/apps/{appid}/" in parsed.path and url not in urls):
                     urls.append(url)
         if not urls:
-            raise ValueError(f"Steam page has no verified cover for app {appid}")
+            raise _MissingStoreCover(f"Steam page has no verified cover for app {appid}")
         return tuple(urls)
+
+    @staticmethod
+    def _cached_store_details(key):
+        with _STORE_DETAILS_LOCK:
+            kept = _STORE_DETAILS.get(key)
+        return kept[1] if kept and time.monotonic() < kept[0] else None
+
+    @staticmethod
+    def _remember_store_details(key, data, ttl):
+        with _STORE_DETAILS_LOCK:
+            _STORE_DETAILS.pop(key, None)
+            _STORE_DETAILS[key] = (time.monotonic() + ttl, data)
+            while len(_STORE_DETAILS) > STEAM_CAPSULE_CACHE_SIZE:
+                _STORE_DETAILS.pop(next(iter(_STORE_DETAILS)))
 
     @staticmethod
     def _fetch_store_appdetails(app_id, language):
@@ -1628,11 +1665,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         if not appid.isdigit():
             return {}
         key = (appid, language)
-        now = time.monotonic()
-        with _STORE_DETAILS_LOCK:
-            kept = _STORE_DETAILS.get(key)
-        if kept and now < kept[0]:
-            return kept[1]
+        kept = SteamCharts._cached_store_details(key)
+        if kept is not None:
+            return kept
         try:
             data = SteamCharts._request_store_appdetails(appid, language)
         except TaskCancelled:
@@ -1640,11 +1675,8 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         except Exception as e:
             logger.warning(f"Steam store appdetails unavailable for {appid} ({language}): {e}")
             return {}
-        with _STORE_DETAILS_LOCK:
-            _STORE_DETAILS.pop(key, None)
-            _STORE_DETAILS[key] = (now + SteamCharts._store_details_life(appid, language), data)
-            while len(_STORE_DETAILS) > STEAM_CAPSULE_CACHE_SIZE:
-                _STORE_DETAILS.pop(next(iter(_STORE_DETAILS)))
+        if data:
+            SteamCharts._remember_store_details(key, data, SteamCharts._store_details_life(appid, language))
         return data
 
     @staticmethod
@@ -1657,8 +1689,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
     @staticmethod
     def _request_store_appdetails(appid, language):
-        # Only a successful answer for this app is returned and kept: one transient or
-        # mismatched response must not pin missing metadata for the process lifetime.
+        # Transient or mismatched responses must not pin missing metadata.
         payload = get_http_client().request_json(
             "GET", STEAM_STORE_APPDETAILS,
             params={"appids": appid, "l": language}, timeout=STEAM_STORE_TIMEOUT,
@@ -1675,6 +1706,8 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 params={"appids": appid, "l": language, "cc": "cn"}, timeout=STEAM_STORE_TIMEOUT,
             ).data
             entry = payload.get(appid) if isinstance(payload, dict) else None
+            if isinstance(entry, dict) and entry.get("success") is False:
+                return _STORE_REJECTED
         data = entry.get("data") if isinstance(entry, dict) and entry.get("success") else None
         if not isinstance(data, dict) or not data:
             raise ValueError(f"Steam response has no successful data for app {appid}")

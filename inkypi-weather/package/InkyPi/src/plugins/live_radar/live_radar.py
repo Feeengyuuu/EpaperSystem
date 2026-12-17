@@ -849,43 +849,60 @@ class LiveRadar(BasePlugin):
     ):
         all_results = []
         for start in range(0, len(rooms), BATCH_LIMIT):
+            if self._status_budget_is_spent():
+                break
             chunk = rooms[start : start + BATCH_LIMIT]
-            if len(chunk) > 1 and self._batch_circuit_is_open(platform):
-                logger.info(
-                    "LiveRadar %s multi-room batch is cooling down; fetching rooms individually.",
-                    platform,
-                )
-                all_results.extend(
-                    self._fetch_statuses_individually(session, chunk, api_url, timeout, fetch_avatars)
-                )
-                continue
-            try:
-                all_results.extend(self._post_status_chunk(session, chunk, api_url, timeout, fetch_avatars))
-                if len(chunk) > 1:
-                    self._set_batch_circuit(platform, 0.0)
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning(
-                    "LiveRadar %s batch fetch failed; retrying individually: %s",
-                    platform,
-                    exc.__class__.__name__,
-                )
-                # Running out of this refresh's time says nothing about the batch request,
-                # so only a failure with time left makes the next refreshes ask room by room.
-                if len(chunk) > 1 and not self._status_budget_is_spent():
-                    self._set_batch_circuit(
-                        platform,
-                        self._batch_clock_now() + BATCH_FAILURE_COOLDOWN_SECONDS,
-                    )
-                all_results.extend(
-                    self._fetch_statuses_individually(session, chunk, api_url, timeout, fetch_avatars)
-                )
+            if len(chunk) == 1 or not self._batch_circuit_is_open(platform):
+                try:
+                    all_results.extend(self._post_status_chunk(session, chunk, api_url, timeout, fetch_avatars))
+                    if len(chunk) > 1:
+                        self._set_batch_circuit(platform, 0.0)
+                    continue
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    logger.warning("LiveRadar %s batch fetch failed: %s", platform, type(exc).__name__)
+                    # A spent local budget is not evidence that batching is broken.
+                    if self._status_budget_is_spent():
+                        break
+                    if len(chunk) > 1:
+                        self._set_batch_circuit(platform, self._batch_clock_now() + BATCH_FAILURE_COOLDOWN_SECONDS)
+                    if platform == "douyu" and (len(chunk) == 1 or self._rate_limited(exc)):
+                        break
+            if platform == "douyu":
+                all_results.extend(self._fetch_douyu_small_batches(session, rooms[start:], api_url, timeout, fetch_avatars))
+                break
+            all_results.extend(self._fetch_statuses_individually(session, chunk, api_url, timeout, fetch_avatars))
         results_by_key = self._results_by_key(all_results)
         return [
             results_by_key.get(self._room_key(room), self._missing_source_result(room))
             for room in rooms
         ]
+
+    @staticmethod
+    def _rate_limited(error):
+        return getattr(getattr(error, "response", None), "status_code", None) == 429
+
+    def _fetch_douyu_small_batches(self, session, rooms, api_url, timeout, fetch_avatars):
+        """Keep polling during a large-batch outage without a request per room."""
+        size = max(1, min(BATCH_LIMIT, len(rooms)) // 2)
+        results = []
+        failures = 0
+        for start in range(0, len(rooms), size):
+            if self._status_budget_is_spent():
+                break
+            try:
+                chunk = rooms[start : start + size]
+                results.extend(self._post_status_chunk(session, chunk, api_url, timeout, fetch_avatars))
+                failures = 0
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                failures += 1
+                logger.warning("LiveRadar douyu small batch failed: %s", type(exc).__name__)
+                if failures >= 2 or self._rate_limited(exc):
+                    break
+        return results
 
     def _attach_kick_thumbnails(self, session, results, timeout):
         """Replace live Kick snapshots with the thumbnail Kick itself publishes."""

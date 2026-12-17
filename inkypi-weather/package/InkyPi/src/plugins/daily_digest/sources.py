@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import feedparser
 
 from plugins.daily_ai_news.news_text import TRADITIONAL_PHRASE_REPLACEMENTS, TRADITIONAL_TO_SIMPLIFIED
-from utils.http_client import HttpClientError, get_http_client
+from utils.http_client import HttpClientError, create_single_attempt_http_client, get_http_client
 
 
 logger = logging.getLogger(__name__)
@@ -124,11 +124,11 @@ def _number(value):
     return number if number == number and abs(number) != float("inf") else None
 
 
-def _get(url, context, *, kind="json", max_bytes=JSON_MAX_BYTES, params=None, headers=None):
+def _get(url, context, *, kind="json", max_bytes=JSON_MAX_BYTES, params=None, headers=None, client=None):
     context.raise_if_cancelled()
     request = {"context": context, "timeout": REQUEST_TIMEOUT, "max_bytes": max_bytes, "params": params,
                "headers": {"User-Agent": USER_AGENT, **(headers or {})}}
-    client = get_http_client()
+    client = client if client is not None else get_http_client()
     if kind == "json":
         data = client.request_json("GET", url, **request).data
     elif kind == "text":
@@ -360,7 +360,20 @@ def normalize_news(content):
 
 
 def fetch_news(name, context):
-    return normalize_news(_get(NEWS_FEEDS[name], context, kind="bytes", max_bytes=FEED_MAX_BYTES))
+    url = NEWS_FEEDS[name]
+    try:
+        content = _get(url, context, kind="bytes", max_bytes=FEED_MAX_BYTES)
+    except HttpClientError as error:
+        # Only a transport failure warrants another connection. HTTP status,
+        # decoding and size errors are subclasses and go straight to SourceBook.
+        if name != "nyt" or type(error) is not HttpClientError:
+            raise
+        context.raise_if_cancelled()
+        if context.remaining_seconds() < 2:
+            raise
+        with create_single_attempt_http_client() as client:
+            content = _get(url, context, kind="bytes", max_bytes=FEED_MAX_BYTES, client=client)
+    return normalize_news(content)
 
 
 # --- EIA California gasoline -------------------------------------------------------------------

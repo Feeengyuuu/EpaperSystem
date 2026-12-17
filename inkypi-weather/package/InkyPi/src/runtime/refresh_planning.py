@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Mapping, Sequence
 
 from runtime.refresh_contracts import CommandSource, RefreshIntent
@@ -34,6 +34,7 @@ class RefreshPlan:
     background_live_refresh: bool = False
     theme_render_only: bool = False
     automatic_rotation: bool = False
+    presence_probe: bool = False
 
 
 @dataclass(frozen=True)
@@ -70,8 +71,39 @@ class DueCandidates:
     invalid_fields: tuple[tuple[str, tuple[str, ...]], ...]
 
 
+def _steam_presence_window(
+    item: InstanceDueInput, now: datetime, window: DisplayFreshness | None, remaining: float | None,
+    wakeups: list[datetime], ordinary: DueCandidate | None,
+) -> DueCandidate | None:
+    """One optional, status-only DATA turn. Never change backoff or the display lane."""
+    if (remaining is None or not item.has_cache or window is None
+            or not item.precedes_display or item.presentation_enabled
+            or item.instance.plugin_id != "steam_profile_dashboard"):
+        return ordinary
+    try:
+        ttl = max(30, min(3600, int(item.instance.settings.get("statusCacheSeconds", 60))))
+    except (TypeError, ValueError, OverflowError):
+        ttl = 60
+    if ttl >= window.window_seconds:
+        return ordinary
+    if remaining > 20:
+        wakeups.append(now + timedelta(seconds=remaining - 20))
+        return ordinary
+    if remaining < 10:
+        # Once the display deadline is too close, resume after this rotation.
+        return None
+    # The regular pass has already had a chance to populate the full snapshot.
+    # Evaluate through the usual interval, eligibility and next-retry gates.
+    probe = evaluate_data_due(item.instance, item.state, True, now,
+                              display_freshness=replace(window, window_seconds=ttl))
+    if probe.candidate is not None:
+        return replace(probe.candidate, presence_probe=True)
+    return None
+
+
 def collect_due_candidates(
     inputs: Sequence[InstanceDueInput], *, now: datetime, display_freshness: DisplayFreshness | None = None,
+    rotation_wait_seconds: float | None = None,
 ) -> DueCandidates:
     """Evaluate each immutable input without importing or invoking any plugin.
 
@@ -108,8 +140,12 @@ def collect_due_candidates(
             if presentation.candidate is not None:
                 presentations.append(presentation.candidate)
                 presentation_due = item.provider_presentation
-        if evaluation.candidate is not None and not presentation_due:
-            data.append(evaluation.candidate)
+        if not presentation_due:
+            candidate = _steam_presence_window(
+                item, now, display_freshness, rotation_wait_seconds, wakeups, evaluation.candidate,
+            )
+            if candidate is not None:
+                data.append(candidate)
     return DueCandidates(tuple(data), tuple(presentations), tuple(wakeups), tuple(invalid))
 
 
@@ -181,7 +217,8 @@ def plan_candidate(
             ),
             background_live_refresh=not candidate.requires_displayed_instance,
         )
-    return RefreshPlan(instance, CommandSource.BACKGROUND, RefreshIntent.DATA_REFRESH, 10)
+    return RefreshPlan(instance, CommandSource.BACKGROUND, RefreshIntent.DATA_REFRESH, 10,
+                       presence_probe=candidate.presence_probe)
 
 
 def plan_reserved_presentation(

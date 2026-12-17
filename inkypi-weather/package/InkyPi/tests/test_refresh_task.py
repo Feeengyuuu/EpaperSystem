@@ -91,7 +91,16 @@ from utils.image_utils import compute_image_hash
 from utils.theme_utils import EFFECTIVE_THEME_CONTEXT_INFO_KEY
 
 
-TEST_STATE_ROOT = Path(__file__).resolve().parents[4] / ".tmp" / "refresh_task_tests"
+# Several test modules import these helpers. Each release shard sets a unique
+# process TMPDIR; sibling shards must never discover and delete each other's
+# new state directories during fixture teardown.
+_PROJECT = Path(__file__).resolve().parents[4]
+_SHARD_TMP = Path(os.environ.get("TMPDIR") or ".").resolve()
+_RUNNER_TMP = Path(__file__).resolve().parents[1] / ".tmp" / "pytest"
+TEST_STATE_ROOT = (
+    _SHARD_TMP / "rt" if _SHARD_TMP.parent == _RUNNER_TMP and _SHARD_TMP.name.startswith("tmp-")
+    else _PROJECT / ".tmp" / "refresh_task_tests"
+)
 PLUGIN_SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "plugins"
 
 LIVE_PRESENTATION_REFERENCE_ROWS = (

@@ -509,23 +509,46 @@ def construction_strip(page, box):
     small.close()
 
 
+def _road_heading(page, source, now, shown, total):
+    stamp = parse_time(source.get("data", {}).get("source_updated_at"))
+    if source["state"] in {"stale_cache", "unavailable"}:
+        if source["state"] == "unavailable":
+            title = "暂不可用 · 封闭情况未知"
+        elif not stamp or (now - stamp).total_seconds() < -300:
+            title = "已过期 · 来源时间未知"
+        else:
+            minutes = max(0, int((now - stamp).total_seconds() // 60))
+            age = (f"{minutes // 1440} 天前" if minutes >= 1440 else
+                   f"{minutes // 60} 小时前" if minutes >= 60 else f"{minutes} 分钟前")
+            title = f"已过期  {stamp.astimezone(PACIFIC):%m/%d %H:%M} · {age}"
+        page.draw.rectangle((CONSTRUCTION_LEFT, 76, 482, 102), fill=page.palette["crimson"])
+        page.text((356, 82), title, 15, "paper", width=242, min_size=12, align="center")
+        return
+    left = CONSTRUCTION_LEFT
+    if stamp:
+        left += round(page.text((left, 81), f"来源 {stamp.astimezone(PACIFIC):%H:%M}", 13)) + 6
+    title_w = page.text((482, 83), f"重点 {shown} 项 / 共 {total} 项", 10, "muted", align="right", width=186)
+    construction_strip(page, (left, 77, round(482 - title_w) - 8, 101))
+
+
 def roads(page, payload, now):
     source = payload["roads"]
     ranked = rank_roads(source.get("data", {}).get("items", []), now)
     rows = select_roads(ranked, now, 3)
-    title = f"重点 {len(rows)} 项 / 共 {len(ranked)} 项"
-    if source.get("state") == "stale_cache":
-        title = "缓存 · " + title
-    title_w = page.text((482, 83), title, 10, "muted", align="right", width=186)
-    construction_strip(page, (CONSTRUCTION_LEFT, 77, round(482 - title_w) - 8, 101))
+    stale = source.get("state") == "stale_cache"
+    _road_heading(page, source, now, len(rows), len(ranked))
     raster = render_map(rows, size=(200, 320), night=page.mode == "night")
     page.image.paste(raster, (16, 111))
     page.image.info["bay_map_markers"] = raster.info.get("markers", [])
     raster.close()
-    page.text((16, 438), "编号对应右侧道路条目", 10, "muted", bold=False)
+    if stale:
+        page.text((16, 437), "仅供参考，请核实最新路况", 12, "ink")
+    elif rows:
+        page.text((16, 438), "编号对应右侧道路条目", 10, "muted", bold=False)
     if not rows:
         text = ("道路数据暂不可用" if source.get("state") == "unavailable" else
-                "过期缓存中暂无匹配项目" if source.get("state") == "stale_cache" else "所选路线暂无封闭记录")
+                "旧记录已隐藏" if source.get("rows_expired") else
+                "暂无可核实的封闭记录" if stale else "所选路线暂无封闭记录")
         page.text((232, 144), text, 17, width=250)
         page.text((232, 184), " / ".join(payload["routes"]), 13, "muted", width=250)
         page.text((232, 216), f"关注未来 {payload.get('window_days', 7)} 天", 13, "muted", width=250)
@@ -535,9 +558,9 @@ def roads(page, payload, now):
         page.shield(row["route"], 230, y)
         _place_title(page, row, y)
         draw_marker(page.draw, 474, y + 11, index + 1, 8, font(11, "number"))
-        state = road_state(row, now)
+        state = "unverified" if stale else road_state(row, now)
         color = "orange" if state == "active" else "planned"
-        label = labels[state]
+        label = "待确认" if stale else labels[state]
         width = round(page.draw.textlength(label, font=font(11))) + 30
         page.draw.rectangle((276, y + 27, 276 + width, y + 46),
                             fill=page.palette["soft" if state == "active" else "pale"],
@@ -563,7 +586,8 @@ def roads(page, payload, now):
         start, end = parse_time(row.get("start")), parse_time(row.get("end"))
         start_label = start.astimezone(PACIFIC).strftime("%m/%d %H:%M") if start else "未报"
         end_label = "时间未定" if row.get("indefinite") or not end else end.astimezone(PACIFIC).strftime("%m/%d %H:%M")
-        for offset, label, value in ((77, "开始", start_label), (96, "结束", end_label)):
+        for offset, label, value in ((77, "原定" if stale else "开始", start_label),
+                                     (96, "至" if stale else "结束", end_label)):
             page.text((232, y + offset), label, 9, "muted", bold=False)
             page.text((263, y + offset - 1), value, 11, "orange" if label == "结束" and state == "active" else "ink",
                       role="number", bold=False, width=102)

@@ -104,6 +104,48 @@ def test_store_metadata_failure_is_retried_on_next_refresh(monkeypatch, first):
     assert len(calls) == (3 if first == "unsuccessful" else 2)
 
 
+@pytest.mark.parametrize("failure", ["absent", "transport", "page_timeout", "cdn_available", "cdn_recovered"])
+def test_only_confirmed_missing_listing_and_cover_use_a_short_negative_cache(monkeypatch, failure):
+    now = [0.0]
+    calls = []
+    plugin = SteamCharts({"id": "steam_charts"})
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(plugin, "_attach_studio_logos", lambda games: None)
+
+    class Client:
+        def request_json(self, *args, params, **kwargs):
+            calls.append((params["l"], params.get("cc")))
+            if failure == "transport" and params["l"] == "english" and not now[0]:
+                raise TimeoutError
+            entry = {"success": True, "data": {"name": "Recovered"}} if now[0] else {"success": False}
+            return SimpleNamespace(data={"8770": entry})
+
+        def request_text(self, *args, **kwargs):
+            calls.append("page")
+            if failure == "page_timeout":
+                raise TimeoutError
+            return SimpleNamespace(data="<html></html>")
+
+    def image(url):
+        calls.append(url)
+        available = failure == "cdn_available" or (failure == "cdn_recovered" and calls.count(url) > 1)
+        return "data:image/png;base64,header" if available else ""
+
+    monkeypatch.setattr(module, "get_http_client", Client)
+    monkeypatch.setattr(plugin, "_image_url_to_data_uri", image)
+    for refresh in range(2):
+        games = [{"app_id": 8770, "name": "Chart name"}]
+        plugin._apply_store_metadata(games)
+        assert games[0]["name"] == "Chart name" and games[0]["_metadata_missing"] == 2
+        assert bool(games[0]["image"]) == (failure == "cdn_available" or (failure == "cdn_recovered" and refresh == 1))
+    assert calls.count("page") == (1 if failure in ("absent", "cdn_recovered") else 2)
+    assert calls.count(("schinese", "cn")) == calls.count("page")
+    assert calls.count(("english", None)) == calls.count("page")
+    now[0] += module.STEAM_MISSING_COVER_TTL + 1
+    plugin._apply_store_metadata(games)
+    assert games[0]["name"] == "Recovered"
+
+
 def test_default_region_metadata_success_needs_no_fallback(monkeypatch):
     calls = []
 
