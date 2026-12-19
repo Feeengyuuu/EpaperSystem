@@ -1,9 +1,13 @@
 """The live overview page: Steam-wide totals over two boards of five games each.
 
 Drawn natively (no browser): a header with the wordmark and Steam's users online and in
-game, then trending games (24-hour movers) and the most played, each row with the store
-header art, names, genres and developer, price or release, the all-time peak and 30-day
+game, then trending games (SteamCharts' 24-hour movers) and the most played, each row with the
+store header art, names, genres and developer, price or release, the all-time peak and 30-day
 average, and the player count over its own trend line.
+
+Every figure says what it measures: a mover's gain is its players now over its average in the
+week before (both printed, the average dashed on its line), a peak names its span, and a chip
+from Steam's own chart names that chart.
 """
 
 from __future__ import annotations
@@ -208,7 +212,11 @@ class LiveOverviewMixin:
             text_left = min(text_left, 788 - width)
 
         number_font = self._font(19, "bold")
-        blocks = [(key, label, icon, fallback, 24 + max(draw.textlength(wan(totals[key]), font=number_font), 70))
+        # Each total over the highest it stood in the 48 hours the line beside it shows.
+        peaks = {key: f"48h 峰值 {wan(totals.get(key + '_peak'))}" for key in ("online", "ingame")}
+        blocks = [(key, label, icon, fallback,
+                   24 + max(draw.textlength(wan(totals[key]), font=number_font),
+                            draw.textlength(peaks[key], font=self._font(10)), 70))
                   for key, label, icon, fallback in (("online", "在线", "users", "users"),
                                                      ("ingame", "游戏中", "ingame", "gamepad")) if key in totals]
         # The totals sit just left of the source and refresh time; the 48-hour line takes the space before them.
@@ -227,8 +235,7 @@ class LiveOverviewMixin:
             self._overview_icon(image, draw, icon, fallback, (x, 10), 18, colors["blue"], colors)
             draw.text((x + 24, 7), label, font=self._font(11), fill=colors["muted"])
             draw.text((x + 24, 21), wan(totals[key]), font=number_font, fill=colors["ink"])
-            peak = f"峰值 {wan(totals.get(key + '_peak'))}"
-            draw.text((x + 24, 42), peak, font=self._font(10), fill=colors["muted"])
+            draw.text((x + 24, 42), peaks[key], font=self._font(10), fill=colors["muted"])
             x += width + 18
         draw.line((12, HEADER_H, 788, HEADER_H), fill=colors["ink"], width=2)
 
@@ -239,8 +246,7 @@ class LiveOverviewMixin:
         icon, fallback, colour = ("trending", "fire", colors["up"]) if trending else ("live", "pulse", colors["blue"])
         self._overview_icon(image, draw, icon, fallback, (left, SECTION_TOP + 2), 20, colour, colors)
         draw.text((left + 26, SECTION_TOP), title, font=self._font(16, "bold"), fill=colors["ink"])
-        weekly = any(game.get("rank_move_weekly") for game in group.get("games") or [])
-        note = "24 小时涨幅" if trending else ("当前 / 24h 峰值 ‧ 周榜升降" if weekly else "当前 / 24h 峰值")
+        note = self._overview_note(group.get("games") or [], trending)
         draw.text((right - draw.textlength(note, font=self._font(10)), SECTION_TOP + 5), note,
                   font=self._font(10), fill=colors["muted"])
         games = (group.get("games") or [])[:5]
@@ -255,6 +261,16 @@ class LiveOverviewMixin:
             if index < len(games) - 1:
                 for x in range(left, right, 4):
                     draw.point((x, int(top + row_h - 2)), fill=colors["rule"])
+
+    @staticmethod
+    def _overview_note(games, trending):
+        """What the board's figures measure, beside its title: the base of the movers' gain and the
+        span of the rows' lines, and whose chart the chips on the art quote."""
+        if trending:
+            based = any(_week_base(game) for game in games)
+            return "当前在线 较前 7 天均值 ‧ 走势 48h" if based else "SteamCharts 24 小时涨幅 ‧ 走势 48h"
+        weekly = any(game.get("rank_move_weekly") and game.get("rank_move") for game in games)
+        return "走势 30 天 ‧ 角标：Steam 日活榜较上周" if weekly else "走势 30 天"
 
     def _overview_row(self, image, draw, box, game, trending, colors):
         left, top, right, bottom = box
@@ -292,7 +308,10 @@ class LiveOverviewMixin:
                 facts_x += self._overview_studio_logo(image, (text_x, top + 23), studio, colors) + 6
             draw.text((facts_x, top + 24), self._overview_clip(draw, facts, self._font(10), text_right - facts_x),
                       font=self._font(10), fill=colors["muted"])
-        self._overview_detail_line(image, draw, (text_x, detail_y, text_right), game, store, trending, colors)
+        # A top game's record and average run up to its trend line; a mover's price stops short of
+        # the two counts under its chip.
+        detail_right = text_right if trending else right - METRIC_W - 2
+        self._overview_detail_line(image, draw, (text_x, detail_y, detail_right), game, store, trending, colors)
 
     @staticmethod
     def _overview_studio_logo(image, xy, logo, colors):
@@ -355,10 +374,14 @@ class LiveOverviewMixin:
         chip_x = x + 3
         if move == "new" or (isinstance(move, int) and move):
             font = self._font(9, "bold")
-            # A move on Steam's own weekly chart says so.
-            prefix = "周" if game.get("rank_move_weekly") else ""
+            # A move on Steam's own chart (by daily players, against last week) names the chart and
+            # the place there, which is not the place on this board.
+            weekly = bool(game.get("rank_move_weekly"))
+            place = game.get("steam_rank")
+            prefix = (f"日活第{place}" if isinstance(place, int) and place > 0 and move != "new" else "日活榜") \
+                if weekly else ""
             if move == "new":
-                label, fill, arrow = "NEW", colors["gold"], None
+                label, fill, arrow = "新进" if weekly else "新上榜", colors["gold"], None
             else:
                 label, fill, arrow = str(abs(move)), colors["up"] if move > 0 else colors["down"], move > 0
             prefix_w = draw.textlength(prefix, font=font) + 2 if prefix else 0
@@ -398,8 +421,9 @@ class LiveOverviewMixin:
     def _overview_metric(self, draw, box, game, trending, colors):
         """The row's figure and its trend line; returns how wide the figure stands at the top.
 
-        A mover's figure is its 24-hour gain (on a solid chip), its players below; a top game's is
-        its players now, with how far that is up today's peak as a bar and its 30-day line."""
+        A mover's figure is its gain (on a solid chip) over the two counts it compares, the week
+        before's average and the players now; a top game's is its players now, with how far that
+        is up the last 24 hours' peak as a bar and its 30-day line."""
         left, top, right, bottom = box
         top = int(top)
         current = game.get("current_players")
@@ -413,22 +437,28 @@ class LiveOverviewMixin:
             colour = colors["up"] if change >= 0 else colors["down"]
             draw.rounded_rectangle((right - chip_w, top + 2, right, top + 23), radius=6, fill=colour)
             draw.text((right - chip_w + 7, top + 3), text, font=chip_font, fill=colors["paper"])
-            players = f"{number} 在线"
+            # The two counts the gain compares, the average first in the shortest form that fits.
+            base = _week_base(game)
+            forms = [f"{number} 在线"]
+            if base and isinstance(current, (int, float)):
+                forms = [f"周均 {base:,} → {number} 人", f"周均 {wan(base)} → {number} 人",
+                         f"周均 {wan(base)}→{number} 人", f"周均 {wan(base)} → {wan(current)} 人",
+                         f"周均 {wan(base)}→{wan(current)} 人"] + forms
+            players = next((form for form in forms if draw.textlength(form, font=self._font(10)) <= METRIC_W),
+                           forms[-1])
             draw.text((right - draw.textlength(players, font=self._font(10)), top + 26), players, font=self._font(10),
                       fill=colors["ink"])
             if len(spark) > 1:
-                base = game.get("spark_base")
-                rising = spark[-1] >= (base if isinstance(base, (int, float)) else spark[0])
-                self._overview_spark(draw, (right - METRIC_W, top + 42, right, bottom - 6), spark,
-                                     colors["up"] if rising else colors["down"], colors,
-                                     base=base if isinstance(base, (int, float)) else None)
+                # The line wears the chip's colour, over a dashed line at the average it is measured from.
+                self._overview_spark(draw, (right - METRIC_W, top + 42, right, bottom - 6), spark, colour, colors,
+                                     base=base)
             return chip_w
         number_font = self._font(18, "bold")
         width = draw.textlength(number, font=number_font)
         draw.text((right - width, top + 1), number, font=number_font, fill=colors["ink"])
         peak = game.get("peak_24h")
         if not trending and isinstance(peak, (int, float)) and peak > 0:
-            label = f"峰值 {peak:,}"
+            label = f"24h 峰值 {peak:,}"
             draw.text((right - draw.textlength(label, font=self._font(10)), top + 30), label, font=self._font(10),
                       fill=colors["muted"])
             # How far today's peak the players now are, right under the count.
@@ -475,9 +505,10 @@ class LiveOverviewMixin:
             text_y = y + 4
             reviews = store.get("recommendations")
             parts = [("reviews", "ok", f"{wan(reviews)} 评测", colors["ink"])] if isinstance(reviews, int) and reviews else []
-            # A new game's achievement count says how much there is to it; it goes before the reviews.
+            # How many reviewed it says how big the game is, so it comes first; the achievement
+            # count follows while its word fits too.
             if store.get("achievements"):
-                parts.insert(0, ("achievements", "star", f"{store['achievements']} 成就", colors["ink"]))
+                parts.append(("achievements", "star", f"{store['achievements']} 成就", colors["ink"]))
         else:
             parts = []
             peak = game.get("peak_all")
@@ -485,11 +516,12 @@ class LiveOverviewMixin:
             if isinstance(peak, (int, float)):
                 when = datetime.fromtimestamp(game["peak_all_ts"] / 1000, timezone.utc).strftime("%y/%m") \
                     if game.get("peak_all_ts") else ""
-                record = f"{wan(peak)} {when}".strip()
-                # The record's month gives way before the month's average does.
-                if isinstance(average, (int, float)) and \
-                        x + 15 + draw.textlength(f"{record}  月均 {wan(average)}", font=font) + 10 > right:
-                    record = wan(peak)
+                # The all-time record says so, apart from the 24-hour peak beside it; its month,
+                # then its word, give way before the month's average does.
+                rest = draw.textlength(f"月均 {wan(average)}", font=font) + 10 if isinstance(average, (int, float)) else 0
+                records = [f"历史 {wan(peak)} {when}".strip(), f"历史 {wan(peak)}", wan(peak)]
+                record = next((form for form in records
+                               if x + 15 + draw.textlength(form, font=font) + rest <= right), records[-1])
                 parts.append(("peak", "trophy", record, colors["gold"]))
             if isinstance(average, (int, float)):
                 parts.append((None, None, f"月均 {wan(average)}", colors["ink"]))
@@ -497,8 +529,9 @@ class LiveOverviewMixin:
                 parts.append(("achievements", "star", f"{store['achievements']} 成就", colors["ink"]))
         for name, fallback, text, colour in parts:
             text_w = draw.textlength(text, font=font) + (15 if name else 0)
-            # Behind a large price the achievement count keeps its figure and drops its word.
-            if x + text_w > right and name == "achievements":
+            # Behind a large price the review count keeps its figure by its thumb and drops its
+            # word; an achievement count without its word would read as a rating, so it goes whole.
+            if x + text_w > right and name == "reviews":
                 text = text.split()[0]
                 text_w = draw.textlength(text, font=font) + 15
             if x + text_w > right:
@@ -541,6 +574,12 @@ class LiveOverviewMixin:
 
     @staticmethod
     def _overview_change(game):
+        """A mover's gain in percent: its players now over its average in the week before the last
+        24 hours, the two counts its row prints. Without that average (a new release, a chart
+        that failed) it is SteamCharts' own figure, which is measured over other spans."""
+        base, current = _week_base(game), game.get("current_players")
+        if base and isinstance(current, (int, float)) and not isinstance(current, bool):
+            return (current / base - 1) * 100
         text = str(game.get("change_24h_fmt") or "").replace(",", "").replace("%", "").strip()
         try:
             return float(text)
@@ -557,6 +596,12 @@ class LiveOverviewMixin:
             text = text[:-1]
         return text.rstrip() + "…" if text else ""
 
+
+
+def _week_base(game):
+    """The game's average players in the week before its last 24 hours, or None without one."""
+    base = game.get("avg_week")
+    return base if isinstance(base, (int, float)) and not isinstance(base, bool) and base > 0 else None
 
 
 def _on_page(mark, paper, ink):

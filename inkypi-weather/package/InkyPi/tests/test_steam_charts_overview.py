@@ -34,9 +34,31 @@ def test_chart_stats_add_day_and_all_time_peaks_month_average_and_a_trend(monkey
     assert line["peak_24h"] == 1230 and line["peak_all"] == 99_999
     assert line["peak_all_ts"] == data[100][0]
     assert 1000 < line["avg_30d"] < 1230
+    # The week before the last 24 hours, here every hour of the daily cycle seven times over.
+    assert line["avg_week"] == daily["avg_week"] == 1115
     assert 2 <= len(line["spark"]) <= 40
     # The 30-day window becomes one value per day: that day's peak.
     assert len(daily["spark"]) in (30, 31) and set(daily["spark"]) == {1230}
+
+
+def test_a_game_without_a_week_of_counts_before_its_last_day_has_no_week_average(monkeypatch):
+    plugin = _plugin()
+    start = 1_700_000_000_000
+    monkeypatch.setattr("plugins.steam_charts.steam_charts.steamcharts_rate_limiter.wait", lambda: None)
+
+    def week_average(data):
+        monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client", lambda: type(
+            "C", (), {"request_json": lambda self, *a, **k: type("R", (), {"data": data})()})())
+        return plugin._fetch_chart_stats(1, sparkline_hours=48)["avg_week"]
+
+    # Three days out: the days before the last one are too few to stand for a week.
+    assert week_average([[start + hour * HOUR, 500] for hour in range(24 * 3)]) is None
+    # A gap in the record is written as 0 players; it is left out rather than averaged in.
+    week = [[start + hour * HOUR, 0 if hour % 10 == 0 else 400] for hour in range(24 * 9)]
+    assert week_average(week) == 400
+    # The surge of the last 24 hours is what is measured, so it is not part of the base.
+    surge = [[start + hour * HOUR, 300 if hour < 24 * 8 else 9000] for hour in range(24 * 9)]
+    assert week_average(surge) == 300
 
 
 def test_store_facts_pick_genres_developer_price_release_and_reviews():
@@ -78,9 +100,71 @@ def test_counts_read_in_wan_and_yi():
     assert overview_page.wan(876) == "876" and overview_page.wan(None) == "--"
 
 
-def test_trending_chip_shows_steamcharts_own_gain():
-    assert overview_page.LiveOverviewMixin._overview_change({"change_24h_fmt": "+1,424.3%", "change_24h": -11.8}) == 1424.3
-    assert overview_page.LiveOverviewMixin._overview_change({"change_24h_fmt": "--", "change_24h": 5.0}) == 5.0
+def test_a_movers_gain_is_its_players_now_over_the_week_before():
+    change = overview_page.LiveOverviewMixin._overview_change
+    # 3,914 players against an average of 332: the two counts the row prints.
+    assert round(change({"current_players": 3914, "avg_week": 332, "change_24h_fmt": "+647.1%"})) == 1079
+    assert round(change({"current_players": 313, "avg_week": 626, "change_24h_fmt": "+513.2%"})) == -50
+    # Without that average (a new release) it is SteamCharts' own figure.
+    assert change({"current_players": 3914, "avg_week": None, "change_24h_fmt": "+1,424.3%", "change_24h": -11.8}) == 1424.3
+    assert change({"current_players": 3914, "avg_week": 0, "change_24h_fmt": "+12.5%"}) == 12.5
+    assert change({"change_24h_fmt": "--", "change_24h": 5.0}) == 5.0
+
+
+def test_the_movers_board_ranks_by_the_gain_it_shows(monkeypatch):
+    plugin = _plugin()
+    games = {"steamcharts_top_games": [], "steamcharts_trending": [
+        {"rank": 1, "app_id": 1, "name": "Faded", "current_players": 313, "avg_week": 151, "change_24h_fmt": "+647%"},
+        {"rank": 2, "app_id": 2, "name": "New", "current_players": 900, "avg_week": None, "change_24h_fmt": "+610%"},
+        {"rank": 3, "app_id": 3, "name": "Surging", "current_players": 25_055, "avg_week": 2118,
+         "change_24h_fmt": "+513%"}]}
+    monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [dict(game) for game in games[source]])
+    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
+    monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
+    monkeypatch.setattr(plugin, "_steam_weekly_ranks", lambda: {})
+
+    movers = plugin._fetch_combined_chart_groups(5, show_images=False)[0]["games"]
+
+    # +1,083%, then SteamCharts' +610% for the game with no week behind it, then +107%.
+    assert [(game["name"], game["rank"]) for game in movers] == [("Surging", 1), ("New", 2), ("Faded", 3)]
+
+
+def test_a_mover_prints_the_two_counts_its_gain_compares(monkeypatch):
+    plugin = _plugin()
+    drawn = []
+    original = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text",
+                        lambda self, xy, text, *args, **kwargs: drawn.append((str(text), xy)) or original(
+                            self, xy, text, *args, **kwargs))
+    lines = []
+    spark = plugin._overview_spark
+    monkeypatch.setattr(plugin, "_overview_spark",
+                        lambda draw, box, values, colour, colors, **options: lines.append((colour, options)) or spark(
+                            draw, box, values, colour, colors, **options))
+    games = [{"rank": 1, "name": "人中之龙 极", "current_players": 3914, "avg_week": 332, "change_24h_fmt": "+647.1%",
+              "spark": [300, 900, 3914], "spark_base": 2271},
+             {"rank": 2, "name": "Big", "current_players": 1_250_055, "avg_week": 121_180, "spark": [1, 2, 3]},
+             {"rank": 3, "name": "Faded", "current_players": 313, "avg_week": 626, "spark": [5, 9, 3]},
+             {"rank": 4, "name": "New", "current_players": 900, "change_24h_fmt": "+610.5%", "spark": [1, 2, 9]}]
+
+    plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": games}], {}, {"mode": "day"}, "")
+
+    texts = [text for text, _xy in drawn]
+    assert {"+1,079%", "周均 332 → 3,914 人", "-50.0%", "周均 626 → 313 人", "+610%", "900 在线"} <= set(texts)
+    assert "当前在线 较前 7 天均值 ‧ 走势 48h" in texts
+    # A pair too long for the column shortens the average, and stays inside the column.
+    pairs = {"周均 332 → 3,914 人", "周均 626 → 313 人", "周均 12.1万→125.0万 人"}
+    assert pairs <= set(texts)
+    assert all(394 - overview_page.METRIC_W <= xy[0] < 394 for text, xy in drawn if text in pairs)
+    # Each line wears its chip's colour over a dashed line at the week's average (not the count 24
+    # hours back); the row without an average has no such line.
+    accents = overview_page.ACCENTS["day"]
+    assert [(colour, options.get("base")) for colour, options in lines] == [
+        (accents["up"], 332), (accents["up"], 121_180), (accents["down"], 626), (accents["up"], None)]
+    # With no week average on the board, its note names the figure's source instead.
+    drawn.clear()
+    plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": games[3:]}], {}, {"mode": "day"}, "")
+    assert "SteamCharts 24 小时涨幅 ‧ 走势 48h" in [text for text, _xy in drawn]
 
 
 def test_every_overview_icon_is_a_generated_badge_with_its_provenance():
@@ -148,11 +232,12 @@ def test_overview_draws_both_boards_with_totals_and_store_facts(monkeypatch):
     image = plugin._render_live_overview((800, 480), [trending, top], totals, {"mode": "night"}, "刷新时间 10/23 10:51")
 
     assert image.size == (800, 480) and image.getpixel((5, 5)) == (0, 0, 0)
-    assert {"3563万", "5,979 在线", "+320%", "1,146,659", "峰值 1,274,983", "Valve · 动作 / 免费开玩"} <= set(drawn)
+    assert {"3563万", "5,979 在线", "+320%", "1,146,659", "Valve · 动作 / 免费开玩"} <= set(drawn)
+    # Each peak names its span: the header's 48 hours, a row's last 24, and the all-time record.
+    assert {"48h 峰值 4012万", "24h 峰值 1,274,983", "历史 181.8万", "走势 30 天"} <= set(drawn)
     # Steam's own discount block, then the price (its dollar sign drawn apart in green); the
     # record and the month's average.
     assert {"-20%", "$", "15.99", "月均 80.8万"} <= set(drawn)
-    assert any(text.startswith("181.8万") for text in drawn)
 
 
 def test_a_top_games_daily_line_ends_on_the_past_day_not_the_new_utc_day():
@@ -440,16 +525,31 @@ def test_rows_wear_metacritic_on_the_art_a_weekly_move_and_the_achievement_count
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
     trending = {"table_variant": "trending", "games": [
         {"rank": 1, "name": "Leaf it Alone", "current_players": 5002, "change_24h_fmt": "+164%", "spark": [1, 2, 5],
-         "store": {"developer": "Eternity", "price": "$2.99", "discount": 50, "achievements": 54, "metacritic": 81}}]}
+         "rank_move": "new",
+         "store": {"developer": "Eternity", "price": "$1.99", "discount": 90, "achievements": 54, "metacritic": 81,
+                   "recommendations": 1955}},
+        {"rank": 2, "name": "Free", "current_players": 800, "change_24h_fmt": "+90%", "spark": [1, 2, 5],
+         "store": {"price": "免费", "achievements": 77, "recommendations": 19_700}}]}
     top = {"table_variant": "top_games", "games": [
         {"rank": 1, "name": "Dota 2", "current_players": 423_683, "peak_24h": 697_106, "spark": [3, 2, 4],
-         "rank_move": -12, "rank_move_weekly": True, "store": {"developer": "Valve", "metacritic": 90}}]}
+         "rank_move": -12, "rank_move_weekly": True, "steam_rank": 59,
+         "store": {"developer": "Valve", "metacritic": 90}},
+        {"rank": 2, "name": "Fresh", "current_players": 300_000, "peak_24h": 310_000, "spark": [3, 2, 4],
+         "rank_move": "new", "rank_move_weekly": True, "steam_rank": 5, "store": {}},
+        {"rank": 3, "name": "Steady", "current_players": 200_000, "peak_24h": 210_000, "spark": [3, 2, 4],
+         "rank_move": 0, "rank_move_weekly": True, "steam_rank": 3, "store": {"achievements": 12}}]}
 
     image = plugin._render_live_overview((800, 480), [trending, top], {}, {"mode": "day"}, "")
 
-    assert {"MC 81", "MC 90", "周", "12", "当前 / 24h 峰值 ‧ 周榜升降"} <= set(drawn)
-    # Behind the large price a tight row keeps the achievement count's figure by its gold star.
-    assert "54 成就" in drawn or "54" in drawn
+    # A move on Steam's chart names that chart and the place there; an unmoved game has no chip.
+    assert {"MC 81", "MC 90", "日活第59", "12", "日活榜", "新进", "走势 30 天 ‧ 角标：Steam 日活榜较上周"} <= set(drawn)
+    assert "日活第3" not in drawn and "周" not in drawn
+    # New to this board is said in the board's own words, apart from a new release's tag.
+    assert "新上榜" in drawn and "NEW" not in drawn
+    # Behind the large price a tight row keeps the review count's figure by its thumb; an
+    # achievement count shows only with its word (a bare figure by a star reads as a rating).
+    assert "1,955" in drawn and "54" not in drawn and "54 成就" not in drawn
+    assert {"2.0万 评测", "12 成就"} <= set(drawn) and "77" not in drawn and "77 成就" not in drawn
     # The score sits on the art's top right corner in Metacritic's green.
     colours = {image.getpixel((x, y)) for x in range(90, 128) for y in range(97, 108)}
     assert overview_page.ACCENTS["day"]["up"] in colours

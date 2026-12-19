@@ -113,6 +113,11 @@ CHART_STATS_FILE = "chart_stats.json"
 CHART_STATS_TTL = 45 * 60
 # Figures past their use are dropped from the file after a day; it holds the newest of them.
 CHART_STATS_KEEP, CHART_STATS_MAX, CHART_STATS_BYTES = 24 * 3600, 64, 256 * 1024
+# The figures' layout: a new number bumps it, so figures kept without that number are worked out again.
+CHART_STATS_LAYOUT = 2
+# A mover's gain is its players now over its average in the WEEK_BASE_DAYS days before the last
+# 24 hours; with fewer hourly counts than this in those days (a new release) there is no such average.
+WEEK_BASE_DAYS, WEEK_BASE_MIN_POINTS = 7, 120
 SANS_FONT_FAMILIES = (
     "Microsoft YaHei",
     "\u5fae\u8f6f\u96c5\u9ed1",
@@ -354,11 +359,16 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         # Enrich them together while keeping every board's original row objects.
         self._apply_store_metadata([game for games in fetched for game in games], include_images=show_images)
         for group_config, games in zip(COMBINED_CHART_GROUPS, fetched):
+            # Ranked by the figure the row shows, so the board reads in order: the players now, or
+            # a mover's gain (a row without one keeps its place after those that have it).
             if group_config["table_variant"] == "top_games":
-                # Ranked by the count the row shows, so the board reads in order.
                 games.sort(key=lambda game: -(game.get("current_players") or 0))
-                for rank, game in enumerate(games, start=1):
-                    game["rank"] = rank
+            else:
+                gains = {id(game): self._overview_change(game) for game in games}
+                games.sort(key=lambda game: -gains[id(game)] if isinstance(gains[id(game)], (int, float))
+                           else float("inf"))
+            for rank, game in enumerate(games, start=1):
+                game["rank"] = rank
             groups.append({
                 "key": group_config["key"],
                 "title": group_config["title"],
@@ -1367,7 +1377,8 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             app_id = game["app_id"]
             stats = chart_data.get(app_id, {})
             game["sparkline_svg"] = stats.get("sparkline_svg")
-            for key in ("current_players", "change_24h", "peak_24h", "peak_all", "peak_all_ts", "avg_30d", "spark"):
+            for key in ("current_players", "change_24h", "peak_24h", "peak_all", "peak_all_ts", "avg_30d",
+                        "avg_week", "spark"):
                 game.setdefault(key, stats.get(key))
             if source == "steamcharts_trending" and "change_24h_fmt" not in game:
                 game["change_24h_fmt"] = self._format_change(stats.get("change_24h"))
@@ -1963,7 +1974,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
     @staticmethod
     def _chart_stats_key(app_id, sparkline_hours, include_change, sparkline_style):
-        return f"{app_id}:{sparkline_hours}:{int(bool(include_change))}:{sparkline_style}"
+        return f"{app_id}:{sparkline_hours}:{int(bool(include_change))}:{sparkline_style}:{CHART_STATS_LAYOUT}"
 
     @staticmethod
     def _read_chart_stats(path):
@@ -2047,14 +2058,17 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         cutoff_window_ms = latest_ts - sparkline_hours * 3600 * 1000
         cutoff_24h_ms = latest_ts - 24 * 3600 * 1000
         cutoff_month_ms = latest_ts - 30 * 24 * 3600 * 1000
+        cutoff_week_ms = cutoff_24h_ms - WEEK_BASE_DAYS * 24 * 3600 * 1000
 
         # The whole history comes with every chart (years of points), so one pass over it gathers
-        # the sparkline window, the point nearest 24 hours back, the day's and all-time peaks and
-        # the 30-day sum. Ties keep the earliest point.
+        # the sparkline window, the point nearest 24 hours back, the day's and all-time peaks, the
+        # 30-day sum and the sum of the week before the last 24 hours (a count of 0 there is a gap
+        # in the record, not an empty game). Ties keep the earliest point.
         recent_window = []
         target_24h = peak_all = None
         target_gap = day_peak = None
         month_sum = month_count = 0
+        week_sum = week_count = 0
         for point in data:
             timestamp, count = point[0], point[1]
             if timestamp >= cutoff_window_ms:
@@ -2069,6 +2083,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 month_count += 1
                 if timestamp >= cutoff_24h_ms and (day_peak is None or count > day_peak):
                     day_peak = count
+                if cutoff_week_ms <= timestamp < cutoff_24h_ms and count > 0:
+                    week_sum += count
+                    week_count += 1
 
         current_players = recent_window[-1][1] if recent_window else data[-1][1]
 
@@ -2089,6 +2106,8 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             "peak_all": peak_all[1],
             "peak_all_ts": peak_all[0],
             "avg_30d": round(month_sum / month_count) if month_count else None,
+            # What the game drew before its last day: the base a mover's gain is measured from.
+            "avg_week": round(week_sum / week_count) if week_count >= WEEK_BASE_MIN_POINTS else None,
             "spark": self._spark_values(recent_window, daily=sparkline_style == "bars"),
             # The count 24 hours before the newest point: the trend line's dashed baseline.
             "spark_base": day_ago,
