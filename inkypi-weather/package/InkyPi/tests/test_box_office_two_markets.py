@@ -224,8 +224,8 @@ def test_chips_and_totals_read_each_market_in_its_own_units():
                                                      ("calendar", "上映", "3天"))
     assert two_markets.america_chips(BoxOfficeMovie(rank=1, title="Unknown")) == (
         ("bars", "累计", "—"), ("seats", "影院", "—"), ("calendar", "上映", "—"))
-    assert two_markets.china_total(china) == "TOP5 合计占比 61.1%"
-    assert two_markets.america_total(america) == "TOP5 合计 $69.6M"
+    assert two_markets.china_total(china) == "内地 TOP5 占比 61.1%"
+    assert two_markets.america_total(america) == "北美 TOP5 $69.6M"
     assert two_markets.compact_money("$512,300") == "$512.3K"
     assert two_markets.compact_money("暂无") == "暂无"
 
@@ -484,3 +484,103 @@ def test_north_america_rows_show_their_rank_move_and_weekly_change(mode, monkeyp
     rose = image.crop((600, 456 - 54 + 30, 612, 456 - 54 + 42)).convert("RGB")
     assert colors["down"] in set(fell.get_flattened_data()) and colors["up"] in set(rose.get_flattened_data())
     assert "4" in texts
+
+
+def test_the_numbers_chart_carries_the_weekend_its_heading_names():
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    table = """<table><tr><th>Rank</th><th>Movie</th><th>Gross</th><th>Theaters</th><th>Total Gross</th><th>Days</th></tr>
+      <tr><td>1</td><td><a href='/movie/Zero-AD'>Zero A.D.</a></td><td>$14,436,128</td>
+      <td>3355</td><td>$14,436,128</td><td>3</td></tr></table>"""
+
+    dated = plugin._parse_the_numbers_chart(
+        "<title>The Numbers - Weekend Domestic Box Office Chart for December 11, 2026</title>" + table)[0]
+    undated = plugin._parse_the_numbers_chart("<h1>Daily Domestic Chart for Smarch 41, 2026</h1>" + table)[0]
+
+    assert dated.extra["chart_weekend"] == "2026-12-11"
+    assert plugin._the_numbers_weekend("<h1>Weekend Domestic Box Office December 11, 2026</h1>") == "2026-12-11"
+    assert plugin._the_numbers_weekend("<h1>Weekend Domestic Chart for Smarch 41, 2026</h1>") == ""
+    assert "chart_weekend" not in undated.extra
+    assert BoxOfficeMovie.from_dict(dated.to_dict()).extra["chart_weekend"] == "2026-12-11"
+
+
+@pytest.mark.parametrize("friday, label", [("2026-12-11", "12/11–13"), ("2026-10-30", "10/30–11/1"),
+                                           ("2027-01-01", "1/1–3"), ("not a date", ""), (None, "")])
+def test_the_north_america_weekend_reads_as_a_short_date_range(friday, label):
+    movies = america_movies()
+    if friday is not None:
+        movies[0].extra["chart_weekend"] = friday
+
+    assert two_markets.chart_weekend(snapshot(movies, "The Numbers")) == label
+    assert two_markets.chart_weekend(None) == ""
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_the_north_america_column_names_its_weekend_instead_of_the_day_it_was_read(mode, monkeypatch):
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    america = america_movies()
+    america[0].extra["chart_weekend"] = "2026-10-16"
+    drawn = _drawn_texts(monkeypatch)
+
+    two_markets.render_two_markets(plugin, (800, 480), snapshot(china_movies(), "中国电影票房"),
+                                   snapshot(america, "The Numbers"), {"_inkypi_theme": {"mode": mode}})
+
+    texts = [str(text) for _xy, text in drawn]
+    assert "北美 · 10/16–18 周末" in texts and "周末票房" in texts and "本期票房" not in texts
+    assert any(text.endswith("北美 The Numbers 周末 10/16–18") for text in texts)
+    assert not any("The Numbers 10/24" in text for text in texts)
+
+
+def test_a_chart_saved_without_its_weekend_keeps_the_old_wording(monkeypatch):
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    drawn = _drawn_texts(monkeypatch)
+
+    two_markets.render_two_markets(plugin, (800, 480), snapshot(china_movies(), "中国电影票房"),
+                                   snapshot(america_movies(), "The Numbers"), {"_inkypi_theme": {"mode": "day"}})
+
+    texts = [str(text) for _xy, text in drawn]
+    assert "北美 · 本期" in texts and "本期票房" in texts
+    assert any(text.endswith("北美 The Numbers 10/24") for text in texts)
+
+
+def _bar_fill(image, colour, left, top):
+    """How many pixels of a row's 84 px bar are in ``colour``, along its middle line."""
+    return sum(image.getpixel((x, top + 31)) == colour for x in range(left + 232, left + 232 + 84))
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_row_bars_compare_the_rows_with_each_other_under_a_runaway_first_place(mode):
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    china = china_movies()
+    for movie, share in zip(china, ("91.88%", "2.50%", "1.58%", "0.73%", "0.57%")):
+        movie.weekend_gross = share
+
+    image = two_markets.render_two_markets(plugin, (800, 480), snapshot(china, "中国电影票房"),
+                                           snapshot(america_movies(), "The Numbers"), {"_inkypi_theme": {"mode": mode}})
+
+    accent = two_markets.PALETTES[mode]["china"]["accent"]
+    fills = [_bar_fill(image, accent, 8, 240 + index * 54) for index in range(4)]
+    # The second film's bar is full and the rest follow their shares of it (63%, 29%, 23%).
+    assert fills[0] >= 80 and fills[0] > fills[1] > fills[2] > fills[3] >= 15
+    assert abs(fills[1] / fills[0] - 1.58 / 2.50) < 0.06
+    assert two_markets.row_scale("china", china[1:5]) == 2.5 and two_markets.row_scale("china", []) == 0
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_north_america_rows_give_the_gross_in_short_clear_of_the_running_total(mode, monkeypatch):
+    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
+    america = america_movies()
+    america[1].weekend_gross, america[1].total_gross = "$13,365,048", "$290,012,345"
+    drawn = []
+    original = two_markets.ImageDraw.ImageDraw.text
+
+    def capture(draw, xy, text, *args, **kwargs):
+        drawn.append((text, draw.textbbox(xy, text, font=kwargs.get("font"))))
+        return original(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(two_markets.ImageDraw.ImageDraw, "text", capture)
+    two_markets.render_two_markets(plugin, (800, 480), snapshot(china_movies(), "中国电影票房"),
+                                   snapshot(america, "The Numbers"), {"_inkypi_theme": {"mode": mode}})
+
+    boxes = dict(drawn)
+    assert "$13,365,048" not in boxes and "$30,775,377" in boxes  # the headliner keeps its full figure
+    assert boxes["$13.4M"][2] + 12 <= boxes["累计 $290.0M"][0]

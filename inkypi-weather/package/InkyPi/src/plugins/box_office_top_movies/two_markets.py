@@ -7,6 +7,7 @@ combines the two freshness verdicts and draws the page.
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from functools import lru_cache
 import logging
 import math
@@ -246,14 +247,34 @@ def rank_move(movie):
 
 def china_total(movies):
     shares = [share_value(movie.weekend_gross) for movie in movies]
-    return f"TOP{len(movies)} 合计占比 {sum(value for value in shares if value):.1f}%" if any(shares) else ""
+    return f"内地 TOP{len(movies)} 占比 {sum(value for value in shares if value):.1f}%" if any(shares) else ""
 
 
 def america_total(movies):
     grosses = [money_value(movie.weekend_gross) for movie in movies]
     if not any(grosses):
         return ""
-    return f"TOP{len(movies)} 合计 {compact_money('$' + str(sum(value for value in grosses if value)))}"
+    return f"北美 TOP{len(movies)} {compact_money('$' + str(sum(value for value in grosses if value)))}"
+
+
+def chart_weekend(snapshot):
+    """The North America chart's weekend as "12/11–13" ("12/30–1/1" across a month end), from the
+    Friday The Numbers dates it by; "" for a chart saved without that date."""
+    movies = snapshot.movies if snapshot is not None else []
+    try:
+        start = date.fromisoformat(str((movies[0].extra or {}).get("chart_weekend") or "")) if movies else None
+    except ValueError:
+        start = None
+    if start is None:
+        return ""
+    end = start + timedelta(days=2)
+    return f"{start.month}/{start.day}–{end.day if end.month == start.month else f'{end.month}/{end.day}'}"
+
+
+def row_scale(market, movies):
+    """What a full bar stands for in the rows under the headliner: the largest of their own
+    figures. Measured against the headliner, a runaway first place shrinks every bar to a dot."""
+    return max((_metric_value(market, movie) or 0 for movie in movies), default=0)
 
 
 @lru_cache(maxsize=64)
@@ -371,7 +392,10 @@ def _header_meta(plugin, china, america):
         china_when = f"北京时间 {_china_time(plugin, china):%m/%d %H:%M}"
         parts.append(f"{'旧数据 ' if china.stale else ''}内地 {china_when}")
     if america is not None:
-        parts.append(f"{'旧数据 ' if america.stale else ''}北美 {america.source_label} {america.generated_at:%m/%d}")
+        # The weekend the chart covers; a chart saved without it shows the day it was read.
+        weekend = chart_weekend(america)
+        when = f"周末 {weekend}" if weekend else f"{america.generated_at:%m/%d}"
+        parts.append(f"{'旧数据 ' if america.stale else ''}北美 {america.source_label} {when}")
     return " · ".join(parts)
 
 
@@ -388,10 +412,12 @@ def _draw_column(page, left, right, market, snapshot):
         page.text((left + 24, 240), f"{name}数据暂不可用，稍后自动重试", 14, colors["text"])
         return
     movies = snapshot.movies
-    _draw_hero(page, left, right, market, movies[0], movies[1] if len(movies) > 1 else None, stale=snapshot.stale)
-    leader = _metric_value(market, movies[0]) or 0
-    for index, movie in enumerate(movies[1:5]):
-        _draw_row(page, left, right, market, movie, 240 + index * 54, leader, first=index == 0)
+    _draw_hero(page, left, right, market, movies[0], movies[1] if len(movies) > 1 else None, stale=snapshot.stale,
+               weekend=chart_weekend(snapshot) if market == "america" else "")
+    rows = movies[1:5]
+    scale = row_scale(market, rows)
+    for index, movie in enumerate(rows):
+        _draw_row(page, left, right, market, movie, 240 + index * 54, scale, first=index == 0)
 
 
 def _draw_banner(page, left, right, market, snapshot=None):
@@ -419,7 +445,9 @@ def _draw_banner(page, left, right, market, snapshot=None):
         return
     paste_icon(page.canvas, "liberty", tile_centre, page.y(51), page.y(27), BANNER_TEXT, max_width=page.x(24),
                anchor="center")
-    title_end = left + 54 + page.text((left + 54, 51), "北美 · 本期", 18, BANNER_TEXT)
+    weekend = chart_weekend(snapshot)
+    title_end = left + 54 + page.text((left + 54, 51), f"北美 · {weekend} 周末" if weekend else "北美 · 本期", 18,
+                                      BANNER_TEXT)
     # The skyline ends at the banner's right margin and the caption stops short of it.
     skyline = paste_icon(page.canvas, "skyline", page.x(right - 10), page.y(54), page.y(24), BANNER_TEXT,
                          max_width=page.x(54), anchor="right")
@@ -436,7 +464,7 @@ def _banner_caption(page, start, end, caption):
             return
 
 
-def _draw_hero(page, left, right, market, movie, runner_up=None, *, stale=False):
+def _draw_hero(page, left, right, market, movie, runner_up=None, *, stale=False, weekend=""):
     colors = page.colors
     accent = colors[market]["accent"]
     page.poster(movie, left + 8, 88, 102, 146)
@@ -459,7 +487,7 @@ def _draw_hero(page, left, right, market, movie, runner_up=None, *, stale=False)
         used = page.text((x, 114), secondary, 12, _subtitle_color(colors, accent), max_width=width)
     _draw_caption(page, x + used, 114, width - used, caption, lead=" · " if used else "")
     day = "当日" if stale else "今日"
-    label = day + "占比" if market == "china" else "本期票房"
+    label = day + "占比" if market == "china" else "周末票房" if weekend else "本期票房"
     today = china_today_gross(movie) if market == "china" else None
     metric_width = 140 if today else width
     page.text((x, 133), label, 11, colors["text"])
@@ -551,7 +579,7 @@ def _metric_value(market, movie):
     return share_value(movie.weekend_gross) if market == "china" else money_value(movie.weekend_gross)
 
 
-def _draw_row(page, left, right, market, movie, top, leader, *, first):
+def _draw_row(page, left, right, market, movie, top, scale, *, first):
     colors = page.colors
     accent = colors[market]["accent"]
     if not first:
@@ -572,9 +600,11 @@ def _draw_row(page, left, right, market, movie, top, leader, *, first):
     if market == "america":
         _draw_rank_move(page, left + 194, top + 36, movie)
     metric_x = left + 232
-    page.text((metric_x, top + 5), movie.weekend_gross or "—", 13, colors["text"], max_width=86)
+    # The dollar figure in short ($13.4M): in full it runs into the running total beside it.
+    metric = compact_money(movie.weekend_gross) if market == "america" else movie.weekend_gross
+    page.text((metric_x, top + 5), metric or "—", 13, colors["text"], max_width=86)
     value = _metric_value(market, movie)
-    share = max(0.0, min(1.0, value / leader)) if value and leader else 0.0
+    share = max(0.0, min(1.0, value / scale)) if value and scale else 0.0
     bar = (page.x(metric_x), page.y(top + 28), page.x(metric_x + 84), page.y(top + 34))
     page.draw.rounded_rectangle(bar, radius=page.y(3), fill=colors["track"])
     if share > 0:

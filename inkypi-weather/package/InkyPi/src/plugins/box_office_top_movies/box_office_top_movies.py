@@ -1041,6 +1041,7 @@ class BoxOfficeTopMovies(BasePlugin):
         seen_titles = set()
         chart_columns = {}
         chart_width = 0
+        weekend = self._the_numbers_weekend(html_text)
 
         for row in parser.rows:
             cells = [cell.get("text", "") for cell in row]
@@ -1068,7 +1069,7 @@ class BoxOfficeTopMovies(BasePlugin):
             total_gross = money_values[-1] if len(money_values) > 1 else ""
             theaters = self._theater_count_from_cells(cells)
             weeks = self._last_small_int(cells)
-            extra = {}
+            extra = {"chart_weekend": weekend} if weekend else {}
             theater_column = chart_columns.get("theaters", chart_columns.get("theatres"))
             if theater_column is not None and len(cells) == chart_width:
                 # Rank and release days are integers too. Derived figures must use
@@ -1094,6 +1095,19 @@ class BoxOfficeTopMovies(BasePlugin):
 
         movies.sort(key=lambda movie: movie.rank)
         return movies
+
+    @staticmethod
+    def _the_numbers_weekend(html_text):
+        """The Friday the chart's weekend opens on ("2026-12-11"), read from the page's own heading
+        ("Weekend Domestic Box Office ... December 11, 2026"); "" when the page does not say."""
+        match = re.search(r"Weekend\s+Domestic\s+(?:Box\s+Office\s+)?(?:Chart\s+)?(?:for\s+)?"
+                          r"([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})", html_text or "")
+        if not match:
+            return ""
+        try:
+            return datetime.strptime(" ".join(match.groups()), "%B %d %Y").date().isoformat()
+        except ValueError:
+            return ""
 
     @staticmethod
     def _the_numbers_movement(cells, columns):
