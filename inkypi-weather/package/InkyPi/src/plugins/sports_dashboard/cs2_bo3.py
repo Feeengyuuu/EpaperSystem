@@ -16,7 +16,7 @@ import re
 import time
 
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
-from utils.http_client import create_single_attempt_http_client
+from utils.http_client import HttpStatusError, create_single_attempt_http_client
 from .cs2_cards import normalized_name, parse_cs2_card, utc_datetime
 from .cs2_branding import enrich_event_branding
 from .cs2_team_logos import enrich_team_logos
@@ -25,6 +25,10 @@ from .cs2_team_logos import enrich_team_logos
 logger = logging.getLogger(__name__)
 VERSION = "cs2-bo3-v1"
 MATCHES_URL = "https://api.bo3.gg/api/v1/matches"
+# The single-attempt client has no application identity by default. Use the
+# same explicit identification as the other CS2 feeds on every bo3 request.
+HEADERS = {"User-Agent": "EpaperSystem/SportsDashboard", "Accept": "application/json"}
+FORBIDDEN_BACKOFF = timedelta(minutes=15)
 CACHE_FILE = "cs2_bo3.json"
 SOURCE = "bo3.gg"
 MAX_BYTES = 1024 * 1024
@@ -134,6 +138,17 @@ def _fresh(snapshot, ttl, now):
     return bool(stamp and timedelta(0) <= now - stamp < timedelta(seconds=ttl))
 
 
+def _blocked(snapshot, now):
+    stamp = utc_datetime(snapshot.get("last_attempt_at"))
+    return snapshot.get("http_status") == 403 and stamp is not None and timedelta(0) <= now - stamp < FORBIDDEN_BACKOFF
+
+
+def _failure(snapshot, name, exc, now):
+    status = exc.status if isinstance(exc, HttpStatusError) else None
+    logger.warning("bo3.gg CS2 %s unavailable: %s", name, f"HTTP {status}" if status else type(exc).__name__)
+    return {**snapshot, "failed": True, "http_status": status, "last_attempt_at": now.isoformat()}
+
+
 def _rows(feeds, ttls, now):
     rows, slugs = [], {}
     for feed, snapshot in feeds.items():
@@ -178,17 +193,20 @@ def load_bo3_cs2_card(plugin, settings, tz, now, *, session, game_logo_path):
         with create_single_attempt_http_client() as client:
             for feed, (statuses, sort, limit) in FEEDS.items():
                 old = feeds.get(feed, {})
-                if _fresh(old, ttls[feed], now) and not old.get("failed"):
+                if _blocked(old, now) or (_fresh(old, ttls[feed], now) and not old.get("failed")):
                     continue
                 remaining = deadline - time.monotonic()
                 if remaining <= 1:
                     break
                 changed = True
                 try:
-                    result = client.request_json("GET", MATCHES_URL, timeout=min(10, remaining), max_bytes=MAX_BYTES, params={
-                        "filter[matches.status][in]": statuses, "filter[matches.tier][in]": "s",
-                        "with": "teams,tournament,stage", "sort": sort, "page[limit]": limit,
-                    })
+                    result = client.request_json(
+                        "GET", MATCHES_URL, headers=HEADERS, timeout=min(10, remaining), max_bytes=MAX_BYTES,
+                        params={
+                            "filter[matches.status][in]": statuses, "filter[matches.tier][in]": "s",
+                            "with": "teams,tournament,stage", "sort": sort, "page[limit]": limit,
+                        },
+                    )
                     matches = _mapping(result.data).get("results")
                     if not isinstance(matches, list):
                         raise ValueError("bo3.gg match list must be a list")
@@ -198,23 +216,24 @@ def load_bo3_cs2_card(plugin, settings, tz, now, *, session, game_logo_path):
                 except (TaskCancelled, TaskDeadlineExceeded):
                     raise
                 except Exception as exc:
-                    logger.warning("bo3.gg CS2 %s feed unavailable: %s", feed, type(exc).__name__)
-                    feeds[feed] = {**old, "failed": True, "last_attempt_at": now.isoformat()}
+                    feeds[feed] = _failure(old, feed, exc, now)
             card = _card(plugin, feeds, ttls, tz, now, settings, game_logo_path)
             slug = (card or {}).get("bo3_slug", "")
-            if card and card["status"] == "LIVE" and slug and not (detail.get("slug") == slug and _fresh(detail, DETAIL_TTL, now)):
+            reuse_detail = detail.get("slug") == slug and (_fresh(detail, DETAIL_TTL, now) or _blocked(detail, now))
+            if card and card["status"] == "LIVE" and card["main"]["feed_fresh"] and slug and not reuse_detail:
                 remaining = deadline - time.monotonic()
                 if remaining > 1:
                     changed = True
                     try:
-                        result = client.request_json("GET", f"{MATCHES_URL}/{slug}", timeout=min(8, remaining),
+                        result = client.request_json("GET", f"{MATCHES_URL}/{slug}", headers=HEADERS, timeout=min(8, remaining),
                                                      max_bytes=MAX_BYTES, params={"with": "games"})
                         detail = {"slug": slug, "fetched_at": now.isoformat(),
                                   "maps": parse_match_maps(result.data, card["main"]["team_a"], card["main"]["team_b"])}
                     except (TaskCancelled, TaskDeadlineExceeded):
                         raise
                     except Exception as exc:
-                        logger.warning("bo3.gg CS2 match detail unavailable: %s", type(exc).__name__)
+                        old = detail if detail.get("slug") == slug else {"slug": slug}
+                        detail = _failure(old, "match detail", exc, now)
     card = _card(plugin, feeds, ttls, tz, now, settings, game_logo_path)
     if card and card["status"] == "LIVE" and detail.get("slug") == card.get("bo3_slug") and _fresh(detail, DETAIL_TTL * 3, now):
         card["main"]["maps"] = [item for item in detail.get("maps") or [] if isinstance(item, Mapping)]
@@ -224,7 +243,7 @@ def load_bo3_cs2_card(plugin, settings, tz, now, *, session, game_logo_path):
         except OSError as exc:
             logger.warning("bo3.gg CS2 cache write failed: %s", type(exc).__name__)
     if not card:
-        return None, "BO3 NO DATA"
+        return None, "BO3 BLOCKED" if any(_blocked(feed, now) for feed in feeds.values()) else "BO3 NO DATA"
     main = card["main"]
     if not main["feed_fresh"]:
         state = "BO3 STALE"

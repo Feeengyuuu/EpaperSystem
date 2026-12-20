@@ -1113,8 +1113,9 @@ class EsportsMixin:
             return card, source_state
         if not bo3_card:
             return card, source_state
-        if card and card.get("status") == "RECENT" and "NO KEY" not in state and "STALE" not in state                 and bo3_card.get("status") not in {"LIVE", "NEXT"}:
-            return card, source_state
+        if card and card.get("status") == "RECENT" and "NO KEY" not in state and "STALE" not in state:
+            if bo3_card.get("status") not in {"LIVE", "NEXT"} or not bo3_card.get("window_active", True):
+                return card, source_state
         return bo3_card, bo3_state
 
     def _load_pandascore_cs2_fixed_card(

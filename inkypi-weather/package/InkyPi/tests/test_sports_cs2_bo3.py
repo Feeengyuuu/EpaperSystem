@@ -15,6 +15,7 @@ from plugins.sports_dashboard.common import _ACTIVE_COLORS, COLORS, DAY_COLORS, 
 from plugins.sports_dashboard.esports_render import ESPORTS_SOURCE_LOGO_DIR
 from plugins.sports_dashboard.sports_dashboard import SportsDashboard
 from runtime.refresh_contracts import TaskCancelled
+from utils.http_client import HttpStatusError
 
 NOW = datetime(2026, 11, 3, 0, 45, tzinfo=timezone.utc)
 TOURNAMENT = {"name": "Intel Extreme Masters Beijing 2026", "tier": "s", "start_date": "2026-11-02T07:00:00.000+00:00",
@@ -124,9 +125,54 @@ def test_a_live_featured_match_reads_its_maps(monkeypatch, tmp_path):
     assert card["status"] == "LIVE" and card["main"]["wins_b"] == 1
     assert [item["name"] for item in card["main"]["maps"]] == ["Mirage", "Inferno"]
     assert calls[-1][1]["params"] == {"with": "games"}
+    assert [key for key, _ in calls] == ["upcoming,current", "finished", "detail"]
+    for _, request in calls:
+        assert request["headers"]["User-Agent"] == "EpaperSystem/SportsDashboard"
+        assert request["headers"]["Accept"] == "application/json"
     assert sum(call[0] == "detail" for call in calls) == 1
     load(plugin, NOW + timedelta(minutes=1))
     assert sum(call[0] == "detail" for call in calls) == 1
+
+
+def test_denied_lists_are_distinct_from_empty_and_recover_after_backoff(monkeypatch, tmp_path):
+    denied = HttpStatusError("GET", cs2_bo3.MATCHES_URL, 403)
+    responses = {"upcoming,current": denied, "finished": denied}
+    plugin, calls = loader(monkeypatch, tmp_path, responses)
+    assert load(plugin) == (None, "BO3 BLOCKED")
+    assert load(plugin, NOW + timedelta(minutes=1)) == (None, "BO3 BLOCKED")
+    assert len(calls) == 2
+    responses.update({"upcoming,current": {"results": []}, "finished": {"results": []}})
+    assert load(plugin, NOW + timedelta(minutes=15)) == (None, "BO3 NO DATA")
+    assert len(calls) == 4
+    assert load(plugin, NOW + timedelta(minutes=16)) == (None, "BO3 NO DATA")
+    assert len(calls) == 4
+
+
+def test_denied_detail_does_not_disable_live_score_or_repeat_request(monkeypatch, tmp_path):
+    live = {**ACTIVE[0], "status": "current", "team2_score": 1, "start_date": NOW.isoformat()}
+    plugin, calls = loader(monkeypatch, tmp_path, {
+        "upcoming,current": {"results": [live]}, "finished": {"results": []},
+        "detail": HttpStatusError("GET", cs2_bo3.MATCHES_URL, 403),
+    })
+    card, state = load(plugin)
+    assert state == "BO3 LIVE" and card["main"]["wins_b"] == 1
+    assert load(plugin, NOW + timedelta(minutes=1))[1] == "BO3 CACHE"
+    assert len(calls) == 3
+
+
+def test_blocked_bo3_cannot_displace_a_trusted_pandascore_result(monkeypatch, tmp_path):
+    responses = {"upcoming,current": {"results": ACTIVE}, "finished": {"results": PAST}}
+    plugin, calls = loader(monkeypatch, tmp_path, responses)
+    assert load(plugin)[1] == "BO3 LIVE"
+    denied = HttpStatusError("GET", cs2_bo3.MATCHES_URL, 403)
+    responses.update({"upcoming,current": denied, "finished": denied})
+    later = NOW + timedelta(minutes=31)
+    assert load(plugin, later)[1] == "BO3 STALE"
+    primary = {"status": "RECENT"}
+    assert plugin._cs2_with_bo3_fallback(primary, "PANDASCORE LIVE", {}, timezone.utc, later) == (
+        primary, "PANDASCORE LIVE",
+    )
+    assert len(calls) == 4
 
 
 def test_cancellation_propagates(monkeypatch, tmp_path):
