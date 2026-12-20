@@ -105,6 +105,50 @@ def test_finished_event_yields_to_tomorrows_next_event(monkeypatch, tmp_path):
     assert select(plugin, card, source, now)["kind"] == "valve"
 
 
+def test_overdue_pending_match_cannot_hide_a_different_tournament(monkeypatch, tmp_path):
+    now = datetime(2026, 12, 20, 12, tzinfo=TZ)
+    pending = cs_match(now, offset=-2)
+    future = cs_match(now, match_id=502, offset=1, event="Other Cup")
+    future["serie"]["id"] = 1002
+    plugin, device, session = loader(monkeypatch, tmp_path, {"upcoming": [pending, future]})
+    card, source = plugin._load_pandascore_cs2_card(SETTINGS, device, TZ, now)
+    assert card["event_id"] == "series:1002" and card["window_active"]
+    assert session.calls[-1][0] == "series:1002"
+    assert select(plugin, card, source, now)["kind"] == "valve"
+
+
+def test_overdue_series_row_does_not_displace_next_match_or_live_lol(monkeypatch, tmp_path):
+    now = datetime(2026, 12, 20, 12, tzinfo=TZ)
+    live = cs_match(now, status="running", offset=-1)
+    pending = cs_match(now, match_id=502, offset=-2)
+    future = cs_match(now, match_id=503, offset=2)
+    plugin, device, _ = loader(monkeypatch, tmp_path, {
+        "running": [live], "series:1001": [pending, future],
+    })
+    card, source = plugin._load_pandascore_cs2_card(SETTINGS, device, TZ, now)
+    assert [row["match_id"] for row in card["upcoming"]] == ["503"]
+    assert select(plugin, card, source, now, [lol_card(now, live=True)])["kind"] == "lol"
+
+
+def test_full_first_page_cannot_hide_next_tournament_or_its_results(monkeypatch, tmp_path):
+    now = datetime(2026, 12, 20, 12, tzinfo=TZ)
+    pending = cs_match(now, offset=-2)
+    old = cs_match(now, match_id=502, status="finished", offset=-1)
+    future = cs_match(now, match_id=503, offset=1, event="Other Cup")
+    result = cs_match(now, match_id=504, status="finished", offset=-3, event="Other Cup")
+    future["serie"]["id"] = result["serie"]["id"] = 1002
+    plugin, device, session = loader(monkeypatch, tmp_path, {
+        "upcoming": lambda params: [pending] * 100 if params["page[number]"] == 1 else [future],
+        "past": lambda params: [old] * 100 if params["page[number]"] == 1 else [result],
+    })
+    card, source = plugin._load_pandascore_cs2_card(SETTINGS, device, TZ, now)
+    for feed in ("upcoming", "past"):
+        assert [p["page[number]"] for name, p in session.calls if name == feed] == [1, 2]
+    assert card["main"]["match_id"] == "503"
+    assert [row["match_id"] for row in card["recent"]] == ["504"]
+    assert select(plugin, card, source, now)["kind"] == "valve"
+
+
 def test_stale_own_schedule_cannot_beat_earlier_trusted_lpl(monkeypatch, tmp_path):
     now = datetime(2026, 9, 6, 12, tzinfo=TZ)
     plugin, device, session = loader(monkeypatch, tmp_path, {

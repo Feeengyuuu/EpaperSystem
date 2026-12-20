@@ -9,7 +9,7 @@ import time
 
 from runtime.refresh_contracts import TaskContext
 from utils.http_client import HttpClient, create_single_attempt_http_client
-from .cs2_cards import apply_event_schedule, followed_names, has_followed_team, parse_cs2_card, utc_datetime
+from .cs2_cards import apply_event_schedule, followed_names, parse_cs2_card, utc_datetime
 from .cs2_branding import enrich_event_branding
 from .cs2_team_logos import enrich_team_logos
 
@@ -101,7 +101,7 @@ def _feed_params(feed, page, now):
     }
 
 
-def _fetch_feed(client, feed, settings, api_key, now, context, *, series_id=None):
+def _fetch_feed(client, feed, api_key, now, context, *, series_id=None):
     rows = []
     path = "series/" + series_id + "/matches/" if series_id else "csgo/matches/"
     for page in range(1, MAX_PAGES + 1):
@@ -121,8 +121,9 @@ def _fetch_feed(client, feed, settings, api_key, now, context, *, series_id=None
         if not isinstance(result.data, list) or len(result.data) > 100:
             raise ValueError("CS2 match feed must be a bounded list")
         rows.extend(row for row in result.data if isinstance(row, Mapping))
-        # Stop only after enough matching fixtures or the provider's last page.
-        if len(result.data) < 100 or (not series_id and sum(has_followed_team(row, settings) for row in rows) >= 4):
+        # Followed teams on a full page may all belong to another event.
+        # Read through the bounded window before picking a series and its results.
+        if len(result.data) < 100:
             return rows
     if series_id:
         raise ValueError("CS2 event schedule exceeded the bounded page limit")
@@ -157,7 +158,7 @@ def _state(card, snapshots, updated):
     return "PANDASCORE " + (blocked or ("STALE" if failures else "LIVE" if updated else "CACHE"))
 
 
-def _refresh_event_schedule(plugin, card, old, settings, api_key, now, ttl, client, context, transport, force, retry):
+def _refresh_event_schedule(plugin, card, old, api_key, now, ttl, client, context, transport, force, retry):
     """Fetch the event's own schedule within the discovery request budget."""
     event_id = card["event_id"] if card else ""
     old = old if isinstance(old, Mapping) and old.get("event_id") == event_id else {}
@@ -170,7 +171,7 @@ def _refresh_event_schedule(plugin, card, old, settings, api_key, now, ttl, clie
     if not force and _fresh(old, ttl, now) and not old.get("failure_kind"):
         return old, retry, False
     try:
-        rows = _fetch_feed(client, "upcoming", settings, api_key, now, context, series_id=series_id)
+        rows = _fetch_feed(client, "upcoming", api_key, now, context, series_id=series_id)
         return {"event_id": event_id, "rows": rows, "fetched_at": now.isoformat()}, retry, True
     except Exception as exc:
         kind = "LIMIT" if isinstance(exc, DailyBudgetExceeded) else plugin._pandascore_failure_kind(exc)
@@ -258,7 +259,7 @@ def load_cs2_follow_card(plugin, settings, device_config, tz, now, *, session, g
             continue
         changed = True
         try:
-            rows = _fetch_feed(client, feed, settings, api_key, now, context)
+            rows = _fetch_feed(client, feed, api_key, now, context)
             snapshots[feed] = {"rows": rows, "fetched_at": now.isoformat(), "last_attempt_at": now.isoformat()}
             updated.add(feed)
             if feed == "running":
@@ -285,7 +286,6 @@ def load_cs2_follow_card(plugin, settings, device_config, tz, now, *, session, g
         plugin,
         card,
         schedule,
-        settings,
         api_key,
         now,
         schedule_ttl,

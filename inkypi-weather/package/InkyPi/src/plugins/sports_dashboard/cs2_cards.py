@@ -227,15 +227,16 @@ def _event(item, tz, now, settings):
     return event
 
 
+def _is_upcoming(event, now):
+    return event["state"] == "unstarted" and event["start"] >= now
+
+
 def _set_display_window(card, tz, now):
     """Let fresh live/upcoming fixtures outrank results across local midnight."""
     events = [card["main"], *card["live"], *card["upcoming"]]
     card["window_active"] = any(
         event["feed_fresh"]
-        and (
-            event["state"] == "inProgress"
-            or (event["state"] == "unstarted" and event["start"] >= now)
-        )
+        and (event["state"] == "inProgress" or _is_upcoming(event, now))
         for event in events
     )
     return card
@@ -257,9 +258,12 @@ def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path=""):
         return None
     # A failed live feed must not hide a usable upcoming fixture from another feed.
     viable = [event for event in candidates if event["feed_fresh"]] or candidates
+    # A delayed status update can leave yesterday's fixture in the feed.
+    # Retain it for polling without letting it hide a later tournament.
+    active = [event for event in viable if event["state"] == "inProgress" or _is_upcoming(event, now)]
     phase = {"inProgress": 0, "unstarted": 1, "completed": 2}
     main = min(
-        viable,
+        active or viable,
         key=lambda event: (
             phase[event["state"]],
             -event["start"].timestamp() if event["state"] == "completed" else event["start"].timestamp(),
@@ -271,7 +275,7 @@ def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path=""):
     ]
     live = sorted([event for event in same_event if event["state"] == "inProgress"], key=lambda event: event["start"])
     upcoming = sorted(
-        [event for event in events if event["event_id"] == main["event_id"] and event["state"] == "unstarted"],
+        [event for event in events if event["event_id"] == main["event_id"] and _is_upcoming(event, now)],
         key=lambda event: (not event["feed_fresh"], event["start"], event["match_id"]),
     )
     recent = sorted(
@@ -332,7 +336,7 @@ def apply_event_schedule(card, snapshot, tz, now, ttl):
         if "series:" + (nested_id or top_id) != card["event_id"]:
             continue
         event = _event({**row, "_cs2_feed_fresh": fresh, "_cs2_feed": "event_schedule"}, tz, now, {})
-        if event and event["state"] == "unstarted" and event["match_id"] not in excluded_ids:
+        if event and _is_upcoming(event, now) and event["match_id"] not in excluded_ids:
             events.setdefault(event["match_id"], event)
     card.update(
         upcoming=sorted(events.values(), key=lambda event: (event["start"], event["match_id"])),
