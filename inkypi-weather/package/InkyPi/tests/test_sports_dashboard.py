@@ -8948,24 +8948,27 @@ def test_worldcup_scoreboard_default_range_covers_group_history():
     assert end_date >= now.astimezone(la).date()
 
 
-def test_worldcup_scoreboard_fetch_keeps_semifinals_beyond_first_hundred_events(monkeypatch):
+def test_worldcup_scoreboard_fetch_keeps_semifinals_beyond_first_hundred_events(monkeypatch, tmp_path):
     plugin = _plugin()
+    plugin._sports_dashboard_cache_dir = lambda: tmp_path
     la = ZoneInfo("America/Los_Angeles")
     now_utc = datetime(2026, 7, 11, 6, 0, tzinfo=timezone.utc)
     captured = {}
-    plugin._record_worldcup_scoreboard_call = lambda *_args, **_kwargs: None
+    months = []
 
     class FakeResponse:
         def raise_for_status(self):
             return None
 
         def json(self):
-            events = [{"id": str(index)} for index in range(100)]
+            if captured["dates"] == "202606":
+                return {"events": []}
+            events = [{"id": str(index), "date": "2026-07-09T18:00Z"} for index in range(100)]
             if int(captured["limit"]) >= 102:
                 events.extend(
                     [
-                        {"id": "760514", "shortName": "ESP @ FRA"},
-                        {"id": "760515", "shortName": "QW4 @ QFW3"},
+                        {"id": "760514", "shortName": "ESP @ FRA", "date": "2026-07-14T19:00Z"},
+                        {"id": "760515", "shortName": "QW4 @ QFW3", "date": "2026-07-15T19:00Z"},
                     ]
                 )
             return {"events": events}
@@ -8973,6 +8976,7 @@ def test_worldcup_scoreboard_fetch_keeps_semifinals_beyond_first_hundred_events(
     class FakeSession:
         def get(self, _url, params=None, headers=None, timeout=None):
             captured.update(params or {})
+            months.append(captured["dates"])
             return FakeResponse()
 
     monkeypatch.setattr(sports_dashboard_module, "get_http_session", lambda: FakeSession())
@@ -8980,6 +8984,9 @@ def test_worldcup_scoreboard_fetch_keeps_semifinals_beyond_first_hundred_events(
     cache_key = plugin._worldcup_scoreboard_cache_key({}, la, now_utc)
     payload = plugin._fetch_worldcup_scoreboard_payload({}, la, cache_key, now_utc)
 
+    assert months == ["202606", "202607"]
+    assert plugin._worldcup_scoreboard_calls_left({}, now_utc) == 718
+    assert len(payload["scoreboard"]["events"]) == 102
     assert int(captured["limit"]) >= 102
     assert str(captured["limit"]) in cache_key.split("|")
     assert any(

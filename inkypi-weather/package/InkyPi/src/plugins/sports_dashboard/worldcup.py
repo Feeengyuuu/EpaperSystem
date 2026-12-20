@@ -1,5 +1,6 @@
 from .common import *
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
+from .football_espn import fetch_scoreboard
 from security.ssrf import validate_browser_target
 
 SportsDashboard = None
@@ -461,14 +462,15 @@ class WorldCupMixin:
             logger.warning("ESPN World Cup score overlay failed: %s", _safe_exception_text(exc))
             return events, "", None
 
+    def _worldcup_scoreboard_forced(self, settings, now_utc):
+        return self._force_refresh_requested(settings) or self._worldcup_release_one_shot_window_active(now_utc)
+
     def _load_worldcup_scoreboard(self, settings, timezone_info):
         now_utc = datetime.now(timezone.utc)
         cache_path = self._worldcup_scoreboard_cache_path()
         cache = self._read_json_file(cache_path)
         cache_key = self._worldcup_scoreboard_cache_key(settings, timezone_info, now_utc)
-        force_refresh = self._force_refresh_requested(
-            settings
-        ) or self._worldcup_release_one_shot_window_active(now_utc)
+        force_refresh = self._worldcup_scoreboard_forced(settings, now_utc)
         has_compatible_cache = cache.get("cache_key") == cache_key and isinstance(cache.get("scoreboard"), dict)
         if (
             has_compatible_cache
@@ -497,28 +499,22 @@ class WorldCupMixin:
 
     def _fetch_worldcup_scoreboard_payload(self, settings, timezone_info, cache_key, now_utc):
         start_date, end_date = self._worldcup_scoreboard_date_range(settings, timezone_info, now_utc)
-        url = self._worldcup_scoreboard_url(settings)
-        session = get_http_session()
-        try:
-            response = session.get(
-                url,
-                params={
-                    "dates": f"{start_date.strftime('%Y%m%d')}-{end_date.strftime('%Y%m%d')}",
-                    "limit": str(WORLD_CUP_SCOREBOARD_EVENT_LIMIT),
-                },
-                headers={"Accept": "application/json", "User-Agent": "InkyPi/1.0"},
-                timeout=20,
-            )
-        finally:
-            self._record_worldcup_scoreboard_call(settings, now_utc)
-        response.raise_for_status()
+        force = self._worldcup_scoreboard_forced(settings, now_utc)
+        scoreboard = fetch_scoreboard(
+            get_http_session(), self._worldcup_scoreboard_url(settings),
+            datetime.combine(start_date, datetime.min.time(), tzinfo=timezone_info),
+            datetime.combine(end_date + timedelta(days=1), datetime.min.time(), tzinfo=timezone_info),
+            can_request=lambda: force or self._worldcup_scoreboard_calls_left(settings, now_utc) > 0,
+            record_request=lambda: self._record_worldcup_scoreboard_call(settings, now_utc),
+            timeout=20,
+        )
         return {
             "version": WORLD_CUP_SCOREBOARD_STATE_VERSION,
             "cache_key": cache_key,
             "fetched_at": now_utc.isoformat(),
             "range_start": start_date.isoformat(),
             "range_end": end_date.isoformat(),
-            "scoreboard": response.json(),
+            "scoreboard": scoreboard,
         }
 
     def _worldcup_scoreboard_cache_key(self, settings, timezone_info, now_utc):

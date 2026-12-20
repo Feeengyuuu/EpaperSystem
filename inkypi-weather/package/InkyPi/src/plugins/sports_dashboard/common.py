@@ -23,6 +23,7 @@ from plugins.base_plugin.render_provenance import (
     read_source_provenance,
 )
 from plugins.sports_dashboard.cache_io import read_json_file, write_json_file
+from plugins.sports_dashboard.football_espn import FOOTBALL_EVENT_LIMIT
 from plugins.sports_dashboard import arena
 from plugins.sports_dashboard.logo_pixels import clear_flat_ground, fit_large_logo, fit_region, logo_pixels
 from plugins.sports_dashboard.ncaa_localization import NCAA_ADDITIONAL_SCHOOLS
@@ -236,7 +237,7 @@ DEFAULT_WORLD_CUP_SCOREBOARD_CACHE_HOURS = 1
 DEFAULT_WORLD_CUP_SCOREBOARD_DAILY_LIMIT = 720
 DEFAULT_WORLD_CUP_SCOREBOARD_LOOKBACK_DAYS = 30
 DEFAULT_WORLD_CUP_SCOREBOARD_LOOKAHEAD_DAYS = 5
-WORLD_CUP_SCOREBOARD_EVENT_LIMIT = 200
+WORLD_CUP_SCOREBOARD_EVENT_LIMIT = FOOTBALL_EVENT_LIMIT
 NBA_MINI_LINEUP_LOGO_SIZE = 15
 NBA_MINI_LINEUP_ODDS_TEAM_FONT_SIZE = 11
 NBA_LIVE_STATES = {"inprogress", "in_progress", "in-progress", "live", "in"}

@@ -85,6 +85,24 @@ def test_csl_loader_recovers_numeric_date_queries(tmp_path):
     assert source == "CSL ESPN LIVE" and fetched == NOW.isoformat()
 
 
+def test_worldcup_queries_cover_local_end_day_and_respect_budget(monkeypatch, tmp_path):
+    now = datetime(2026, 7, 11, 6, tzinfo=timezone.utc)
+    tz = ZoneInfo("America/Los_Angeles")
+    last = match("included", "2026-07-16T06:59:00Z")
+    outside = match("excluded", "2026-07-16T07:00:00Z")
+    session = ESPN({"202607": {"events": [last, outside]}})
+    plugin = plugin_for(monkeypatch, tmp_path, session)
+    settings = {"worldCupScoreboardDailyLimit": "1"}
+    key = plugin._worldcup_scoreboard_cache_key(settings, tz, now)
+    with pytest.raises(RuntimeError, match="daily request limit"):
+        plugin._fetch_worldcup_scoreboard_payload(settings, tz, key, now)
+    assert len(session.calls) == session.closed == 1
+    assert not plugin._worldcup_scoreboard_cache_path().exists()
+    result = plugin._fetch_worldcup_scoreboard_payload({**settings, "forceRefresh": "true"}, tz, key, now)
+    assert result["scoreboard"]["events"] == [last]
+    assert len(session.calls) == session.closed == 3
+
+
 def test_window_filters_cross_year_timezone_and_deduplicates_final(monkeypatch, tmp_path):
     final = match("edge", "2027-01-01T01:00:00Z", "post", "3")
     scheduled = match("edge", "2027-01-01T01:00:00Z")
