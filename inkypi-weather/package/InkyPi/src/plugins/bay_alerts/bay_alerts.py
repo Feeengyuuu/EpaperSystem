@@ -131,6 +131,7 @@ class BayAlerts(BasePlugin):
         }
         label = " ".join(str(settings.get("homeLabel") or "家").split())[:8]
         return {**results, **extras, "hotspots": hotspots, "home": list(home), "home_label": label,
+                "transient_network_failure": not force and book.transient_network_failure,
                 "radius_km": radius, "counties": list(counties), "provenance": combined_provenance(results.values())}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
@@ -153,4 +154,5 @@ class BayAlerts(BasePlugin):
                                 firms_key=(device_config.load_env_key("FIRMS_MAP_KEY") or "").strip())
         image = render_page(self.get_dimensions(device_config), payload, settings, now)
         _checkpoint(context)
-        return attach_source_provenance(image, payload["provenance"], detail=PLUGIN_ID)
+        return attach_source_provenance(image, payload["provenance"], detail=PLUGIN_ID,
+                                        transient_network_failure=payload["transient_network_failure"])

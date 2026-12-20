@@ -5,7 +5,7 @@ from contextlib import ExitStack, closing, contextmanager
 from PIL import Image, ImageChops, ImageOps
 
 
-# A horizontal stripe holds at most 128 KiB of RGBA pixels at our source limits.
+# Each stripe holds at most 128 KiB of RGBA pixels at our source limits.
 _STRIP_PIXELS = 32 * 1024
 _LARGE_LOGO_PIXELS = 384 * 384
 
@@ -77,14 +77,12 @@ def fit_region(image, box, size, method):
 def fit_large_logo(image, box, size, method):
     """Return a fitted RGBA thumbnail or None for the ordinary Pillow path.
 
-    Pillow resamples premultiplied channels. Keep just the narrower intermediate
-    image for the vertical pass. Tall logos can have a different pass order and
-    rounding, so use Pillow's original path for them.
+    Pillow resamples premultiplied channels. Premultiply one stripe at a
+    time and retain only the first pass's reduced pixels for the second.
     """
     left, top, right, bottom = box
     width, height = right - left, bottom - top
-    if (width < height or width * height < _LARGE_LOGO_PIXELS or min(size) < 1
-            or image.mode != "RGBA"):
+    if width * height < _LARGE_LOGO_PIXELS or min(size) < 1 or image.mode != "RGBA":
         return None
     target_w, target_h = size
     if width / height > target_w / target_h:
@@ -94,14 +92,25 @@ def fit_large_logo(image, box, size, method):
     if not (0 < target_w <= width // 2 and 0 < target_h < height):
         return None
 
-    step = max(1, _STRIP_PIXELS // width)
-    with closing(Image.new("RGBa", (target_w, height))) as stage:
-        for row in range(top, bottom, step):
-            stop = min(bottom, row + step)
-            with closing(image.crop((left, row, right, stop))) as stripe:
+    # Match the pinned Pillow 13 ImagingResampleInner order, including the
+    # rounded target dimensions. Swapping passes changes some alpha edges.
+    vertical_first = height - target_h > 2 * (width - target_w)
+    stage_size = (width, target_h) if vertical_first else (target_w, height)
+    span, depth = (height, width) if vertical_first else (width, height)
+    step = max(1, _STRIP_PIXELS // span)
+    with closing(Image.new("RGBa", stage_size)) as stage:
+        for start in range(0, depth, step):
+            stop = min(depth, start + step)
+            if vertical_first:
+                stripe_box = (left + start, top, left + stop, bottom)
+                stripe_size, offset = (stop - start, target_h), (start, 0)
+            else:
+                stripe_box = (left, top + start, right, top + stop)
+                stripe_size, offset = (target_w, stop - start), (0, start)
+            with closing(image.crop(stripe_box)) as stripe:
                 with closing(stripe.convert("RGBa")) as premultiplied:
-                    with closing(premultiplied.resize((target_w, stop - row), method)) as narrow:
-                        stage.paste(narrow, (0, row - top))
+                    with closing(premultiplied.resize(stripe_size, method)) as reduced:
+                        stage.paste(reduced, offset)
         with closing(stage.resize((target_w, target_h), method)) as result:
             fitted = result.convert("RGBA")
             fitted.info = image.info.copy()

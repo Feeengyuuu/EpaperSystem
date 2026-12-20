@@ -155,6 +155,7 @@ class MoneyRadar(BasePlugin):
         rotating = extras.load(book, now, allow_network=allow_network, context=context, force=force)
         book.log_summary(PLUGIN_ID, context)
         return {**results, "trending": trending, "extras": rotating, "symbols": list(symbols),
+                "transient_network_failure": not force and book.transient_network_failure,
                 "symbols_from_portfolio": from_portfolio, "provenance": combined_provenance(results.values())}
 
     @staticmethod
@@ -198,4 +199,5 @@ class MoneyRadar(BasePlugin):
         payload = self._payload(settings, device_config, now, allow_network=not cache_only, context=context)
         image = render_page(self.get_dimensions(device_config), payload, settings, now)
         _checkpoint(context)
-        return attach_source_provenance(image, payload["provenance"], detail=PLUGIN_ID)
+        return attach_source_provenance(image, payload["provenance"], detail=PLUGIN_ID,
+                                        transient_network_failure=payload["transient_network_failure"])

@@ -134,6 +134,40 @@ def test_skills_parser_preserves_official_rank_gaps_and_counts():
     assert rows[1]["url"] == "https://www.skills.sh/vercel-labs/skills/find-skills"
 
 
+def test_skills_parser_keeps_site_and_repository_rows_in_official_order():
+    # The leaderboard groups more skills from one source behind a button.
+    html = """
+    <a class="row" href="/site/tools-kit.example.org/draw-charts">
+      <div><span>1</span></div><div><h3>draw-charts</h3><p>tools-kit.example.org</p></div>
+      <div aria-hidden="true"></div><div><span>82.4K</span></div>
+    </a>
+    <button>+ 24 more from tools-kit.example.org (2.0M total)</button>
+    <a href="/org/repo/read-notes">26 read-notes org/repo 1.9K</a>
+    <a href="/site/studio.example.org/draw-charts">27 draw-charts studio.example.org 900</a>
+    """
+    rows = parse_skills_html(html)
+    assert [row["rank"] for row in rows] == [1, 26, 27]
+    assert rows[0] == {
+        "rank": 1, "name": "draw-charts", "source": "tools-kit.example.org",
+        "installs": 82400, "installs_display": "82.4K",
+        "url": "https://www.skills.sh/site/tools-kit.example.org/draw-charts",
+    }
+    assert parse_skills_html(html, limit=2) == rows[:2]
+
+
+@pytest.mark.parametrize("path,source", [
+    ("/docs/topics/agent", "topics"),
+    ("/org/repo/agent", "tools.example.org"),
+    ("/site/other.example.org/agent", "tools.example.org"),
+    ("/site/invalid/agent", "invalid"),
+    ("/site/invalid..example.org/agent", "invalid..example.org"),
+    ("/site/tools.example.org/agent", "org/repo"),
+])
+def test_skills_parser_rejects_unrelated_or_mismatched_sources(path, source):
+    with pytest.raises(RuntimeError, match="no usable rows"):
+        parse_skills_html(f'<a href="{path}">1 agent {source} 4.2K</a>')
+
+
 def test_hugging_face_normalizer_keeps_30_day_metrics():
     models = normalize_hf_models(
         [

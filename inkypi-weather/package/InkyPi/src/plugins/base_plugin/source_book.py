@@ -21,7 +21,7 @@ from runtime.long_task_executor import current_instance_identity
 from runtime.source_diagnostics import record_groups
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
-from utils.http_client import HttpStatusError
+from utils.http_client import HttpStatusError, observe_http_reads
 
 
 logger = logging.getLogger(__name__)
@@ -85,6 +85,13 @@ class SourceBook:
         self.reserve_seconds = max(0.0, float(reserve_seconds))
         self._groups = {}
         self._diagnostics = {}
+        self._network_failure = False
+        self._retry_blocked = False
+
+    @property
+    def transient_network_failure(self):
+        """True only when every failed fetch in this render was a temporary read failure."""
+        return self._network_failure and not self._retry_blocked
 
     @staticmethod
     def _identity(source):
@@ -195,6 +202,7 @@ class SourceBook:
         error = ""
         if allow_network:
             status = ""
+            transient = False
             if context.remaining_seconds() - self.reserve_seconds < source.min_remaining_seconds:
                 error = "deadline_budget"
             else:
@@ -203,27 +211,34 @@ class SourceBook:
                     min(context.deadline_monotonic - self.reserve_seconds, context.clock() + source.timeout_seconds),
                     context.clock,
                 )
+                reads = None
                 try:
                     self.checkpoint(context)
-                    data = source.fetch(child)
+                    with observe_http_reads() as reads:
+                        data = source.fetch(child)
+                    self._retry_blocked |= reads.blocked
                     if not source.validate(data):
                         raise ValueError("provider data is invalid")
                     self.checkpoint(context)
                     payload = {"schema": self.schema, "identity": self._identity(source),
                                "fetched_at": now.astimezone(timezone.utc).isoformat(), "data": data}
                     return self._publish(source, payload, context)
-                except TaskDeadlineExceeded:
+                except TaskDeadlineExceeded as exc:
                     # Only this source ran out of its slice; the page keeps going.
                     context.raise_if_cancelled()
+                    transient = reads is not None and reads.transient(exc)
                     error = "source_deadline"
                 except TaskCancelled:
                     raise
                 except Exception as exc:  # provider faults stay local to this source
+                    transient = reads is not None and reads.transient(exc)
                     error = type(exc).__name__
                     if isinstance(exc, HttpStatusError):
                         status = f", HTTP {exc.status}"
                 if error:
                     logger.warning("%s refresh failed (%s%s)", source.name, error, status)
+            self._network_failure |= transient
+            self._retry_blocked |= not transient
         if cached and age is not None and -CLOCK_SKEW_SECONDS <= age <= source.usable_seconds:
             return {**cached, "state": STALE_CACHE, "error": error}
         return {"data": {}, "fetched_at": None, "state": UNAVAILABLE, "error": error or "no_cache"}

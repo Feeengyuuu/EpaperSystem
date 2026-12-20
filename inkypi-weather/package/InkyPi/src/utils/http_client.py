@@ -19,6 +19,7 @@ from typing import Generic, Mapping, Optional, TypeVar
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import requests
+from urllib3.exceptions import ConnectTimeoutError
 from urllib3.util.retry import Retry
 
 from runtime.long_task_executor import current_task_context
@@ -90,9 +91,43 @@ class TimeoutSession(requests.Session):
 
 class _OwnedRequestState(threading.local):
     active = False
+    observation = None
 
 
 _OWNED_REQUEST = _OwnedRequestState()
+
+
+@dataclass
+class ReadFailureObservation:
+    """Evidence for one source fetch. Never retain URLs, response bodies or exceptions."""
+
+    blocked: bool = False
+    reading: bool = False
+    connection_retry: bool = False
+
+    def transient(self, error):
+        if self.blocked or not self.reading:
+            return False
+        if isinstance(error, TaskDeadlineExceeded):
+            # A slow resolver can consume the entire source deadline before a
+            # successful adapter retry gets to read the response body.
+            return self.connection_retry
+        if type(error) is HttpClientError:
+            error = error.__cause__
+        return isinstance(error, (requests.Timeout, requests.ConnectionError)) and not isinstance(
+            error, (requests.exceptions.SSLError, requests.exceptions.ProxyError)
+        )
+
+
+@contextmanager
+def observe_http_reads():
+    """Collect retry evidence for the caller without changing transport policy."""
+    previous = _OWNED_REQUEST.observation
+    _OWNED_REQUEST.observation = observation = ReadFailureObservation()
+    try:
+        yield observation
+    finally:
+        _OWNED_REQUEST.observation = previous
 
 
 @contextmanager
@@ -132,23 +167,32 @@ class DeadlineRetry(Retry):
             cls._state.retry_guard = previous
 
     def sleep(self, response=None):
+        observation = _OWNED_REQUEST.observation
+        if observation is not None and (self.history or response is not None):
+            if response is None and isinstance(self.history[-1].error, ConnectTimeoutError):
+                observation.connection_retry = True
+            else:
+                # Even a later DNS failure must not accelerate a status, TLS or proxy retry.
+                observation.blocked = True
         delay = self.get_retry_after(response) if response is not None else None
         if delay is None:
             delay = self.get_backoff_time()
         guard = getattr(self._state, "retry_guard", None)
         if guard is not None:
             guard(delay or 0.0)
+        context = getattr(self._state, "context", None)
+        if context is not None:
+            context.raise_if_cancelled()
         if not delay or delay <= 0:
             return
-        context = getattr(self._state, "context", None)
         if context is None:
             time.sleep(delay)
             return
         remaining = context.remaining_seconds()
         if delay >= remaining:
             raise TaskDeadlineExceeded("HTTP retry delay exceeds task deadline")
-        if context.cancel_event.wait(delay):
-            context.raise_if_cancelled()
+        context.cancel_event.wait(delay)
+        context.raise_if_cancelled()
 
 
 def _retry_policy():
@@ -458,6 +502,12 @@ class HttpClient:
         """Own one response while a central provider capacity token is held."""
 
         limit = max_bytes
+        observation = _OWNED_REQUEST.observation
+        if observation is not None:
+            observation.reading = method in RETRYABLE_METHODS
+            observation.connection_retry = False
+            if not observation.reading:
+                observation.blocked = True
         managed_retries = bool(
             getattr(self.session, "_inkypi_adapter_retries", False)
         )
@@ -484,6 +534,8 @@ class HttpClient:
                 ) from error
             try:
                 status = int(response.status_code)
+                if observation is not None and not 200 <= status < 300:
+                    observation.blocked = True
                 if status in RETRYABLE_STATUSES and attempt + 1 < attempts:
                     delay = _manual_retry_delay(response, attempt)
                     _close_response(response)
@@ -497,6 +549,8 @@ class HttpClient:
                 )
                 final_url = _safe_url(getattr(response, "url", url))
                 context.raise_if_cancelled()
+                if observation is not None:
+                    observation.reading = False
                 return HttpResult(status, data, headers, final_url)
             finally:
                 _close_response(response)

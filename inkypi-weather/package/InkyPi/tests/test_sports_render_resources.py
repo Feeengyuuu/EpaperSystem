@@ -12,7 +12,35 @@ from PIL import Image
 from plugins.base_plugin.render_provenance import SourceProvenance
 from plugins.sports_dashboard import common
 from plugins.sports_dashboard.sports_dashboard import SportsDashboard
-from plugins.sports_dashboard.render_fonts import render_font, render_font_scope
+from plugins.sports_dashboard.render_fonts import reference_height, render_font, render_font_scope
+
+
+@pytest.mark.parametrize("size", [9, 13, 38, 50])
+def test_type_matching_keeps_the_hinted_height_without_loading_a_spacing_face(size, monkeypatch):
+    from plugins.sports_dashboard.score_fonts import FONT_DIR
+    from utils.fonts import SystemFont
+
+    # Exercise the same spacing code without the owner's private font files.
+    font = SystemFont(str(FONT_DIR / "BarlowCondensed-Bold.ttf"), size)
+    boxes = {text: font.getbbox(text) for text in ("8", "8H")}
+    monkeypatch.setattr(font, "_hires_font", lambda: pytest.fail("unneeded 4x face for vertical metrics"))
+    for text, box in boxes.items():
+        assert reference_height(font, text) == box[3] - box[1]
+
+
+@pytest.mark.parametrize("mode", ["RGB", "RGBA"])
+def test_wall_contrast_reads_just_the_label_background(mode, monkeypatch):
+    from PIL import ImageStat
+    from plugins.sports_dashboard.lower_wall_render import _ground_stats
+
+    with Image.new(mode, (800, 480), "black") as image:
+        box = (354, 200, 432, 216)
+        image.paste("orange", (374, 196, 443, 210))
+        expected = ImageStat.Stat(image.convert("RGB").crop(box))
+        monkeypatch.setattr(image, "convert", lambda *_: pytest.fail("copied the entire scoreboard"))
+        stats = _ground_stats(image, box)
+        assert stats.median == expected.median
+        assert stats.mean == expected.mean
 
 
 def test_worker_draws_on_its_own_decoded_canvas_but_a_borrowed_canvas_is_unchanged(monkeypatch):

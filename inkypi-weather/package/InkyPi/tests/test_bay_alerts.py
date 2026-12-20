@@ -546,6 +546,39 @@ def test_generate_image_cache_only_redraw_uses_seeded_cache(monkeypatch, tmp_pat
     assert read_source_provenance(cached) is SourceProvenance.FRESH_CACHE
 
 
+def test_alerts_transport_timeout_attests_retry_unless_forced_or_mixed_with_invalid_data(monkeypatch, tmp_path):
+    from requests import ReadTimeout
+    from plugins.base_plugin.render_provenance import has_transient_network_failure
+    from utils.http_client import HttpClient
+
+    class Offline:
+        def request(self, method, url, **kwargs):
+            assert method == "GET" and url == sources.NWS_URL
+            raise ReadTimeout("timeout")
+
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(sources, "get_http_client", lambda: HttpClient(session=Offline()))
+    monkeypatch.setattr(sources, "local_now", lambda: NOW)
+    monkeypatch.setattr(sources, "fetch_quakes", lambda *_args: _payload()["quakes"]["data"])
+    for name in ("fetch_events", "fetch_fires", "fetch_outage_points"):
+        monkeypatch.setattr(sources, name, lambda *_args: {"items": []})
+    monkeypatch.setattr(sources, "fetch_outages", lambda *_args: {
+        "counties": [], "customers": 0, "outages": 0, "planned": 0})
+    monkeypatch.setattr(sources, "fetch_surf", lambda *_args: {
+        "issued": NOW.isoformat(), "zones": {"CAZ505": {"days": [], "headlines": []}}})
+    monkeypatch.setattr(sources, "fetch_marine", lambda *_args: {"issued": NOW.isoformat(), "headlines": []})
+    plugin = BayAlerts({"id": "bay_alerts"})
+    settings = {"_inkypi_theme": {"mode": "day"}}
+    image = plugin.generate_image(settings, Device())
+    assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
+    assert has_transient_network_failure(image)
+    assert not has_transient_network_failure(plugin.generate_image({**settings, "forceRefresh": True}, Device()))
+
+    monkeypatch.setattr(sources, "fetch_quakes", lambda *_args: {"invalid": True})
+    monkeypatch.setattr(sources, "local_now", lambda: NOW + timedelta(days=1))
+    assert not has_transient_network_failure(plugin.generate_image(settings, Device()))
+
+
 CALFIRE_ROWS = [
     {"Name": "Cooley Fire", "Final": False, "Started": "2026-10-17T00:05:39Z", "County": "Mendocino",
      "AcresBurned": 1365.0, "PercentContained": 90.0, "Longitude": -123.205859, "Latitude": 38.833351,

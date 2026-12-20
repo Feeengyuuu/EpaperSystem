@@ -38,6 +38,7 @@ from plugins.base_plugin.presentation import (
 from plugins.base_plugin.theme_presentation import apply_media_theme_chrome
 from plugins.base_plugin.render_provenance import (
     SourceProvenance,
+    has_transient_network_failure,
     read_source_provenance,
 )
 from utils.image_utils import compute_image_hash
@@ -159,6 +160,7 @@ from runtime.runtime_state import (
 )
 from runtime.scheduler_state import LifecycleController, RetryRegistry, SchedulerState
 from utils.browser_renderer import get_browser_renderer
+from utils.decoded_art import release_decoded_art
 from PIL import Image, ImageDraw, ImageFont
 
 logger = logging.getLogger(__name__)
@@ -5616,17 +5618,13 @@ class RefreshTask:
         )
         return delay
 
-    def _record_degraded_data_result(self, command, provenance, current_dt):
-        provenance_value = (
-            provenance.value
-            if provenance is not None
-            else "non_cacheable_result"
-        )
+    def _record_degraded_data_result(self, command, provenance, current_dt, *, transient=False):
+        provenance_value = provenance.value if provenance is not None else "non_cacheable_result"
         error = RuntimeError(
             f"DATA source is display-safe but unhealthy: {provenance_value}"
         )
         self.scheduler_state.record_failure(error)
-        retry_floor = self._degraded_data_retry_minimum_seconds(command)
+        retry_floor = self._degraded_data_retry_minimum_seconds(command, transient=transient)
         retry_ceiling = self._degraded_data_retry_maximum_seconds(command)
         retry_delay = self._record_intent_failure(
             command,
@@ -5642,9 +5640,11 @@ class RefreshTask:
             self._clock() + self._scheduler_poll_seconds()
         )
 
-    def _degraded_data_retry_minimum_seconds(self, command):
+    def _degraded_data_retry_minimum_seconds(self, command, *, transient=False):
+        previous = self.runtime_state.snapshot().instances.get(command.instance_uuid) if transient else None
         return degraded_data_retry_floor_seconds(
             command.plugin_id, command.payload, self.device_config.get_config,
+            transient=transient, previous=previous.data if previous is not None else None,
         )
 
     @staticmethod
@@ -7172,6 +7172,7 @@ class RefreshTask:
                     command,
                     source_provenance,
                     current_dt,
+                    transient=has_transient_network_failure(image),
                 )
             elif (
                 command.intent is RefreshIntent.DATA_REFRESH
@@ -9033,6 +9034,8 @@ class RefreshTask:
         self._last_memory_maintenance_monotonic = now
 
         before = self._read_memory_stats()
+        if reason in ("weather-display-preflight", "weather-liveness-window", "weather-rotation-preparation"):
+            release_decoded_art()
         collected_objects = 0
         try:
             collected_objects = gc.collect()

@@ -3,6 +3,7 @@
 A stale-cache or local-fallback result keeps the screen usable, so retrying it
 on the generic failure ladder only occupies the single refresh worker. Every
 plugin waits for a configurable floor, never longer than its saved interval.
+An attested temporary connection failure can use a shorter default once.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import threading
 
 
 DEFAULT_DEGRADED_DATA_RETRY_SECONDS = 30 * 60
+FIRST_NETWORK_RETRY_SECONDS = 3 * 60
 MAX_DEGRADED_DATA_RETRY_SECONDS = 24 * 60 * 60
 DEGRADED_DATA_RETRY_CONFIG_KEY = "degraded_data_retry_seconds"
 DEGRADED_DATA_ERROR_PREFIX = "DATA source is display-safe but unhealthy"
@@ -46,8 +48,11 @@ def degraded_data_retry_config_keys(plugin_id):
     return (f"{plugin_id}_degraded_retry_seconds", DEGRADED_DATA_RETRY_CONFIG_KEY)
 
 
-def degraded_data_retry_floor_seconds(plugin_id, payload, get_config):
-    """Return min(configured floor, saved interval) for one degraded DATA retry."""
+def degraded_data_retry_floor_seconds(plugin_id, payload, get_config, *, transient=False, previous=None):
+    """Explicit configuration always takes precedence over the first-failure default."""
+    default = DEFAULT_DEGRADED_DATA_RETRY_SECONDS
+    if transient and _failure_pending(previous) is False:
+        default = FIRST_NETWORK_RETRY_SECONDS
     configured = next(
         (
             seconds
@@ -57,7 +62,7 @@ def degraded_data_retry_floor_seconds(plugin_id, payload, get_config):
             )
             if seconds is not None
         ),
-        float(DEFAULT_DEGRADED_DATA_RETRY_SECONDS),
+        float(default),
     )
     floor = min(configured, float(MAX_DEGRADED_DATA_RETRY_SECONDS))
     interval = saved_refresh_interval_seconds(payload)
@@ -68,10 +73,9 @@ def _instance_uuid_hash(instance_uuid):
     return hashlib.sha256(str(instance_uuid).encode("utf-8")).hexdigest()[:16]
 
 
-def _lane_is_degraded(lane_state):
-    """Whether persisted DATA state ends in a degraded result newer than any success."""
-    error = getattr(lane_state, "last_error", None)
-    if not isinstance(error, str) or not error.startswith(DEGRADED_DATA_ERROR_PREFIX):
+def _failure_pending(lane_state):
+    """Resource deferrals also set next_retry_at. Check actual outcomes across restarts."""
+    if lane_state is None or lane_state.last_failure_at is None:
         return False
     try:
         failed_at = datetime.fromisoformat(lane_state.last_failure_at)
@@ -79,7 +83,14 @@ def _lane_is_degraded(lane_state):
             return True
         return failed_at > datetime.fromisoformat(lane_state.last_success_at)
     except (TypeError, ValueError):
-        return False
+        return None  # Neither announce recovery nor shorten backoff for ambiguous timestamps.
+
+
+def _lane_is_degraded(lane_state):
+    """Whether persisted DATA state ends in a degraded result newer than any success."""
+    error = getattr(lane_state, "last_error", None)
+    return (isinstance(error, str) and error.startswith(DEGRADED_DATA_ERROR_PREFIX)
+            and _failure_pending(lane_state) is True)
 
 
 class DegradedDataEpisodes:

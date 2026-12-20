@@ -18,16 +18,17 @@ class SourceProvenance(str, Enum):
 class _TrustedSourceProvenanceAttestation:
     """A typed process-local marker that image metadata cannot reproduce."""
 
-    __slots__ = ("provenance",)
+    __slots__ = ("provenance", "transient_network_failure")
 
-    def __init__(self, provenance: SourceProvenance):
+    def __init__(self, provenance: SourceProvenance, transient_network_failure: bool):
         self.provenance = provenance
+        self.transient_network_failure = transient_network_failure is True
 
     def __repr__(self) -> str:
         return "<trusted-source-provenance>"
 
 
-def attach_source_provenance(image, provenance, *, detail=""):
+def attach_source_provenance(image, provenance, *, detail="", transient_network_failure=False):
     """Bind a process-local source attestation and return ``image``."""
 
     if not hasattr(image, "info"):
@@ -40,7 +41,7 @@ def attach_source_provenance(image, provenance, *, detail=""):
     setattr(
         image,
         _ATTESTATION_ATTRIBUTE,
-        _TrustedSourceProvenanceAttestation(provenance),
+        _TrustedSourceProvenanceAttestation(provenance, transient_network_failure),
     )
     return image
 
@@ -52,3 +53,8 @@ def read_source_provenance(image):
     if type(attestation) is not _TrustedSourceProvenanceAttestation:
         return None
     return attestation.provenance
+
+
+def has_transient_network_failure(image):
+    attestation = getattr(image, _ATTESTATION_ATTRIBUTE, None)
+    return type(attestation) is _TrustedSourceProvenanceAttestation and attestation.transient_network_failure

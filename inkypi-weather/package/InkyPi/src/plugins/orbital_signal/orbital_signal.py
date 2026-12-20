@@ -21,6 +21,7 @@ from plugins.base_plugin.render_provenance import (
     attach_source_provenance,
 )
 from runtime.refresh_contracts import TaskCancelled
+from utils.decoded_art import decoded_art_cache
 from utils.doodle_backdrop import paint_doodles
 from utils.local_wordmark import load_source_logo
 from utils.picture_grounds import cut_flat_ground
@@ -274,7 +275,7 @@ def _two_tone_icon(name, size, ink, accent):
     return tinted
 
 
-@lru_cache(maxsize=32)
+@decoded_art_cache(maxsize=32)
 def _provider_logo(provider_id):
     """The provider's official logo in its own colours, straight on the page."""
     if type(provider_id) is not int:
@@ -289,7 +290,7 @@ def _provider_logo(provider_id):
         return None
 
 
-@lru_cache(maxsize=32)
+@decoded_art_cache(maxsize=32)
 def _rocket_logo(key):
     """An official rocket or mission logo by key, in its own colours."""
     try:
@@ -351,7 +352,7 @@ class OrbitalSignal(BasePlugin):
     CACHE_SCHEMA = CACHE_SCHEMA
 
     @staticmethod
-    @lru_cache(maxsize=1)
+    @decoded_art_cache(maxsize=1)
     def _cached_wordmark_source():
         with safe_open_image(WORDMARK_ASSET_PATH) as source:
             wordmark = source.convert("RGBA")

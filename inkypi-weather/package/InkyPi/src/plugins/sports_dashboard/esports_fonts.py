@@ -15,7 +15,7 @@ from utils.app_utils import get_base_ui_font
 from utils.fonts import load_font
 
 from .esports_font_runs import EsportsFont
-from .render_fonts import render_font
+from .render_fonts import reference_height, render_font
 
 
 _ACTIVE = ContextVar("esports_type", default=None)
@@ -119,8 +119,8 @@ def _load(size, bold=False, *, game, family, role):
             # A website variable font may default to its thin master.
             if key == "esports-montserrat-event":
                 font.set_variation_by_axes([700])
-            target, box = reference.getbbox("8H"), font.getbbox("8H")
-            actual = max(1, round(size * (target[3] - target[1]) / max(1, box[3] - box[1])))
+            target, box = reference_height(reference, "8H"), font.getbbox("8H")
+            actual = max(1, round(size * target / max(1, box[3] - box[1])))
             if actual != size:
                 font = font.font_variant(size=actual)
             return EsportsFont(font, reference)

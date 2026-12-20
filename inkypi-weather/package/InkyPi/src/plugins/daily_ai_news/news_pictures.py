@@ -15,7 +15,6 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -23,6 +22,7 @@ from PIL import Image
 
 from runtime.refresh_contracts import TaskCancelled
 from utils.atomic_file import atomic_write_json
+from utils.decoded_art import decoded_art_cache
 
 from .news_sources import lead_image_url
 
@@ -125,7 +125,7 @@ def article_picture(link, cache_path, *, http, context, cached_only, now=None):
     return picture
 
 
-@lru_cache(maxsize=4)
+@decoded_art_cache(maxsize=4)
 def _backdrop(kind):
     for name in (kind, "news"):
         path = BACKDROP_DIR / f"{name}.jpg"

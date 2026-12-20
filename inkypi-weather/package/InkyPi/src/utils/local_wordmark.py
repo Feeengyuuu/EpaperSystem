@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from utils.decoded_art import decoded_art_cache
 from utils.safe_image import ImageLimits, safe_open_image
 from utils.theme_utils import relative_luminance
 
@@ -62,7 +63,7 @@ def paste_local_wordmark(image, path, box, *, align="center"):
         return False
 
 
-@lru_cache(maxsize=32)
+@decoded_art_cache(maxsize=32)
 def _load_source_logo(path, modified_ns, byte_size):
     with safe_open_image(path, limits=_LIMITS) as source:
         logo = source.convert("RGBA")

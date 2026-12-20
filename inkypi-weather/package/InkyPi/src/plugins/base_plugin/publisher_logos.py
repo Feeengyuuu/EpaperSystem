@@ -15,6 +15,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from utils.decoded_art import decoded_art_cache
 from utils.safe_image import safe_open_image
 from utils.theme_utils import relative_luminance
 
@@ -141,7 +142,7 @@ def logo_key(name):
     return None
 
 
-@lru_cache(maxsize=64)
+@decoded_art_cache(maxsize=64)
 def _art(key):
     try:
         with safe_open_image(PUBLISHER_LOGO_DIR / f"{key}.png") as source:

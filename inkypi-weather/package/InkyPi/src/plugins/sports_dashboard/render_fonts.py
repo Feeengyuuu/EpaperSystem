@@ -4,9 +4,21 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from weakref import WeakValueDictionary
 
+from utils.fonts import GlyphSafeFont, SystemFont
+
 
 _FONTS = ContextVar("sports_render_fonts", default=None)
 _MAX_ACTIVE_KEYS = 128
+
+
+def reference_height(font, text):
+    """Measure the hinted height without caching a 4x face just for spacing.
+
+    SystemFont keeps the native vertical bounds. Its supersampling only
+    changes the horizontal bounds, which sports type matching discards.
+    """
+    box = GlyphSafeFont.getbbox(font, text) if isinstance(font, SystemFont) else font.getbbox(text)
+    return box[3] - box[1]
 
 
 @contextmanager

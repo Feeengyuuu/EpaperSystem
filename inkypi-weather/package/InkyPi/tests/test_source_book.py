@@ -227,6 +227,85 @@ def test_slow_source_fails_alone_on_its_child_deadline(tmp_path):
     assert (result["state"], result["error"]) == (UNAVAILABLE, "source_deadline")
 
 
+@pytest.mark.parametrize("fault, expected_calls", [
+    ("dns", 2), ("dns_expired", 1), ("slow", 1), ("rate_limit", 1), ("tls_then_dns", 2), ("proxy_then_dns", 2),
+])
+def test_child_deadline_only_gets_early_retry_after_connection_failure(tmp_path, monkeypatch, fault, expected_calls):
+    from io import BytesIO
+    from socket import gaierror
+
+    from requests.adapters import HTTPAdapter
+    from urllib3.connectionpool import HTTPConnectionPool
+    from urllib3.exceptions import NameResolutionError, ProxyError, SSLError
+    from urllib3.response import HTTPResponse
+    from utils import http_client
+
+    clock, calls = [0.0], []
+
+    def exchange(_pool, connection, method, url, **kwargs):
+        calls.append(method)
+        if fault == "tls_then_dns" and len(calls) == 1:
+            raise SSLError("certificate failure")
+        if fault == "proxy_then_dns" and len(calls) == 1:
+            raise ProxyError("proxy failure", OSError())
+        if (fault.startswith("dns") and len(calls) == 1) or fault.endswith("_then_dns"):
+            clock[0] = 9 if fault == "dns_expired" else 5
+            raise NameResolutionError("example.test", connection, gaierror("temporary failure"))
+        if fault == "rate_limit":
+            return HTTPResponse(body=BytesIO(b""), status=429, headers={"Retry-After": "60"}, preload_content=False)
+        clock[0] = 10
+        return HTTPResponse(body=BytesIO(b"{}"), status=200, preload_content=False)
+
+    monkeypatch.setattr(HTTPConnectionPool, "_make_request", exchange)
+    parent = TaskContext.never_cancelled(deadline_monotonic=30, clock=lambda: clock[0])
+    book = _book(tmp_path)
+    with http_client.TimeoutSession() as session:
+        session.trust_env = False
+        session.mount("https://", HTTPAdapter(max_retries=http_client._retry_policy()))
+        session._inkypi_adapter_retries = True
+        client = http_client.HttpClient(session=session)
+
+        def fetch(child):
+            return client.request_json("GET", "https://example.test/feed", context=child).data
+
+        result = book.load(_source(fetch, timeout_seconds=8), NOW, allow_network=True, context=parent)
+    assert result["error"] == ("HttpClientError" if fault.endswith("_then_dns") else "source_deadline")
+    assert book.transient_network_failure is fault.startswith("dns")
+    assert calls == ["GET"] * expected_calls
+    assert parent.remaining_seconds() >= 20
+
+
+@pytest.mark.parametrize("method, fault, eligible", [
+    ("GET", "ConnectionError", True), ("HEAD", "ReadTimeout", True),
+    ("POST", "ConnectionError", False), ("GET", "SSLError", False), ("GET", "ProxyError", False),
+])
+def test_only_transient_read_failures_allow_early_retry(tmp_path, method, fault, eligible):
+    from requests import exceptions
+    from utils.http_client import HttpClient, HttpStatusError
+
+    calls = []
+
+    class BrokenSession:
+        def request(self, verb, *_args, **_kwargs):
+            calls.append(verb)
+            raise getattr(exceptions, fault)("provider details")
+
+    def fetch(child):
+        return HttpClient(session=BrokenSession()).request_json(method, "https://example.test", context=child).data
+
+    book = _book(tmp_path)
+    book.load(_source(fetch), NOW, allow_network=True, context=_context())
+    assert calls == [method]
+    assert book.transient_network_failure is eligible
+
+    def throttled(child):
+        raise HttpStatusError("GET", "https://example.test", 429)
+
+    book.load(_source(throttled), NOW, allow_network=True, context=_context())
+    book.load(_source(fetch), NOW, allow_network=True, context=_context())
+    assert not book.transient_network_failure
+
+
 def test_parent_cancellation_still_propagates(tmp_path):
     book = _book(tmp_path)
     context = _context()

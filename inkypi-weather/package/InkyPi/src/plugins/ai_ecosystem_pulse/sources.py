@@ -34,9 +34,10 @@ GITHUB_TOPICS = ("agent-skills", "ai-agents", "mcp")
 REQUEST_TIMEOUT = (4, 15)
 USER_AGENT = "InkyPi AiEcosystemPulse/1.0"
 _ANCHOR_RE = re.compile(
-    r'<a[^>]+href="(?P<path>/[^"?#]+/[^"?#]+/[^"?#]+)"[^>]*>(?P<body>.*?)</a>',
+    r'<a\b[^>]*?\shref="(?P<path>/(?P<origin>[^"/?#\s]+/[^"/?#\s]+)/[^"/?#\s]+)"[^>]*>(?P<body>.*?)</a>',
     re.IGNORECASE | re.DOTALL,
 )
+_SITE_HOST = re.compile(r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")
 _TAG_RE = re.compile(r"<[^>]+>")
 _INSTALL_RE = re.compile(r"^(?P<number>\d+(?:\.\d+)?)(?P<suffix>[KMB]?)$", re.IGNORECASE)
 
@@ -86,7 +87,12 @@ def parse_skills_html(html, limit=6):
             continue
         source = parts[-2]
         name = " ".join(parts[1:-2]).strip()
-        if not name or "/" not in source:
+        # A repository is listed as /owner/repo/skill, a hosted skill as /site/host/skill.
+        # Match the displayed source against the link without visiting the external host.
+        origin = source.lower()
+        if _SITE_HOST.fullmatch(origin):
+            origin = f"site/{origin}"
+        if not name or origin != match.group("origin").lower():
             continue
         rows.append({
             "rank": int(parts[0]),

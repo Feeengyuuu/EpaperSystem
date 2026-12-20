@@ -26,11 +26,12 @@ def _reference(image, size):
 
 @pytest.mark.parametrize("width,height,edge,side", [
     (839, 443, 7, 37), (512, 512, 0, 128), (414, 781, 1, 62),
+    (300, 600, 7, 40), (300, 601, 7, 40), (300, 601, 7, 101), (210, 1041, 5, 52),
     (390, 390, 0, 300), (88, 40, 0, 44), (300, 290, 100, 122),
 ])
 def test_remote_team_logo_matches_contain_and_probe(width, height, edge, side):
-    # Include a portrait badge (different resampling order), odd crop offsets,
-    # translucent strokes, and a request that barely reduces the image.
+    # Include both pass orders, a rounded size that changes the pass order,
+    # odd crop offsets, translucent strokes and a small reduction.
     raw = random.Random(741).randbytes(width * height * 4)
     with closing(Image.frombytes("RGBA", (width, height), raw)) as pixels:
         with closing(Image.new("RGBA", (width + 2 * edge, height + 2 * edge))) as image:
@@ -42,8 +43,12 @@ def test_remote_team_logo_matches_contain_and_probe(width, height, edge, side):
 
 
 @pytest.mark.parametrize("kind", ["team", "brand", "validation"])
-def test_large_rgba_logo_has_no_second_full_size_pixel_buffer(kind, monkeypatch, tmp_path):
-    size = (844, 421)
+@pytest.mark.parametrize("size,team_fit,brand_fit", [
+    ((844, 421), (60, 30), (60, 30)),
+    ((421, 522), (48, 60), (24, 30)),
+    ((421, 844), (30, 60), (15, 30)),
+])
+def test_large_rgba_logo_has_no_second_full_size_pixel_buffer(kind, size, team_fit, brand_fit, monkeypatch, tmp_path):
     with closing(Image.new("RGBA", size, (246, 246, 246, 171))) as original:
         original.putpixel((200, 104), (71, 129, 211, 255))
         data = _png(original)
@@ -71,12 +76,12 @@ def test_large_rgba_logo_has_no_second_full_size_pixel_buffer(kind, monkeypatch,
     elif kind == "team":
         with closing(SportsDashboard._team_logo_from_bytes(data, 60)) as fitted:
             assert fitted.info[common.TEAM_LOGO_LIGHT_INFO_KEY] is True
-            assert fitted.size == (60, 30)
+            assert fitted.size == team_fit
     else:
         common.TEAM_LOGO_CACHE.clear()
         try:
             fitted = SportsDashboard._load_local_logo(str(path), (60, 30), alpha_threshold=8)
-            assert fitted.size == (60, 30)
+            assert fitted.size == brand_fit
         finally:
             common.TEAM_LOGO_CACHE.clear()
     assert allocations == []

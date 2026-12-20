@@ -275,6 +275,45 @@ def _fake_sources(monkeypatch):
         "unemployment": {"value": 4.2, "previous": 4.1, "period": "2026-09"}})
 
 
+def test_crypto_transport_failure_attests_a_single_early_data_retry(monkeypatch, tmp_path):
+    from datetime import timedelta
+    from requests import ConnectionError
+    from plugins.base_plugin.render_provenance import (
+        SourceProvenance, has_transient_network_failure, read_source_provenance,
+    )
+    from utils.http_client import HttpClient
+
+    class Offline:
+        def request(self, method, url, **kwargs):
+            assert method == "GET" and url == sources.COINGECKO_URL
+            raise ConnectionError("temporary DNS failure")
+
+    plugin = MoneyRadar({"id": "money_radar"})
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])
+    fetch_crypto = sources.fetch_crypto
+    _fake_sources(monkeypatch)
+    healthy = sources.fetch_crypto
+    settings = {"_inkypi_theme": {"mode": "day"}}
+    monkeypatch.setattr(sources, "local_now", lambda: NOW)
+    plugin.generate_image(settings, Device())
+
+    monkeypatch.setattr(sources, "local_now", lambda: NOW + timedelta(minutes=31))
+    monkeypatch.setattr(sources, "fetch_crypto", fetch_crypto)
+    monkeypatch.setattr(sources, "get_http_client", lambda: HttpClient(session=Offline()))
+    stale = plugin.generate_image(settings, Device())
+    assert read_source_provenance(stale) is SourceProvenance.STALE_CACHE
+    assert has_transient_network_failure(stale)
+    assert not has_transient_network_failure(plugin.generate_image({**settings, "_cached_render_only": True}, Device()))
+
+    monkeypatch.setattr(sources, "fetch_crypto", healthy)
+    monkeypatch.setattr(sources, "fetch_markets", lambda *_args: pytest.fail("fresh quotes refetched"))
+    monkeypatch.setattr(sources, "local_now", lambda: NOW + timedelta(minutes=34))
+    recovered = plugin.generate_image(settings, Device())
+    assert read_source_provenance(recovered) is SourceProvenance.LIVE
+    assert not has_transient_network_failure(recovered)
+
+
 def test_keyless_refresh_disables_key_gated_feeds(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])

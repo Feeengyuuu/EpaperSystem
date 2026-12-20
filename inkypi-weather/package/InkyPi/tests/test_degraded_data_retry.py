@@ -38,10 +38,68 @@ def _retry_seconds(task, instance, attempted_at):
     return (datetime.fromisoformat(state.next_retry_at) - attempted_at).total_seconds()
 
 
-def _commit(task, command, provenance, attempted_at):
-    image = attach_source_provenance(Image.new("RGB", (32, 16), "white"), provenance)
+def _commit(task, command, provenance, attempted_at, *, transient=False):
+    image = attach_source_provenance(Image.new("RGB", (32, 16), "white"), provenance,
+                                     transient_network_failure=transient)
     task._set_render_metadata(True, True, {})
     task._commit_command_result(command, task._resolve_playlist_command(command), image, attempted_at)
+
+
+@pytest.mark.parametrize("plugin", ["money_radar", "bay_alerts"])
+def test_temporary_network_failure_gets_one_early_turn_per_episode(tmp_path, plugin):
+    from runtime.refresh_planning import InstanceDueInput, collect_due_candidates
+    from runtime.runtime_state import RuntimeStateStore
+
+    task, instance, command = _degraded_runtime(tmp_path, plugin, {"interval": 1800})
+    succeeded = (NOW - timedelta(minutes=31)).isoformat()
+    task.runtime_state.record_success(instance.instance_uuid, succeeded)
+    _commit(task, command, SourceProvenance.STALE_CACHE, NOW, transient=True)
+
+    state = task.runtime_state.snapshot().instances[instance.instance_uuid]
+    assert state.data.last_success_at == succeeded
+    assert state.data.last_failure_at == NOW.isoformat()
+    assert "stale_cache" in state.data.last_error
+    assert _retry_seconds(task, instance, NOW) == 180
+    inputs = [InstanceDueInput(instance, state, has_cache=True)]
+    due = NOW + timedelta(minutes=3)
+    assert not collect_due_candidates(inputs, now=due - timedelta(seconds=1)).data
+    assert collect_due_candidates(inputs, now=due).data[0].instance == instance
+
+    # Restarting the in-memory backoff does not erase the persisted failure.
+    assert task.runtime_state.flush()
+    task.runtime_state = RuntimeStateStore(task.runtime_state.path)
+    assert task.runtime_state.snapshot().instances[instance.instance_uuid].data == state.data
+    task.retry_registry = RetryRegistry(jitter=lambda delay: delay)
+    task.runtime_state.record_attempt(instance.instance_uuid, due.isoformat())
+    _commit(task, command, SourceProvenance.STALE_CACHE, due, transient=True)
+    assert _retry_seconds(task, instance, due) == 1800
+    recovered = due + timedelta(minutes=30)
+    _commit(task, command, SourceProvenance.LIVE, recovered)
+    later = recovered + timedelta(minutes=31)
+    _commit(task, command, SourceProvenance.STALE_CACHE, later, transient=True)
+    assert _retry_seconds(task, instance, later) == 180
+
+
+@pytest.mark.parametrize("config, expected", [
+    ({"degraded_data_retry_seconds": 720}, 720), ({"money_radar_degraded_retry_seconds": 1200}, 1200),
+])
+def test_network_retry_preserves_explicit_floor(tmp_path, config, expected):
+    task, instance, command = _degraded_runtime(tmp_path, "money_radar", **config)
+    _commit(task, command, SourceProvenance.STALE_CACHE, NOW, transient=True)
+    assert _retry_seconds(task, instance, NOW) == expected
+
+
+@pytest.mark.parametrize("prior_failure, expected", [(True, 1800), (False, 180)])
+def test_only_an_actual_prior_failure_blocks_early_network_retry(tmp_path, prior_failure, expected):
+    task, instance, command = _degraded_runtime(tmp_path, "bay_alerts")
+    prior = (NOW - timedelta(minutes=1)).isoformat()
+    task.runtime_state.record_success(instance.instance_uuid, (NOW - timedelta(hours=1)).isoformat())
+    if prior_failure:
+        task.runtime_state.record_failure(instance.instance_uuid, prior, "provider failed", NOW.isoformat())
+    else:
+        task.runtime_state.record_deferral(instance.instance_uuid, prior, NOW.isoformat())
+    _commit(task, command, SourceProvenance.STALE_CACHE, NOW, transient=True)
+    assert _retry_seconds(task, instance, NOW) == expected
 
 
 def test_hourly_calendar_degraded_replay_retries_at_saved_cadence_not_every_five_minutes(tmp_path):

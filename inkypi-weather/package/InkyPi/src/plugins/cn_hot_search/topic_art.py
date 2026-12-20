@@ -7,9 +7,9 @@ topic gets the street scene of 社会.
 
 from __future__ import annotations
 
-from functools import lru_cache
 from pathlib import Path
 
+from utils.decoded_art import decoded_art_cache
 from utils.safe_image import safe_open_image
 
 TOPIC_DIR = Path(__file__).resolve().parent / "assets" / "topics"
@@ -52,7 +52,7 @@ def topic(title, category=""):
     return named or next((key for word, key in CATEGORY_TOPICS.items() if word in str(category or "")), DEFAULT_TOPIC)
 
 
-@lru_cache(maxsize=16)
+@decoded_art_cache(maxsize=16)
 def _art(key):
     try:
         with safe_open_image(TOPIC_DIR / f"{key}.jpg") as source:

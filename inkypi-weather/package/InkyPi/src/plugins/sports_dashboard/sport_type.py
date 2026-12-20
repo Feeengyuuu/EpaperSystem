@@ -15,7 +15,7 @@ from utils.app_utils import get_base_ui_font
 from utils.fonts import load_font
 
 from .esports_font_runs import EsportsFont
-from .render_fonts import render_font
+from .render_fonts import reference_height, render_font
 from .score_fonts import football_score_league, score_font
 
 
@@ -77,9 +77,9 @@ def _load_text(size, bold=False, *, compact=False):
         primary = load_font(path, size)
         # Match cap height, not em size: Barlow's nominal 10px is visibly smaller
         # than the Chinese labels beside it. Preserve the requested line box.
-        target = get_base_ui_font(size, bold=bold).getbbox("8H")
+        target = reference_height(render_font(get_base_ui_font, size, bold), "8H")
         box = primary.getbbox("8H")
-        actual = max(1, round(size * (target[3] - target[1]) / max(1, box[3] - box[1])))
+        actual = max(1, round(size * target / max(1, box[3] - box[1])))
         if actual != size:
             primary = load_font(path, actual)
         return EsportsFont(primary, fallback)
@@ -101,8 +101,7 @@ def active_sport_font(size, bold=False):
     # a single CJK fallback rather than nesting a second Latin/CJK pairing.
     if sport in {"TENNIS", "MOTOGP"}:
         return render_font(_load_cjk, size, bold)
-    fallback = render_font(_TEXT_LOADERS[sport in COMPACT_TEXT], size, bold)
     if sport in BRAND_DISPLAY and bold and size >= 14:
         primary = score_font(sport, size, True, league=league)
-        return EsportsFont(primary, fallback.fallback if isinstance(fallback, EsportsFont) else fallback)
-    return fallback
+        return EsportsFont(primary, render_font(_load_cjk, size, bold))
+    return render_font(_TEXT_LOADERS[sport in COMPACT_TEXT], size, bold)

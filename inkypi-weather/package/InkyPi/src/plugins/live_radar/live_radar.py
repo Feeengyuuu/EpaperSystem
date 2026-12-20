@@ -31,6 +31,7 @@ from utils.plugin_cache import unix_sample_time
 from plugins.live_radar import comic_art, placeholder_art, stage_lights
 from plugins.live_radar.readable_fonts import readable_font
 from plugins.sports_dashboard.render_fonts import render_font_scope
+from utils.decoded_art import decoded_art_cache
 from utils.doodle_backdrop import paint_doodles
 from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled
@@ -3537,7 +3538,7 @@ class LiveRadar(BasePlugin):
         return next(name for name, least, _filename in LIVE_BACKDROP_FILES if live_count >= least)
 
     @staticmethod
-    @lru_cache(maxsize=len(LIVE_BACKDROP_FILES))
+    @decoded_art_cache(maxsize=len(LIVE_BACKDROP_FILES))
     def _load_live_backdrop(name):
         filename = next(filename for key, _least, filename in LIVE_BACKDROP_FILES if key == name)
         path = os.path.join(PLUGIN_DIR, filename)
@@ -3556,7 +3557,7 @@ class LiveRadar(BasePlugin):
         if art is None:
             return None
         share = LIVE_BACKDROP_SHARE["dark" if theme.get("mode") == "dark" else "light"]
-        scene = ImageOps.fit(art, image.size, method=self._resampling_filter())
+        scene = art if art.size == image.size else ImageOps.fit(art, image.size, method=self._resampling_filter())
         backdrop = Image.blend(Image.new("RGB", image.size, theme["bg"]), scene, share)
         image.paste(backdrop)
         return backdrop

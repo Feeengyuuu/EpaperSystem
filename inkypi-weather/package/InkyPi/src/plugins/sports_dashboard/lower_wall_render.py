@@ -52,6 +52,13 @@ WALL_FACE_OFF_SIDE_MIN = 46
 WALL_SOURCE_LOGO_DIR = os.path.join(LOCAL_TEAM_LOGO_DIR, "sources")
 
 
+def _ground_stats(image, box):
+    # Only the small patch beneath the label is needed. Even RGB -> RGB
+    # conversion copies the full canvas if it happens before the crop.
+    patch = image.crop(box)
+    return ImageStat.Stat(patch if patch.mode == "RGB" else patch.convert("RGB"))
+
+
 class LowerWallRenderMixin:
     def _draw_lower_live_wall(self, image, draw, bounds, games, now, settings=None):
         x1, y1, x2, y2 = [int(value) for value in bounds]
@@ -334,7 +341,7 @@ class LowerWallRenderMixin:
             return None
         left = x2 + 4 - logo.width if align == "right" else x1
         top = y1 + (y2 - y1 - logo.height) // 2
-        ground = ImageStat.Stat(image.convert("RGB").crop((left, top, left + logo.width, top + logo.height))).median
+        ground = _ground_stats(image, (left, top, left + logo.width, top + logo.height)).median
         ink = (255, 255, 255) if _kit_luminance(ground) < 0.4 else (20, 22, 28)
         logo = logo.copy()
         pixels = logo.load()
@@ -357,7 +364,7 @@ class LowerWallRenderMixin:
         if not venue or x2 - x1 < 30:
             return
         text, font = self._fit_text_ellipsis(draw, venue, x2 - x1, 9, bold=True, min_size=7)
-        ground = ImageStat.Stat(image.convert("RGB").crop((x1, y1, x2, y2))).median
+        ground = _ground_stats(image, (x1, y1, x2, y2)).median
         ink = (255, 255, 255) if _kit_luminance(ground) < 0.4 else (20, 22, 28)
         self._draw_text_in_box(draw, (x1, y1, x2, y2), text, font, ink)
 
@@ -581,7 +588,7 @@ class LowerWallRenderMixin:
         clock_w = self._text_width(draw, clock, clock_font)
         clock_left = inner_x2 - clock_w - 5
         # The clock sits straight on the band, white on a dark band or ink on a light one.
-        ground = ImageStat.Stat(image.convert("RGB").crop((clock_left, y1 + 3, inner_x2 + 3, y1 + 18))).median
+        ground = _ground_stats(image, (clock_left, y1 + 3, inner_x2 + 3, y1 + 18)).median
         clock_ink = (255, 255, 255) if _kit_luminance(ground) < 0.4 else (20, 22, 28)
         self._draw_text_in_box(draw, (inner_x1 + 30, y1 + 3, inner_x2, y1 + 18), clock, clock_font, clock_ink, align="right")
         # The venue fills the band between the league's logo and the clock: its logo, else its name.
@@ -730,7 +737,7 @@ class LowerWallRenderMixin:
         else None (nothing drawn)."""
         x1, y1, x2, y2 = [int(value) for value in box]
         path, stage = note
-        ground = tuple(round(value) for value in ImageStat.Stat(image.convert("RGB").crop((x1, y1, x2, y2))).mean[:3])
+        ground = tuple(round(value) for value in _ground_stats(image, (x1, y1, x2, y2)).mean[:3])
         mark = self._note_mark_image(path, y2 - y1, (x2 - x1) // 2, ground=ground)
         if mark is None:
             return None

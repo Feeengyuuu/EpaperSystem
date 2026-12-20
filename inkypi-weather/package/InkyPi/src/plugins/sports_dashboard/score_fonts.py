@@ -7,7 +7,7 @@ from pathlib import Path
 from utils.app_utils import get_base_ui_font
 from utils.fonts import load_font
 
-from .render_fonts import render_font
+from .render_fonts import reference_height, render_font
 
 
 FONT_DIR = Path(__file__).resolve().parent / "assets" / "fonts"
@@ -56,8 +56,7 @@ def _family(sport):
 def _digit_matched(paths, size, reference):
     """The first of ``paths`` with every digit, at the size whose digits stand as tall as
     ``reference``'s; ``reference`` when none opens."""
-    target = reference.getbbox("8")
-    target_height = target[3] - target[1]
+    target_height = reference_height(reference, "8")
     for path in paths:
         try:
             font = load_font(path, size)
