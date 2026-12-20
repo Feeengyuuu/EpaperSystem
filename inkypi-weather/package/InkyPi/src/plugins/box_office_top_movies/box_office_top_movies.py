@@ -437,6 +437,12 @@ class BoxOfficeTopMovies(BasePlugin):
         stale = False
         theme_render_only = bool(settings.get("_theme_render_only"))
         force_refresh = self._force_refresh_requested(settings)
+        # A saved weekend may contain only the numbered leader. Retry a short chart
+        # on the next data pass, keeping it for offline, theme and poster-only use.
+        if (cache_is_fresh and cache.get("source_label") == "The Numbers"
+                and len(cache["movies"]) < items_count
+                and (cache["movies"][0].get("extra") or {}).get("chart_weekend")):
+            force_refresh = True
         if settings.get("_movie_media_only"):
             if not self._media_repair_ready(settings, device_config, dimensions):
                 raise TaskCancelled("Movie media repair source expired or changed; await DATA refresh")
@@ -1039,6 +1045,7 @@ class BoxOfficeTopMovies(BasePlugin):
         parser.feed(html_text or "")
         movies = []
         seen_titles = set()
+        unranked = {}
         chart_columns = {}
         chart_width = 0
         weekend = self._the_numbers_weekend(html_text)
@@ -1053,7 +1060,7 @@ class BoxOfficeTopMovies(BasePlugin):
             if len(cells) < 3:
                 continue
             rank = self._rank_from_cell(cells[0])
-            if not rank:
+            if not rank and (len(cells) != chart_width or cells[0] not in {"-", "–", "—"}):
                 continue
 
             title, title_link = self._movie_title_from_row(row)
@@ -1062,10 +1069,12 @@ class BoxOfficeTopMovies(BasePlugin):
             normalized_title = _normalize_title(title)
             if normalized_title in seen_titles:
                 continue
-            seen_titles.add(normalized_title)
-
             money_values = [value for value in (self._money_text(cell) for cell in cells) if value]
             weekend_gross = money_values[0] if money_values else ""
+            if not rank:
+                weekend_gross = self._unranked_weekend_gross(row, chart_columns, title_link)
+                if not weekend_gross:
+                    continue
             total_gross = money_values[-1] if len(money_values) > 1 else ""
             theaters = self._theater_count_from_cells(cells)
             weeks = self._last_small_int(cells)
@@ -1082,8 +1091,8 @@ class BoxOfficeTopMovies(BasePlugin):
                     extra["theater_average"] = self._money_text(cells[average_column])
                 extra.update(self._the_numbers_movement(cells, chart_columns))
 
-            movies.append(BoxOfficeMovie(
-                rank=rank,
+            movie = BoxOfficeMovie(
+                rank=rank or 0,
                 title=title,
                 weekend_gross=weekend_gross,
                 total_gross=total_gross,
@@ -1091,10 +1100,48 @@ class BoxOfficeTopMovies(BasePlugin):
                 weeks=weeks,
                 chart_url=title_link or chart_url,
                 extra=extra,
-            ))
+            )
+            if rank:
+                movies.append(movie)
+                seen_titles.add(normalized_title)
+            else:
+                unranked.setdefault(normalized_title, movie)
 
+        pending = [movie for title, movie in unranked.items() if title not in seen_titles]
+        if pending:
+            self._fill_provisional_ranks(movies, pending)
         movies.sort(key=lambda movie: movie.rank)
         return movies
+
+    @staticmethod
+    def _unranked_weekend_gross(row, columns, title_link):
+        """Require a linked film and its Gross, never a theater average or running total."""
+        gross = columns.get("gross")
+        title = columns.get("title", columns.get("movie"))
+        if (columns.get("rank") != 0 or gross is None or title is None
+                or "/movie/" not in title_link or row[title]["link"] != title_link):
+            return ""
+        value = row[gross]["text"]
+        if not re.fullmatch(r"\$(?:\d{1,3}(?:,\d{3})+|\d+)", value) or not two_markets.money_value(value):
+            return ""
+        return value
+
+    @staticmethod
+    def _fill_provisional_ranks(movies, pending):
+        """The Numbers can report grosses before assigning ranks. Keep its numbered places."""
+        published = {movie.rank: two_markets.money_value(movie.weekend_gross) or 0 for movie in movies}
+        pending.sort(key=lambda movie: two_markets.money_value(movie.weekend_gross), reverse=True)
+        for rank in range(1, MAX_ITEMS + 1):
+            if not pending:
+                break
+            gross = two_markets.money_value(pending[0].weekend_gross)
+            # A missing report can leave a hole above a higher-grossing, numbered film.
+            if rank in published or any(place > rank and amount > gross for place, amount in published.items()):
+                continue
+            movie = pending.pop(0)
+            movie.rank = rank
+            movie.extra["provisional_rank"] = True
+            movies.append(movie)
 
     @staticmethod
     def _the_numbers_weekend(html_text):
@@ -1626,7 +1673,7 @@ class BoxOfficeTopMovies(BasePlugin):
             draw.text((margin, margin + int(header_h * 0.58)), copy["subtitle"], fill=accent, font=subtitle_font)
 
         metadata = (movies[0].extra or {}).get("source_metadata") if movies else None
-        meta = self._updated_text(generated_at, source_label, stale)
+        meta = self._updated_text(generated_at, source_label, stale, movies)
         if self._is_china_chart(settings, source_label):
             source_time = self._parse_datetime((metadata or {}).get("source_updated_at"))
             when = source_time.astimezone(SHANGHAI).strftime("%m/%d %H:%M") if source_time else "时间未知"
@@ -2046,10 +2093,11 @@ class BoxOfficeTopMovies(BasePlugin):
     def _poster_cache_path(self, movie):
         return self._poster_store().path(movie.poster_url or movie.title)
 
-    def _updated_text(self, generated_at, source_label, stale):
+    def _updated_text(self, generated_at, source_label, stale, movies=()):
         when = generated_at.strftime("%m/%d %H:%M") if isinstance(generated_at, datetime) else ""
         prefix = "\u65e7\u6570\u636e " if stale and self._is_china_chart({}, source_label) else ("STALE " if stale else "")
-        return f"{prefix}{source_label} {when}".strip()
+        provisional = "Provisional · " if two_markets.has_provisional_ranks(movies) else ""
+        return f"{prefix}{provisional}{source_label} {when}".strip()
 
     def _context_summary(self, source_label, movies):
         prefix = "\u4e2d\u56fd\u5927\u9646\u7535\u5f71\u7968\u623f: " if self._is_china_chart({}, source_label) else "North America box office: "

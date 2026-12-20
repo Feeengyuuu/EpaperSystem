@@ -536,7 +536,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
             subtitle = self._subtitle_for_source(source_label, len(movies))
             draw.text((margin, margin + int(header_h * 0.58)), subtitle, fill=accent, font=subtitle_font)
 
-        meta = self._updated_text(generated_at, source_label, stale)
+        meta = self._updated_text(generated_at, source_label, stale, movies)
         meta_w = draw.textlength(meta, font=small_font)
         draw.text((width - margin - meta_w, margin + int(header_h * 0.62)), meta, fill=colors["muted"], font=small_font)
 

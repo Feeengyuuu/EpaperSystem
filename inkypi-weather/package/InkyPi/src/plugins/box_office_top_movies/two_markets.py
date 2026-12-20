@@ -237,6 +237,8 @@ def weekly_change(movie):
 def rank_move(movie):
     """("up" | "down" | "new", places) from last week's rank to this week's; None when unchanged
     or unknown."""
+    if (movie.extra or {}).get("provisional_rank"):
+        return None
     previous = (movie.extra or {}).get("previous_rank")
     if previous == "new":
         return "new", 0
@@ -255,6 +257,10 @@ def america_total(movies):
     if not any(grosses):
         return ""
     return f"北美 TOP{len(movies)} {compact_money('$' + str(sum(value for value in grosses if value)))}"
+
+
+def has_provisional_ranks(movies):
+    return any((movie.extra or {}).get("provisional_rank") for movie in movies)
 
 
 def chart_weekend(snapshot):
@@ -308,6 +314,7 @@ class _Page:
 
     def __init__(self, plugin, dimensions, settings):
         self.plugin = plugin
+        self.items_count = plugin._bounded_int(settings.get("itemsCount"), 5, 1, 5)
         self.width, self.height = dimensions
         self.sx, self.sy = self.width / BASE_SIZE[0], self.height / BASE_SIZE[1]
         theme = settings.get("_inkypi_theme") or {}
@@ -418,6 +425,10 @@ def _draw_column(page, left, right, market, snapshot):
     scale = row_scale(market, rows)
     for index, movie in enumerate(rows):
         _draw_row(page, left, right, market, movie, 240 + index * 54, scale, first=index == 0)
+    if market == "america" and len(movies) < page.items_count:
+        middle = (240 + len(rows) * 54 + 456) / 2
+        page.draw.text((page.x((left + right) / 2), page.y(middle)), f"本期暂有 {len(movies)} 部影片数据",
+                       font=page.font(14), fill=colors["text"], anchor="mm")
 
 
 def _draw_banner(page, left, right, market, snapshot=None):
@@ -446,8 +457,10 @@ def _draw_banner(page, left, right, market, snapshot=None):
     paste_icon(page.canvas, "liberty", tile_centre, page.y(51), page.y(27), BANNER_TEXT, max_width=page.x(24),
                anchor="center")
     weekend = chart_weekend(snapshot)
-    title_end = left + 54 + page.text((left + 54, 51), f"北美 · {weekend} 周末" if weekend else "北美 · 本期", 18,
-                                      BANNER_TEXT)
+    title = f"北美 · {weekend} 周末" if weekend else "北美 · 本期"
+    if snapshot is not None and has_provisional_ranks(snapshot.movies):
+        title += "暂排"
+    title_end = left + 54 + page.text((left + 54, 51), title, 18, BANNER_TEXT)
     # The skyline ends at the banner's right margin and the caption stops short of it.
     skyline = paste_icon(page.canvas, "skyline", page.x(right - 10), page.y(54), page.y(24), BANNER_TEXT,
                          max_width=page.x(54), anchor="right")
