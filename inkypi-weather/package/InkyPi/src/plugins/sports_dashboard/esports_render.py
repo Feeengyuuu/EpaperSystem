@@ -346,7 +346,10 @@ class EsportsRenderMixin:
 
         self._draw_valve_esports_focus_card(image, draw, right_x, right_w, 78, primary, main_event, now, accent)
         sections = self._valve_sidebar_secondary_sections(primary)
-        section_ys = (282, 374) if len(sections) > 1 else (282,)
+        # Share the empty schedule's heading with its status, leaving room for
+        # two normal results or one larger scorecard from the same event.
+        compact_schedule = bool(primary.get("auto_follow") and not sections[0][1] and sections[1][1])
+        section_ys = (282, 326 if compact_schedule else 374)
         for section_y, (section_title, rows) in zip(section_ys, sections):
             self._draw_valve_esports_recent_rows(
                 image,
@@ -358,6 +361,7 @@ class EsportsRenderMixin:
                 primary,
                 accent,
                 title=section_title,
+                compact_schedule=compact_schedule,
             )
         paint_list_backdrop(image, (right_x + 2, 274, width - 2, height - 2), "esports", COLORS["panel"], (COLORS["paper"], COLORS["panel"]))
 
@@ -387,7 +391,7 @@ class EsportsRenderMixin:
                 event for event in primary.get("recent") or []
                 if event is not main and event.get("match_id") != main.get("match_id")
             ]
-            return [("UPCOMING", upcoming[:1]), ("RECENT", recent[:1])]
+            return [("UPCOMING", upcoming[:1]), ("RECENT", recent[:1] if upcoming else recent[:2])]
         title, rows = SportsDashboard._valve_sidebar_secondary_section(primary)
         if str(primary.get("sport") or "").strip().casefold() != "blast open":
             return [(title, rows)]
@@ -1098,18 +1102,26 @@ class EsportsRenderMixin:
         letters = "".join(ch for ch in words[0].upper() if ch.isalnum())
         return (letters[:3] or "?")
 
-    def _draw_valve_esports_recent_rows(self, image, draw, right_x, right_w, y, events, primary, accent, title="RECENT"):
+    def _draw_valve_esports_recent_rows(self, image, draw, right_x, right_w, y, events, primary, accent,
+                                        title="RECENT", *, compact_schedule=False):
         cs2_upcoming = bool(primary.get("auto_follow") and title == "UPCOMING")
         if cs2_upcoming:
             accent = COLORS["valve_cs_accent"]
         self._draw_section_header(draw, right_x, right_w, y, title, accent)
         if not events:
             empty_text = "No more scheduled matches" if title != "RECENT" else "No more Valve results"
-            if primary.get("auto_follow") and title == "UPCOMING":
+            if cs2_upcoming:
                 source = str(primary.get("source_state") or "").upper()
                 unavailable = any(state in source for state in ("STALE", "PARTIAL", "AUTH", "LIMIT", "NO KEY"))
                 if "schedule_state" in primary:
                     unavailable = primary["schedule_state"] != "fresh"
+                if compact_schedule:
+                    message = "赛程暂不可用" if unavailable else "暂无后续对阵"
+                    self._draw_text_in_box(
+                        draw, (right_x + 124, y + 2, right_x + right_w - 14, y + 23),
+                        message, self._font(13, True), COLORS["text"], align="right",
+                    )
+                    return
                 empty_text = "Schedule unavailable" if unavailable else "No further event matches"
             scope_drawn = (
                 title == "RECENT" and str(primary.get("series") or "").upper() == "CS"
@@ -1129,6 +1141,9 @@ class EsportsRenderMixin:
             )
             return
         row_y = y + 29
+        if compact_schedule and title == "RECENT" and len(events) == 1:
+            self._draw_valve_esports_recent_row(image, draw, right_x, right_w, row_y, events[0], accent, expanded=True)
+            return
         visible_events = events[:3]
         for index, event in enumerate(visible_events):
             top = row_y + index * 55
@@ -1155,10 +1170,10 @@ class EsportsRenderMixin:
         if filler:
             image.paste(filler, (x1, y2 - height + 1), filler)
 
-    def _draw_valve_esports_recent_row(self, image, draw, right_x, right_w, y, event, accent):
+    def _draw_valve_esports_recent_row(self, image, draw, right_x, right_w, y, event, accent, *, expanded=False):
         row_x1 = right_x + 14
         row_x2 = right_x + right_w - 14
-        row_h = 50
+        row_h = 105 if expanded else 50
         draw.rounded_rectangle((row_x1, y, row_x2, y + row_h), radius=4, fill=COLORS["panel"], outline=COLORS["border"], width=1)
         draw.rectangle((row_x1 + 1, y + 1, row_x1 + 5, y + row_h - 1), fill=accent)
         date_label, time_label = self._valve_match_datetime_labels(event)
@@ -1191,6 +1206,9 @@ class EsportsRenderMixin:
         if not event.get("feed_fresh", True):
             score = "STALE"
         decided = event.get("feed_fresh", True) and self._hub_event_state(event) == "final"
+        if expanded:
+            self._draw_cs2_single_result(image, draw, row_x1, row_x2, y, event, score, decided)
+            return
         score, score_font = self._fit_text_ellipsis(draw, score, 40 - (KIT_RESULT_EXTRA if decided else 0), 13, bold=True, min_size=9)
         icon_size = 17
         team_y1 = y + 21
@@ -1209,6 +1227,20 @@ class EsportsRenderMixin:
         detail = self._valve_match_detail_label(event, compact=True)
         detail, detail_font = self._fit_text_ellipsis(draw, detail, row_x2 - row_x1 - 22, 7, bold=True, min_size=6)
         self._draw_centered_in_box(draw, (row_x1 + 10, y + 38, row_x2 - 10, y + row_h - 1), detail, detail_font, COLORS["muted"])
+
+    def _draw_cs2_single_result(self, image, draw, left, right, y, event, score, decided):
+        center = (left + right) // 2
+        score, font = self._fit_text_ellipsis(draw, score, 80 - KIT_RESULT_EXTRA, 26, bold=True, min_size=12)
+        self._draw_kit_result_score(draw, (center - 40, y + 27, center + 40, y + 62), score, font,
+                                    winner=None if decided else "", draw_text=self._draw_esports_match_text)
+        for side, x in (("a", left + 38), ("b", right - 38)):
+            self._draw_valve_team_icon(image, draw, event, side, x - 17, y + 26, 34)
+            name, font = self._fit_text_ellipsis(draw, self._valve_team_display_name(event, side), 62,
+                                                 13, bold=True, min_size=9)
+            self._draw_esports_match_text(draw, (x - 31, y + 62, x + 31, y + 81), name, font, COLORS["text"])
+        detail, font = self._fit_text_ellipsis(draw, self._valve_match_detail_label(event, compact=True),
+                                               right - left - 22, 10, bold=True, min_size=8)
+        self._draw_centered_in_box(draw, (left + 10, y + 83, right - 10, y + 101), detail, font, COLORS["muted"])
 
     @staticmethod
     def _valve_match_datetime_labels(event, fallback_start=None):

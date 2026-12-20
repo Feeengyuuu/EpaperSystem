@@ -100,6 +100,83 @@ def test_next_focus_match_is_not_repeated_in_upcoming_after_deserialization():
     assert SportsDashboard._valve_sidebar_secondary_sections(card) == [("UPCOMING", []), ("RECENT", [])]
 
 
+@pytest.mark.parametrize("palette", [common.DAY_COLORS, common.DEEP_NIGHT_COLORS])
+@pytest.mark.parametrize("schedule_state", ["fresh", "unavailable"])
+def test_empty_cs2_schedule_makes_room_for_two_same_event_results(monkeypatch, palette, schedule_state):
+    now = datetime(2026, 12, 20, 18, 24, tzinfo=timezone.utc)
+    live = cs_match(now, status="running", offset=-0.25)
+    results = [cs_match(now, match_id=i, status="finished", offset=-hours)
+               for i, hours in [(502, 4), (503, 21), (504, 25)]]
+    other = cs_match(now, match_id=505, status="finished", offset=-2, event="Another Cup")
+    other["serie"]["id"] = 1002
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    card = plugin._parse_pandascore_cs2_card([live, other, *reversed(results)], timezone.utc, now, {})
+    card["schedule_state"] = schedule_state
+    drawn, texts = [], []
+    original = plugin._draw_valve_esports_recent_row
+    original_text = ImageDraw.ImageDraw.text
+
+    def record_row(image, draw, x, width, y, event, accent):
+        drawn.append((event["match_id"], y))
+        return original(image, draw, x, width, y, event, accent)
+
+    def record_text(draw, xy, text, *args, **kwargs):
+        texts.append((text, draw.textbbox(xy, text, font=kwargs.get("font"))))
+        return original_text(draw, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *_: None)
+    monkeypatch.setattr(plugin, "_draw_valve_esports_recent_row", record_row)
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record_text)
+    token = common._ACTIVE_COLORS.set(palette)
+    try:
+        with Image.new("RGB", (800, 480), palette["paper"]) as canvas:
+            plugin._draw_valve_esports_sidebar(canvas, 552, {"primary": card}, "PANDASCORE LIVE", now)
+    finally:
+        common._ACTIVE_COLORS.reset(token)
+    assert [match_id for match_id, _ in drawn] == ["502", "503"]
+    boxes = dict(texts)
+    message = "暂无后续对阵" if schedule_state == "fresh" else "赛程暂不可用"
+    assert boxes["UPCOMING"][2] < boxes[message][0] < boxes[message][2] <= 786
+    assert boxes[message][3] < boxes["RECENT"][1] < boxes["RECENT"][3] < drawn[0][1]
+    assert drawn[0][1] + 50 < drawn[1][1] and drawn[1][1] + 50 < 480
+
+
+def test_cs2_results_never_repeat_the_focus_and_give_way_to_the_next_fixture():
+    now = datetime(2026, 12, 20, 18, 24, tzinfo=timezone.utc)
+    rows = [cs_match(now, status="finished", offset=-i, match_id=500 + i) for i in (1, 2, 3)]
+    card = SportsDashboard._parse_pandascore_cs2_card(rows, timezone.utc, now, {})
+    card["main"] = dict(card["main"])
+    assert SportsDashboard._valve_sidebar_secondary_sections(card) == [
+        ("UPCOMING", []), ("RECENT", card["recent"][1:3]),
+    ]
+    card["upcoming"] = [{"match_id": "600"}]
+    assert SportsDashboard._valve_sidebar_secondary_sections(card) == [
+        ("UPCOMING", card["upcoming"]), ("RECENT", card["recent"][1:2]),
+    ]
+
+
+@pytest.mark.parametrize("palette", [common.DAY_COLORS, common.DEEP_NIGHT_COLORS])
+def test_a_lone_cs2_result_uses_the_space_below_the_compact_schedule(monkeypatch, palette):
+    now = datetime(2026, 12, 20, 18, 24, tzinfo=timezone.utc)
+    live = cs_match(now, status="running", offset=-1)
+    finished = cs_match(now, match_id=502, status="finished", offset=-4)
+    finished["results"] = [{"team_id": 1, "score": 1}, {"team_id": 2, "score": 2}]
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    card = plugin._parse_pandascore_cs2_card([live, finished], timezone.utc, now, {})
+    logos = []
+    monkeypatch.setattr(plugin, "_draw_valve_team_icon", lambda im, draw, event, side, x, y, size:
+                        logos.append((event["match_id"], side, y, size)))
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *_: None)
+    token = common._ACTIVE_COLORS.set(palette)
+    try:
+        with Image.new("RGB", (800, 480), palette["paper"]) as canvas:
+            plugin._draw_valve_esports_sidebar(canvas, 552, {"primary": card}, "PANDASCORE LIVE", now)
+    finally:
+        common._ACTIVE_COLORS.reset(token)
+    assert [side for match, side, top, size in logos
+            if match == "502" and size >= 28 and 355 < top < top + size < 460] == ["a", "b"]
+
+
 def test_other_event_cannot_replace_current_events_stale_schedule():
     now = datetime(2026, 9, 6, 12, tzinfo=timezone.utc)
     live = cs_match(now, status="running", offset=-1)
