@@ -42,7 +42,10 @@ def contrast_ratio(first, second):
 def test_every_theme_capable_builtin_renderer_owns_two_valid_palettes():
     manifests = load_all_builtin_manifests()
 
-    assert len(manifests) == 77
+    assert len(manifests) == 82
+    assert {"city_archives", "daily_trading_card", "fremont_weekend", "game_updates", "tech_deals"} <= {
+        manifest.id for manifest in manifests
+    }
     static_cache_only = {
         manifest.id
         for manifest in manifests

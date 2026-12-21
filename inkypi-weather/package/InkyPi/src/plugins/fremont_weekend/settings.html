@@ -1,0 +1,16 @@
+<input type="hidden" name="refreshOnDisplay" id="refreshOnDisplay" value="false">
+<div class="form-group">
+  <small>按太平洋时间显示本周五至周日的天气、Fremont 图书馆活动、Irvington 农贸市场常规时间、东湾公园入口和公告。临时变动和节假日安排请出发前查看官网。</small>
+</div>
+<div class="form-group">
+  <label class="form-label" for="fontFamily">字体</label>
+  <select name="fontFamily" id="fontFamily">
+    {% for font_name in available_fonts %}<option value="{{ font_name }}">{{ font_name }}</option>{% endfor %}
+  </select>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const selected = typeof pluginSettings !== 'undefined' && pluginSettings.fontFamily;
+  document.getElementById('fontFamily').value = selected || 'Microsoft YaHei';
+});
+</script>

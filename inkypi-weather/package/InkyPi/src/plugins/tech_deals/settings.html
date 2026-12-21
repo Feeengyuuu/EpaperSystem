@@ -1,0 +1,14 @@
+<input type="hidden" name="refreshOnDisplay" id="refreshOnDisplay" value="false">
+<div class="form-group">
+  <small>从 Slickdeals 和 DealNews 精选北美数码优惠，标出发布时的美元报价与购买条件。下单前请以商家结算价为准。</small>
+  <label class="form-label" for="watchTerms">优先关键词，用逗号分隔</label>
+  <input type="text" name="watchTerms" id="watchTerms" maxlength="160" placeholder="SSD, MacBook, RTX, 3D Printer">
+  <small>优先显示命中任一关键词的商品，其他位置由最新数码优惠补齐。</small>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  if (typeof pluginSettings !== 'undefined') {
+    document.getElementById('watchTerms').value = pluginSettings.watchTerms || '';
+  }
+});
+</script>

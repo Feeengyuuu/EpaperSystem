@@ -1,0 +1,17 @@
+<input type="hidden" name="refreshOnDisplay" id="refreshOnDisplay" value="false">
+<div class="form-group">
+  <label class="form-label" for="gameAppIds">关注的 Steam App ID</label>
+  <input class="form-input" type="text" name="gameAppIds" id="gameAppIds" maxlength="128"
+         placeholder="例如 730, 570, 2767030">
+  <small>最多 6 款，用逗号或空格分隔。留空时优先使用本机 Steam 个人主页缓存中的近期游戏，没有可用记录时展示热门游戏。填写后只看指定游戏。</small>
+</div>
+<div class="form-group">
+  <small>每两小时读取 Steam 官方公告，优先显示简体中文。区分补丁、赛事和活动，赞数与评论数属于公告本身。无需额外密钥。</small>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  if (typeof pluginSettings !== 'undefined' && pluginSettings.gameAppIds) {
+    document.getElementById('gameAppIds').value = pluginSettings.gameAppIds;
+  }
+});
+</script>

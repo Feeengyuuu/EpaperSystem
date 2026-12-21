@@ -1,0 +1,16 @@
+<input type="hidden" name="refreshOnDisplay" id="refreshOnDisplay" value="false">
+<div class="form-group">
+  <label class="form-label" for="collection">选集</label>
+  <select id="collection" name="collection">
+    <option value="featured">朱紫 151 · 特绘与全图卡</option>
+    <option value="classic">朱紫 151 · 关都图鉴</option>
+    <option value="skies">剑盾 · Evolving Skies 特绘卡</option>
+  </select>
+  <small>每天展示一张宝可梦英文卡，含卡面、招式、插画师与可用的图鉴和行情。卡片来自 TCGdex，图鉴来自 PokéAPI。按太平洋时间选择当天内容，轮播使用本地缓存。</small>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  if (typeof pluginSettings !== 'undefined' && ['classic', 'skies'].includes(pluginSettings.collection))
+    document.getElementById('collection').value = pluginSettings.collection;
+});
+</script>

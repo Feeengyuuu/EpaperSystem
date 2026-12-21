@@ -1,0 +1,19 @@
+{
+  "icon.png": {
+    "from": "../steam_charts/assets/steam_logo.png",
+    "brand": "Steam"
+  },
+  "wordmark": {
+    "from": "../game_deals/assets/steam_logo.png",
+    "source": "https://commons.wikimedia.org/wiki/File:Steam_2016_logo_black.svg",
+    "render": "Original alpha mask in white on navy"
+  },
+  "remote_assets": {
+    "game_logo": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/logo.png",
+    "game_header": "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg",
+    "event_capsule": "https://clan.akamai.steamstatic.com/images/{clanid}/{localized_capsule_image}",
+    "event_metadata": "https://store.steampowered.com/events/ajaxgetadjacentpartnerevents/",
+    "selection": "Simplified Chinese announcement capsule, English capsule, then the matching Steam app banner. The publisher's logo is fetched separately. If missing, the game name remains in print.",
+    "storage": "Runtime thumbnail cache only. No downloaded publisher imagery is packaged."
+  }
+}

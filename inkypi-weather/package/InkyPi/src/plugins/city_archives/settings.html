@@ -1,0 +1,20 @@
+<input type="hidden" name="refreshOnDisplay" id="refreshOnDisplay" value="false">
+<div class="form-group">
+  <label class="form-label" for="collection">选集</label>
+  <select id="collection" name="collection">
+    <option value="featured">城市精选</option>
+    <option value="classic">旧金山专题</option>
+  </select>
+  <small>按太平洋时间每日展出一幅美国国会图书馆藏照。纽约布鲁克林桥的两张立体照片有同方向的现代对照，取左幅并排展示。缺少对照时展示完整原片。</small>
+  <small>现代摄影 Famartin · 2024 年 6 月 15 日 ·
+    <a href="https://commons.wikimedia.org/wiki/File:2024-06-15_09_53_40_View_from_the_middle_of_the_Brooklyn_Bridge_looking_northwest_along_the_pedestrian_walkway_in_Manhattan,_New_York_City,_New_York.jpg" target="_blank" rel="noopener noreferrer">桥中段</a>、
+    <a href="https://commons.wikimedia.org/wiki/File:2024-06-15_09_55_03_View_from_the_pedestrian_walkway_of_the_Brooklyn_Bridge_northwestward_towards_the_Manhattan_tower_in_Manhattan,_New_York_City,_New_York.jpg" target="_blank" rel="noopener noreferrer">曼哈顿侧桥塔</a>。
+    原图及取景裁切使用 <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a> 许可。
+  </small>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  if (typeof pluginSettings !== 'undefined' && pluginSettings.collection === 'classic')
+    document.getElementById('collection').value = 'classic';
+});
+</script>

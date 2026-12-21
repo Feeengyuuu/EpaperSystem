@@ -1,0 +1,139 @@
+{
+  "logos": {
+    "tcgplayer": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/a/ab/TCGplayer_Logo.svg",
+      "page": "https://commons.wikimedia.org/wiki/File:TCGplayer_Logo.svg",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "a207151bfce28163f97fe35bb7afef71326f944a3609166132290224096c9ec1",
+      "sha256": "0838d4bee0034f5cb33676cd03d87fca2e2162514ad3523b6d08be0082732f57",
+      "size": [
+        209,
+        88
+      ]
+    },
+    "pokemon": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/9/98/International_Pok%C3%A9mon_logo.svg",
+      "page": "https://commons.wikimedia.org/wiki/File:International_Pok%C3%A9mon_logo.svg",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "9b356095a31f462dd8f0e123e2713158edf08749348c0c06c0641b59152b180f",
+      "sha256": "faa742b45a77d052f81229f61eec9c16177c74614a6aab6a537a8bcdbfce3981",
+      "size": [
+        239,
+        88
+      ]
+    },
+    "cardmarket": {
+      "source": "https://images.ctfassets.net/pjhgqryi6myh/xu0M7Vpx0endpN5UgtAhe/d79c5f2e16a2fb7fa002999a7ff3fb6a/CMLogoBlue1_-_Horizontal.png",
+      "page": "https://help.cardmarket.com/en/Downloads",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "410437f5a7b4ade4b88bcc05b7eb48010e41ae8a10f0474f9e314c432ad6150d",
+      "sha256": "89e753b4942cf4b766c38ce2c3d6fe38d761db9b277e5fed5fa2fe854d71306b",
+      "size": [
+        360,
+        53
+      ]
+    },
+    "tcgdex": {
+      "source": "https://tcgdex.dev/assets/logo-dark.Dt9ZtHMm.svg",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "96e050b69b1a9abff038a075338888002e6c37796e8d4dcd29eb7407608d4def",
+      "sha256": "9d65e1a6779f2376360670b44d69c7cad6c295a26a9ab6701413e3b3618d32b0",
+      "size": [
+        300,
+        76
+      ]
+    },
+    "pokeapi": {
+      "source": "https://raw.githubusercontent.com/PokeAPI/media/master/logo/pokeapi_256.png",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "fa02cbe2ebd199258a7e15a403e5ce4fdfac8b8abaa48fcd048a22ba656d1e1f",
+      "sha256": "fa02cbe2ebd199258a7e15a403e5ce4fdfac8b8abaa48fcd048a22ba656d1e1f",
+      "size": [
+        257,
+        103
+      ]
+    },
+    "set-logo": {
+      "source": "https://assets.tcgdex.net/en/sv/sv03.5/logo.webp",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "74a95478f0bc3e00fc536a243841902f0ca77e1f2d1104ccfb2dfe8eae3346e9",
+      "sha256": "74a95478f0bc3e00fc536a243841902f0ca77e1f2d1104ccfb2dfe8eae3346e9",
+      "size": [
+        220,
+        167
+      ]
+    },
+    "sv": {
+      "source": "https://assets.tcgdex.net/en/sv/sv01/logo.webp",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "d9bf2f5769032eac3a453896897fe5d94ccc0f5081124f736bb023719d38347b",
+      "sha256": "d9bf2f5769032eac3a453896897fe5d94ccc0f5081124f736bb023719d38347b",
+      "size": [
+        620,
+        177
+      ]
+    },
+    "symbol": {
+      "source": "https://assets.tcgdex.net/univ/sv/sv03.5/symbol.webp",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "b54d488ab45e0d2d04830280597554021c697bfe025c48b2a1480739bab6e4b0",
+      "sha256": "b54d488ab45e0d2d04830280597554021c697bfe025c48b2a1480739bab6e4b0",
+      "size": [
+        25,
+        25
+      ]
+    },
+    "swsh": {
+      "source": "https://assets.tcgdex.net/en/swsh/swsh1/logo.webp",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "1252ce31b0befdaddd916476e2228ed1cb3fb76ca080337d8899e0ec85b58b82",
+      "sha256": "1252ce31b0befdaddd916476e2228ed1cb3fb76ca080337d8899e0ec85b58b82",
+      "size": [
+        572,
+        112
+      ]
+    },
+    "swsh7": {
+      "source": "https://assets.tcgdex.net/en/swsh/swsh7/logo.webp",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "8497f5f73837fe3e19725127929521beffb132399cbf3a7019284000efa2f41d",
+      "sha256": "8497f5f73837fe3e19725127929521beffb132399cbf3a7019284000efa2f41d",
+      "size": [
+        365,
+        146
+      ]
+    },
+    "swsh7-symbol": {
+      "source": "https://assets.tcgdex.net/univ/swsh/swsh7/symbol.webp",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "4407a7914917b4bb5ecf85ffd22f7806f6e275a8724a7e3f8a730d6f260f8355",
+      "sha256": "4407a7914917b4bb5ecf85ffd22f7806f6e275a8724a7e3f8a730d6f260f8355",
+      "size": [
+        25,
+        25
+      ]
+    },
+    "ecb": {
+      "source": "https://www.ecb.europa.eu/shared/img/logo/logo_only.svg",
+      "page": "https://www.ecb.europa.eu/home/html/index.en.html",
+      "licence": "European Central Bank emblem used to identify the EUR/USD reference rate provider.",
+      "source_sha256": "c6e84b93d369afdbf76d69617fbebb421eb118a4b6940950fb32cce1b2c02ee2",
+      "sha256": "0e30d1895ef72181482e76f9d8f87032d8b937a4ed86c09cc2154e40c18c2ea2",
+      "size": [
+        168,
+        146
+      ]
+    },
+    "cardmarket-dark": {
+      "source": "https://images.ctfassets.net/pjhgqryi6myh/52vOdOMICP0C3ujJUoCTW3/0e5fd18170f7b75fa8ba281ccfe7f416/CMLogoWhite1_-_Horizontal.png",
+      "page": "https://help.cardmarket.com/en/Downloads",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "cbeb0224d82a6e712c9ec6a72f02ee10e3442cbe3e1aab2440785276791a5897",
+      "sha256": "13c985ed9f28c4baecb296eac6f491a0ed12ea4e63d3f9ddfc45985aa8614933",
+      "size": [
+        360,
+        53
+      ]
+    }
+  }
+}

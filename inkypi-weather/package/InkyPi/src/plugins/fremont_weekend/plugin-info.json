@@ -1,0 +1,19 @@
+{
+  "schema_version": 2,
+  "id": "fremont_weekend",
+  "class": "FremontWeekend",
+  "display_name": "Fremont 周末手册",
+  "refresh_on_display": false,
+  "recommended_refresh": {"interval": 21600},
+  "capabilities": {
+    "supports_live_refresh": false,
+    "supports_presentation_refresh": false,
+    "supports_day_night_theme": true,
+    "supports_cached_display_redraw": true
+  },
+  "theme": {
+    "presentation": "ui",
+    "day": {"background": "#fffdf3", "accent": "#00604d"},
+    "night": {"background": "#000000", "accent": "#86e5c4"}
+  }
+}

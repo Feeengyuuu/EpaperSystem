@@ -1,0 +1,114 @@
+{
+  "logos": {
+    "amazon": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Amazon_logo.svg",
+      "page": "https://commons.wikimedia.org/wiki/File:Amazon_logo.svg",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "60a60cfd55864e76a5fec5c851ca9898363bac5027e081b9ce6c4a4325fd197a",
+      "sha256": "125951f9480f64c2decc9bc0bcf5589a1b2bb3fc6a07ae983e405b11edddb753",
+      "size": [
+        290,
+        88
+      ]
+    },
+    "walmart": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/5/5b/Walmart_logo_(2025).svg",
+      "page": "https://commons.wikimedia.org/wiki/File:Walmart_logo_(2025).svg",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "57f56cdb75c305f26d6308ec04538ae3289c11a06374356e8b8d2b5bfb3ca0a1",
+      "sha256": "a46e585cf1409cfeccfe52a6e2db62540fc1bcdec58df36552521b52a8d46127",
+      "size": [
+        320,
+        61
+      ]
+    },
+    "bh": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/c/c9/B%26H_Foto_%26_Electronics_Logo.svg",
+      "page": "https://commons.wikimedia.org/wiki/File:B%26H_Foto_%26_Electronics_Logo.svg",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "312bf23e6973ea5cfd32a221e85841219196e7e8fe0c83b235839ff272e9c7a6",
+      "sha256": "7583ee7ef1677a4f9f99d2b5b76de42c58c6c9a6c4fe7af07057e6d6d463c8de",
+      "size": [
+        123,
+        88
+      ]
+    },
+    "dealnews": {
+      "source": "https://d.dlnws.com/64599/1760984821-dn-logo-web.svg",
+      "page": "https://www.dealnews.com/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "ed7d5c2816e27eaa48bf11ff2eb255082251d7c52665b11f42f872e9ebd71e93",
+      "sha256": "3c187c556e90292a2b021bac0e56360e9a8db78bc37dbc8b3a45f7180dc14889",
+      "size": [
+        320,
+        83
+      ]
+    },
+    "bestbuy": {
+      "source": "https://d.dlnws.com/64599/1793094497-best-buy-logo-3x.png",
+      "page": "https://www.dealnews.com/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "474a3485f9a72d5419712023ba46ac0006c3acbd51c11772e1c691f77d3250c3",
+      "sha256": "43a9558bcc1ed1dedce39f5da20b8051d121dd228fd30c9ed734578c28c2f3c0",
+      "size": [
+        150,
+        88
+      ]
+    },
+    "sdmark": {
+      "source": "https://static.slickdealscdn.com/image-pool/sd-branding/sd-logomark-blueberry-update.svg",
+      "page": "https://slickdeals.net/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "17c70643519c73bfd07f25a2a5420b3f791f3da0064f6145ce38391c76b98cc6",
+      "sha256": "381f8951706cac4f9c9f7a4e9b761b87c159fabdaea34ed8ffae4ccdfccafe49",
+      "size": [
+        89,
+        88
+      ]
+    },
+    "sdword": {
+      "source": "https://static.slickdealscdn.com/image-pool/sd-branding/sd-logotype-white.svg",
+      "page": "https://slickdeals.net/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "10c639f830d3c298221888ccfe1e94c34bde08af3c8abf85666009e66abbda49",
+      "sha256": "bc07b3fc5738dc3fda02e696525e2d9ca3280841dc4c20308806a32e02b88c49",
+      "size": [
+        320,
+        73
+      ]
+    },
+    "costco": {
+      "source": "https://gdx-assets.costco.com/adobe/assets/urn:aaid:aem:700b4244-1830-4bb4-8c15-89ec75777531/as/Costco-logo-HEX.avif",
+      "page": "https://www.costco.com/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "f9cf8f2eeddc7bbe60fc7e5424eff36592db94f5bc6489f9f92b11f69f26c1cd",
+      "sha256": "e04196c4699843a3e805014d30d95bb760ff3c31155acbc36c40cccc8bd72ce6",
+      "size": [
+        299,
+        88
+      ]
+    },
+    "newegg": {
+      "source": "https://slickdeals.net/coupon-element/static/shop/54781/logo/newegg_promo_code.png",
+      "page": "https://slickdeals.net/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "e8fc4f3aeb0679c7174be866ac1d5d9c6aa6b9310f784c1c38d5f0c83362b0b7",
+      "sha256": "de573f09aac64a1b33cc152e20c4dc6667c958535d076b0918cf54a651821483",
+      "size": [
+        88,
+        88
+      ]
+    },
+    "dealnews-white": {
+      "source": "https://c.dlnws.com/image/upload/v1505485346/creative/logos/dn-logo-RGB-white.png",
+      "page": "https://www.dealnews.com/",
+      "licence": "Brand mark used to identify the named source or product. Trademark remains with its owner.",
+      "source_sha256": "69a88572143382f0d09abed8cb63c06dd858e9ff414deff5e1c0a11a44560c76",
+      "sha256": "932e9d91f27b35db4cd265fddb146ddcd7938b1b79b5466f52c020527d5911a0",
+      "size": [
+        338,
+        88
+      ]
+    }
+  }
+}
