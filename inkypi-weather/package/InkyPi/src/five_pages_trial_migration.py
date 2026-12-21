@@ -1,50 +1,57 @@
-"""Stage the owner's five pages outside automatic rotation for hardware review."""
+"""Promote the five owner-reviewed device instances, retaining their caches and identities.
+
+The one-off trial release created the inactive list. This release only accepts
+that exact reviewed batch. It cannot stage new instances on any other install.
+"""
 from collections.abc import Mapping
 import hashlib
+import json
 
 from aggregate_pages_migration import PLAYLIST, _is_owner_device, _thaw
 
-MIGRATION_ID = "five_pages_trial_v1"
+TRIAL_ID = "five_pages_trial_v1"
+MIGRATION_ID = "five_pages_approved_v1"
 TRIAL = "FivePageReview"
-# Ordered instance IDs on the owner's existing playlist at preflight.
 PLAYLIST_FINGERPRINT = "c119d9189aca6527"
-PAGES = (
-    ("daily_trading_card", "每日收藏卡", 86400, {"collection": "featured"}),
-    ("game_updates", "游戏更新快报", 7200, {}),
-    ("fremont_weekend", "Fremont 周末手册", 21600, {}),
-    ("tech_deals", "北美数码好价", 1800, {}),
-    ("city_archives", "城市旧影", 86400, {"collection": "featured"}),
-)
+REVIEWED_FINGERPRINT = "c5e0d4429c5f5bed00391e235d2d2f55ebf3bb5192a5266ea6f96d0389fc0252"
+PAGES = ("daily_trading_card", "game_updates", "fremont_weekend", "tech_deals", "city_archives")
 
 
-def _target_playlist(manager):
-    playlist = manager.get_playlist(PLAYLIST)
-    if playlist is None or not _is_owner_device(manager.snapshot_all_instances()):
-        return None
-    identity = "|".join(str(p.instance_uuid) for p in playlist.plugins)
-    return playlist if hashlib.sha256(identity.encode()).hexdigest()[:16] == PLAYLIST_FINGERPRINT else None
+def _reviewed_identity(playlist):
+    # Only the last-refresh timestamp is allowed to advance after inspection.
+    items = [p.to_dict() for p in playlist.plugins]
+    for item in items:
+        item.pop("latest_refresh_time", None)
+    payload = json.dumps(items, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def apply_five_pages_trial_migration(config):
-    markers = config.get_config("runtime_migrations", default={})
-    if not isinstance(markers, Mapping) or markers.get(MIGRATION_ID):
+def _pending(markers):
+    return isinstance(markers, Mapping) and markers.get(TRIAL_ID) is True and not markers.get(MIGRATION_ID)
+
+
+def apply_five_pages_approval(config):
+    if not _pending(config.get_config("runtime_migrations", default={})):
         return
     version, data, previous, manager = config.capture_detached_playlist_transaction()
     markers = data.get("runtime_migrations", {})
-    if not isinstance(markers, Mapping) or markers.get(MIGRATION_ID) or _target_playlist(manager) is None:
+    if not _pending(markers) or not _is_owner_device(manager.snapshot_all_instances()):
         return
-    existing = {item.plugin_id for item in manager.snapshot_all_instances()}
-    if any(pid in existing for pid, *_ in PAGES):
+    target = manager.get_playlist(PLAYLIST)
+    trial = manager.get_playlist(TRIAL)
+    if target is None or trial is None or trial.start_time != "00:00" or trial.end_time != "00:00":
         return
-    # Playlist.is_active uses a half-open time range. This playlist can only
-    # be addressed explicitly by the normal refresh/display commands.
-    if not manager.add_playlist(TRIAL, "00:00", "00:00"):
+    identity = "|".join(str(p.instance_uuid) for p in target.plugins)
+    if hashlib.sha256(identity.encode()).hexdigest()[:16] != PLAYLIST_FINGERPRINT:
         return
-    for pid, name, seconds, settings in PAGES:
-        item = {"plugin_id": pid, "name": name, "refresh": {"interval": seconds},
-                "plugin_settings": {**settings, "refreshOnDisplay": False}}
-        if manager.add_plugin_to_playlist_snapshot(TRIAL, item) is None:
-            raise ValueError(f"Unable to stage {pid} for display")
+    if tuple(p.plugin_id for p in trial.plugins) != PAGES or _reviewed_identity(trial) != REVIEWED_FINGERPRINT:
+        return
+    if any(p.plugin_id in PAGES for p in target.plugins):
+        return
+    # Move the reviewed objects in the detached transaction. The existing
+    # scheduler reconciles the new members without resetting its current bag.
+    target.plugins.extend(trial.plugins)
+    manager.delete_playlist(TRIAL)
     config.commit_detached_playlist_transaction(
         expected_config_version=version, expected_config_data=data,
         expected_playlist_config=previous, playlist_manager=manager,
