@@ -11,7 +11,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from runtime.refresh_contracts import TaskContext  # noqa: E402
+from runtime.refresh_contracts import TaskCancelled, TaskContext  # noqa: E402
+from utils import remote_thumbnails  # noqa: E402
 from utils.cache_manager import CacheBudget, cache_namespace_for_directory  # noqa: E402
 from utils.remote_thumbnails import _key, load_thumbnails  # noqa: E402
 
@@ -85,6 +86,118 @@ class _Pages:
 def _asking(http, **extra):
     return {"http": http, "context": TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30),
             "safe_url": lambda url: url, "user_agent": "test", "cached_only": False, "keep_alpha": True, **extra}
+
+
+def test_same_url_rechecks_by_fetch_time_even_if_the_cache_keeps_touching_it(tmp_path, monkeypatch):
+    url = "https://example.test/player.png"
+    clock = [1_000_000]
+    monkeypatch.setattr(remote_thumbnails, "time", lambda: clock[0])
+    http = _Pages({url: _png("red")})
+    args = _asking(http, revalidate_seconds=3600)
+    namespace = cache_namespace_for_directory(tmp_path, remote_thumbnails.BUDGET)
+    namespace.manager._clock = lambda: clock[0]
+    namespace.manager.access_touch_interval_seconds = 0
+    with load_thumbnails([url], tmp_path, **args)[url] as first:
+        assert first.getpixel((0, 0)) == (255, 0, 0, 255)
+    path = tmp_path / _key(url, True)
+    http.pages[url] = _png("blue")
+    clock[0] += 3599
+    with load_thumbnails([url], tmp_path, **args)[url] as still_fresh:
+        assert still_fresh.getpixel((0, 0)) == (255, 0, 0, 255)
+    assert path.stat().st_mtime == clock[0]
+    clock[0] += 1
+    with load_thumbnails([url, url], tmp_path, **args)[url] as changed:
+        assert changed.getpixel((0, 0)) == (0, 0, 255, 255)
+    clock[0] += 7200
+    with load_thumbnails([url], tmp_path, **_asking(http))[url] as indefinite:
+        assert indefinite.getpixel((0, 0)) == (0, 0, 255, 255)
+    assert http.asked == [url, url] and list(tmp_path.iterdir()) == [path]
+
+
+def test_legacy_thumbnail_rechecks_only_when_online_and_time_permits(tmp_path):
+    url = "https://example.test/player.png"
+    path = tmp_path / _key(url, True)
+    path.write_bytes(_png("red"))
+    http = _Pages({url: _png("blue")})
+    args = _asking(http, revalidate_seconds=86400)
+    short = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 2)
+    for changes in ({"cached_only": True}, {"context": short}):
+        with load_thumbnails([url], tmp_path, **{**args, **changes})[url] as kept:
+            assert kept.getpixel((0, 0)) == (255, 0, 0, 255)
+        assert not http.asked
+    with load_thumbnails([url], tmp_path, **args)[url] as refreshed:
+        assert refreshed.getpixel((0, 0)) == (0, 0, 255, 255)
+    assert http.asked == [url]
+
+
+def test_failed_recheck_keeps_usable_pixels_and_backs_off_before_retry(tmp_path, monkeypatch):
+    url = "https://example.test/player.png"
+    clock = [1_000_000]
+    monkeypatch.setattr(remote_thumbnails, "time", lambda: clock[0])
+    http = _Pages({url: _png("red")})
+    args = _asking(http, revalidate_seconds=86400)
+    load_thumbnails([url], tmp_path, **args)[url].close()
+    clock[0] += 86400
+    http.pages[url] = b"provider error"
+    for _ in range(2):
+        with load_thumbnails([url], tmp_path, **args)[url] as fallback:
+            assert fallback.getpixel((0, 0)) == (255, 0, 0, 255)
+        clock[0] += 900
+    assert http.asked == [url, url]
+    http.pages[url] = _png("blue")
+    with load_thumbnails([url], tmp_path, **args)[url] as updated:
+        assert updated.getpixel((0, 0)) == (0, 0, 255, 255)
+    assert http.asked == [url, url, url]
+
+
+def test_revalidation_never_replaces_a_good_copy_after_failed_publish_or_cancellation(tmp_path, monkeypatch):
+    url = "https://example.test/player.png"
+    path = tmp_path / _key(url, True)
+    previous = _png("red")
+    path.write_bytes(previous)
+    args = _asking(_Pages({url: _png("blue")}), revalidate_seconds=86400)
+    namespace = cache_namespace_for_directory(tmp_path, remote_thumbnails.BUDGET)
+
+    def read_only(*args, **kwargs):
+        raise OSError("read-only volume")
+
+    monkeypatch.setattr(namespace, "put_bytes", read_only)
+    with load_thumbnails([url], tmp_path, **args)[url] as fallback:
+        assert fallback.getpixel((0, 0)) == (255, 0, 0, 255)
+    args["context"].cancel_event.set()
+    with pytest.raises(TaskCancelled):
+        load_thumbnails([url], tmp_path, **args)
+    assert path.read_bytes() == previous and args["http"].asked == [url]
+
+
+def test_recheck_repairs_a_broken_cache_entry_only_during_data_refresh(tmp_path):
+    url = "https://example.test/player.png"
+    path = tmp_path / _key(url, True)
+    path.write_bytes(b"incomplete")
+    http = _Pages({url: _png("blue")})
+    options = _asking(http, revalidate_seconds=86400)
+    assert not load_thumbnails([url], tmp_path, **{**options, "cached_only": True})
+    assert not http.asked and path.read_bytes() == b"incomplete"
+    with load_thumbnails([url], tmp_path, **options)[url] as repaired:
+        assert repaired.getpixel((0, 0)) == (0, 0, 255, 255)
+
+
+@pytest.mark.parametrize("reply", [_png("blue"), b"upstream failure"], ids=["ok", "failure"])
+def test_slow_recheck_does_not_overwrite_a_newer_publication(tmp_path, reply):
+    url = "https://example.test/player.png"
+    path = tmp_path / _key(url, True)
+    path.write_bytes(_png("red"))
+    latest = _png("white")
+
+    class Concurrent(_Pages):
+        def request_bytes(self, method, url, **options):
+            assert options["allow_redirects"] is False
+            cache_namespace_for_directory(tmp_path, remote_thumbnails.BUDGET).put_bytes(path.name, latest)
+            return super().request_bytes(method, url, **options)
+
+    http = Concurrent({url: reply})
+    load_thumbnails([url], tmp_path, **_asking(http, revalidate_seconds=86400))[url].close()
+    assert http.asked == [url] and path.read_bytes() == latest
 
 
 @pytest.mark.parametrize("orientation", [1, 6])

@@ -334,6 +334,9 @@ def _masked_headshot(picture, side):
 
 def portrait(picture, side):
     """A person's picture cut square about the face (the upper middle of a portrait) with soft corners."""
+    if picture.info.get("portrait_cutout"):
+        # Automatically segmented headshots are already framed, unlike full-torso cutouts.
+        return ImageOps.fit(picture, (side, side), Image.Resampling.LANCZOS, centering=(0.5, 0.2))
     if picture.mode == "RGBA" and picture.getextrema()[3][0] < 16:
         # The WTT and WPBSA cutouts include the torso. Frame the face from
         # just above the hairline, retaining transparency over the court.

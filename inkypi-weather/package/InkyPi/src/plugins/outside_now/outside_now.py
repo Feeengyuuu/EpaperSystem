@@ -36,7 +36,7 @@ from utils.http_client import HttpClientError, get_http_client
 from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 from utils.safe_image import ImageLimits, safe_open_image
 
-from . import render, sources
+from . import portrait_cutouts, render, sources
 
 
 logger = logging.getLogger(__name__)
@@ -357,20 +357,32 @@ class OutsideNow(BasePlugin):
         with collect_thumbnails() as images:
             images.update(load_thumbnails([url for url in badges if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
                                           keep_alpha=True, safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
-            scorers = [scorer.get("icon") for detail in model.get("details", {}).values()
-                       for scorer in (detail.get("scorers") or {}).values()]
-            images.update(load_thumbnails([url for url in scorers if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
+            scorers = [url for detail in model.get("details", {}).values()
+                       for scorer in (detail.get("scorers") or {}).values()
+                       if (url := sources.safe_match_image(scorer.get("icon"))) and url not in badges]
+            images.update(load_thumbnails(scorers, art, size=BADGE_PIXELS, budget=ART_BUDGET,
                                           keep_alpha=True, safe_url=sources.safe_match_image, max_bytes=256 * 1024,
-                                          **options))
-            if model.get("heads"):
+                                          revalidate_seconds=DAY, **options))
+            heads = list(dict.fromkeys((model.get("heads") or {}).values()))
+            if heads:
                 from . import player_photos
 
-                heads = list(dict.fromkeys(model["heads"].values()))
-                for check, alpha in ((player_photos.safe_photo, True), (sources.safe_head, False)):
-                    urls = [url for url in heads if check(url)]
+                def safe_portrait(url):
+                    return player_photos.safe_photo(url) or sources.safe_head(url)
+
+                # Preserve native PNG cutouts. Keep Wikimedia JPEGs in their existing RGB cache.
+                transparent = {url for url in heads if player_photos.safe_photo(url) or
+                               (sources.safe_head(url) and urlsplit(url).path.lower().endswith(".png"))}
+                for alpha in (True, False):
+                    urls = [url for url in heads if (url in transparent) == alpha]
                     if urls:
                         images.update(load_thumbnails(urls, art, size=HEAD_PIXELS, budget=ART_BUDGET,
-                                                      safe_url=check, keep_alpha=alpha, max_bytes=256 * 1024, **options))
+                                                      safe_url=safe_portrait,
+                                                      keep_alpha=alpha, max_bytes=256 * 1024,
+                                                      revalidate_seconds=DAY, **options))
+            portrait_cutouts.apply_cutouts(images, [url for url in heads + scorers if url not in badges],
+                                           art.parent / "portrait_masks", allow_network=allow_network,
+                                           context=context, reserve_seconds=reserve_seconds)
         return images
 
     def _images(self, model, now, *, allow_network, context):
@@ -380,7 +392,7 @@ class OutsideNow(BasePlugin):
                    "cached_only": not allow_network}
         art = self._cache_subdir("art")
         with collect_thumbnails() as images:
-            images.update(self.arena_images(model, allow_network=allow_network, context=context))
+            images.update(self.arena_images(model, allow_network=allow_network, context=context, reserve_seconds=1))
             covers = [play.get("cover") for play in model["plays"].values() if sources.on_air(play, now)]
             images.update(load_thumbnails([url for url in covers if url], art, size=COVER_PIXELS, budget=ART_BUDGET,
                                           safe_url=sources.safe_cover, max_bytes=768 * 1024, **options))

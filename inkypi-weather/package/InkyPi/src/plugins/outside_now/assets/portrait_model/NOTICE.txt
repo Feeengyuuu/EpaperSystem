@@ -1,0 +1,13 @@
+MediaPipe Selfie Segmentation, general model, float16 v1
+Copyright Google LLC. Distributed under the Apache License 2.0 (see LICENSE.txt).
+
+Source model
+https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite
+Source SHA-256 191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b
+Model card
+https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Selfie%20Segmentation.pdf
+
+Modified for this application. tools/export_portrait_weights.py extracts the
+unchanged half-precision filter and bias values into portrait.npz with layer
+dimensions. The application evaluates the fixed graph using NumPy. The original
+FlatBuffer, metadata and executable graph are not included in this archive.
