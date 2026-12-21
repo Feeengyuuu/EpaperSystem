@@ -365,6 +365,88 @@ def test_an_entry_without_a_picture_shows_an_illustration_of_its_topic():
     assert {path.stem for path in topic_art.TOPIC_DIR.glob("*.jpg")} == keys | {topic_art.DEFAULT_TOPIC}
 
 
+PREVIEW_IMAGE = "https://fyb-2.cdn.bcebos.com/test.png"
+
+
+def _visible_labels(monkeypatch, payload, mode):
+    """Observe the text that survives the width constraint, including wrapped lines."""
+    from plugins.cn_hot_search import render
+
+    labels = []
+    draw = render.PageCanvas.text
+
+    def capture(self, xy, text, size=14, color="ink", **kwargs):
+        value = self.fit(text, size, kwargs.get("width"), kwargs.get("bold", True))
+        labels.append((xy, value, size))
+        return draw(self, xy, text, size, color, **kwargs)
+
+    monkeypatch.setattr(render.PageCanvas, "text", capture)
+    images = {PREVIEW_IMAGE: render.Image.new("RGB", (180, 100), "blue")}
+    render_page((800, 480), payload, {"_inkypi_theme": {"mode": mode}}, NOW, images).close()
+    return labels
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_a_pictured_lead_fits_three_lines_and_keeps_the_discussion_count(monkeypatch, mode):
+    summary = "城市图书馆本周开放新的阅读空间，市民可在周末预约亲子活动。" * 3
+    story = {"rank": 1, "title": "城市图书馆延长开放时间", "image": PREVIEW_IMAGE}
+    lists = {p: [dict(story)] for p in sources.ORDER}
+    lists["baidu"][0]["summary"] = summary
+    lists["zhihu"][0]["answers"] = 173
+    payload = {"lists": lists, "topics": sources.cross_topics(lists), "history": {}}
+    labels = _visible_labels(monkeypatch, payload, mode)
+    lead = [s for (_, y), s, _ in labels if 58 < y < 156]
+    assert summary in "".join(lead)
+    assert any("173" in s and "回答" in s for s in lead)
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("boards", [{}, {"movie": [{"title": "电影"}]}])
+def test_long_questions_wrap_without_losing_answers_heat_or_membership(monkeypatch, mode, boards):
+    title = "为什么这座城市把图书馆的周末开放时间延长到了晚上十点？"
+    row = {"rank": 1, "title": title, "heat": 13980000, "answers": 173, "summary": "读者建议延长开放时间。"}
+    lists = {"zhihu": [row], "weibo": [{"rank": 5, "title": title}]}
+    payload = {"lists": lists, "topics": sources.cross_topics(lists), "boards": boards}
+    labels = _visible_labels(monkeypatch, payload, mode)
+    card = [(text, size) for (x, y), text, size in labels if x < 266 and y > 350]
+    assert title in "".join(s for s, size in card if size >= 12)
+    assert {"173回答", "1398万", "全网2"} <= {s for s, _ in card}
+
+
+def test_a_short_headline_leaves_two_lines_for_its_summary_and_heat(monkeypatch):
+    sentence = "入冬后的头两天气温暂时回升，随后新一轮冷空气将带来降温。"
+    row = {"title": "冬至之后会更冷吗", "rank": 1, "heat": 7810000, "summary": sentence}
+    payload = {"lists": {"weibo": [], "baidu": [row]}, "boards": {"movie": [{"title": "电影"}]}}
+    labels = _visible_labels(monkeypatch, payload, "day")
+    card = "".join(s for (x, y), s, _ in labels if 270 < x < 530 and 200 < y < 250)
+    assert row["title"] + sentence + "781万" in card
+
+
+def test_missing_sentences_only_get_a_rank_if_supported_by_another_list(monkeypatch):
+    news = "当地博物馆延长开放时间"
+    lists = {"weibo": [{"title": news, "rank": 1, "heat": 321000}, {"title": "另一个话题", "rank": 2}],
+             "baidu": [{"title": news, "rank": 12}], "zhihu": [{"title": news, "rank": 4}]}
+    labels = _visible_labels(monkeypatch, {"lists": lists, "topics": sources.cross_topics(lists)}, "day")
+    weibo = [s for (x, y), s, _ in labels if x < 266 and 186 < y < 315]
+    assert "知乎第4 · 百度第12" in weibo
+    assert sum("第" in s for s in weibo) == 1
+
+
+def test_the_shared_card_keeps_all_four_source_ranks_and_the_last_board_title(monkeypatch):
+    boards = {key: [{"title": title, "detail": detail, "change": move}]
+              for key, title, detail, move in [
+                  ("teleplay", "九门", "陈伟霆", None), ("movie", "功夫女足", "张小斐", None),
+                  ("novel", "绍宋", "榴弹怕水", "up"), ("sports", "奥运冠军陈玘入职南航", "", None),
+                  ("finance", "宝马5系国补裸车价22.98万？客服回应", "", None)]}
+    lists = {p: [{"title": "本周各地天气预报", "rank": 1}] for p in sources.ORDER}
+    for platform, rank in zip(sources.PLATFORMS, [18, 4, 5, 1]):
+        lists[platform].append({"title": "图书馆延长开放时间", "rank": rank})
+    payload = {"lists": lists, "topics": sources.cross_topics(lists), "boards": boards}
+    labels = _visible_labels(monkeypatch, payload, "day")
+    assert {"#18", "#4", "#5", "#1"} <= {s for (x, y), s, _ in labels if x > 534 and y > 350}
+    assert boards["finance"][0]["title"] in [s for (_, y), s, _ in labels if 155 < y < 181]
+
+
 def test_a_row_title_steps_down_to_fit_and_keeps_the_move_room_only_for_a_move(monkeypatch):
     from plugins.cn_hot_search import render
 
@@ -584,7 +666,8 @@ def test_the_turn_cards_name_their_sources_and_list_their_stories(monkeypatch, m
     render_page((800, 480), payload, {"_inkypi_theme": {"mode": mode}}, TURN_START + timedelta(minutes=10), {})
 
     assert {"thepaper", "bluesky", "mastodon"} <= set(logos)
-    assert {"澎湃热榜", "海外热议", "霍志静任北京人艺院长，冯远征不再担任", "Godzilla Minus Zero opens", "人事风向"} <= set(drawn)
+    assert {"澎湃热榜", "海外热议", "Godzilla Minus Zero opens", "人事风向"} <= set(drawn)
+    assert "霍志静任北京人艺院长，冯远征不再担任" in "".join(drawn)
 
 
 def test_the_turn_cards_are_extras_outside_the_pages_provenance(monkeypatch, tmp_path):

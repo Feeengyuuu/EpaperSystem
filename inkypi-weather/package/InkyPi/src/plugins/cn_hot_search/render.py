@@ -65,15 +65,15 @@ TAG_COLORS = {"新": (0xF0, 0x7A, 0x00), "热": (0xE0, 0x23, 0x23), "沸": (0xF0
 # A story that is on other lists too wears this gold: its chip, and the card that gathers them.
 SHARED = (0xD9, 0x9A, 0x06)
 WEEKDAYS = "一二三四五六日"
-BAR = 6
-LEAD = (12, 58, 788, 156)
+BAR = 5
+LEAD = (12, 56, 788, 153)
 LEAD_PICTURE_W = 178
 LEAD_FADE = 0.5
-GRID_TOP, GRID_BOTTOM, GRID_GAP = 164, 470, 8
+GRID_TOP, GRID_BOTTOM, GRID_GAP = 160, 477, 6
 # Baidu's 分榜 strip between the lead and the cards (when its boards are at hand): each board's
 # first entry behind a pictogram of its own colour (day, night), the grid starting under it.
-STRIP = (12, 160, 788, 181)
-STRIP_GRID_TOP = 186
+STRIP = (12, 156, 788, 176)
+STRIP_GRID_TOP = 179
 BOARD_STYLES = {
     "teleplay": ("television", (200, 30, 50), (240, 86, 102)),
     "movie": ("clapperboard", (37, 84, 199), (96, 140, 245)),
@@ -82,9 +82,8 @@ BOARD_STYLES = {
     "finance": ("pulse", (217, 119, 6), (251, 176, 59)),
 }
 # A strip cell's fixed parts: its pictogram before the title, the gap to the next cell.
-STRIP_ICON_ROOM, STRIP_CELL_GAP = 20, 10
-# A card row: a thumbnail with a compact corner rank; the title on the
-# first line, the heat, labels and the platform's own words on the second.
+STRIP_ICON_ROOM, STRIP_CELL_GAP = 17, 8
+# A third line can carry a longer title or more of the platform's summary.
 THUMB_RATIO = 1.3
 MOVE_ROOM = 28
 # A row's title takes the largest of these sizes it fits whole at (the narrow cards start a size
@@ -97,7 +96,7 @@ TREND = (34, 9)
 WIKI_BLUE = (0x33, 0x66, 0xCC)
 # Each card's doodles (its platform's own theme: chatter, search, news, questions, video, the shared
 # card's network) show this much of their strokes, under the rows.
-DOODLE_STRENGTH = 0.26
+DOODLE_STRENGTH = 0.14
 LEAD_DOODLE_STRENGTH = 0.18
 
 
@@ -224,12 +223,14 @@ def _glass(canvas, box, tint, *, fill_alpha, edge_alpha, radius=6):
     canvas.image.paste(layer, (x0, y0), layer)
 
 
-def _chip(canvas, x, middle, text, fill, *, outline=False):
+def _chip(canvas, x, middle, text, fill, *, outline=False, compact=False):
     """A small label chip from ``x``; returns its width. A platform's own label (热, 新, 升...) is a
     solid chip a size smaller than the outlined "on N lists" one, so it sits quietly by the heat."""
     if outline:
         width = canvas.width(text, 9) + 8
-        canvas.draw.rounded_rectangle((x, middle - 7, x + width, middle + 7), radius=7, outline=fill, width=1)
+        radius = 5 if compact else 7
+        canvas.draw.rounded_rectangle((x, middle - radius, x + width, middle + radius),
+                                      radius=radius, outline=fill, width=1)
         canvas.text((x + width / 2, middle), text, 9, fill, anchor="mm")
     else:
         width = canvas.width(text, 8) + 6
@@ -354,33 +355,43 @@ def _lead(canvas, payload, images, platforms, now):
     x = left + 14
     if picture is not None:
         _fade_right(canvas, picture, (left, top, left + LEAD_PICTURE_W, bottom), fade_from=LEAD_FADE, radius=8)
-        x = left + LEAD_PICTURE_W - 4
+        # Use the translucent edge for text without cropping the lead photograph.
+        x = left + LEAD_PICTURE_W - 24
     width = grid_left - 12 - x
     # The chip says how widely the story runs: on how many of the lists.
     shared = len(story["ranks"])
     chip = f"全网 {shared}/{len(platforms)} 同上" if shared > 1 else f"{NAMES[next(iter(rows))]}热搜第一"
     chip_w = canvas.width(chip, 10) + 14
-    canvas.draw.rounded_rectangle((x, top + 8, x + chip_w, top + 24), radius=8, fill=SHARED)
-    canvas.text((x + chip_w / 2, top + 16), chip, 10, (255, 255, 255), anchor="mm")
-    canvas.text((x + chip_w + 8, top + 16), "全网头条", 11, "muted", anchor="lm")
-    for size in (21, 19, 17):
-        lines = canvas.wrap(story["title"], size, width, 2)
-        # Whole, and with no lone character or two left on a second line ("…8 / 强").
-        if not lines[-1].endswith("…") and (len(lines) == 1 or len(lines[-1]) > 2):
-            break
-    y = top + 30
-    for line in lines:
-        canvas.text((x, y), line, size, stroke="lead")
-        y += size + 5
-    summary = next((row.get("summary") for row in rows.values() if row.get("summary")), "")
-    for line in canvas.wrap(summary, 11, width, 2 if len(lines) == 1 else 1, bold=False) if summary else []:
-        canvas.text((x, y + 1), line, 11, "muted", bold=False, stroke="lead")
-        y += 15
-    # A grid with a cell to spare shows how long the story has run there; the facts line otherwise.
+    canvas.draw.rounded_rectangle((x, top + 5, x + chip_w, top + 21), radius=8, fill=SHARED)
+    canvas.text((x + chip_w / 2, top + 13), chip, 10, (255, 255, 255), anchor="mm")
+    label_w = canvas.text((x + chip_w + 8, top + 13), "全网头条", 11, "muted", anchor="lm")
+    # The header has room for the answer/video counts even when the summary fills the story.
     spare = len(platforms) % columns and story_since(story)
     facts = lead_facts(story, now, since=not spare)
-    if facts and y <= bottom - 16:
-        canvas.text((x, bottom - 11), facts, 10, "ink", anchor="lm", bold=False, width=width, stroke="lead")
+    if facts:
+        canvas.text((x + width, top + 13), facts, 10, "muted", anchor="rm",
+                    width=width - chip_w - label_w - 18, stroke="lead")
+    for size in (21, 19, 17):
+        lines = canvas.wrap(story["title"], size, width, 2)
+        if len(lines) == 1 and not lines[0].endswith("…"):
+            break
+    y = top + (33 if len(lines) == 1 else 31)
+    for line in lines:
+        canvas.text((x, y), line, size, anchor="lm", width=width, stroke="lead")
+        y += size + 3
+    summary = next((row.get("summary") for row in rows.values() if row.get("summary")), "")
+    if summary:
+        y = top + (55 if len(lines) == 1 else 71)
+        excerpt = canvas.wrap(summary, 11, width, 4 - len(lines), bold=False)
+        # Prefer ending on a complete sentence to showing the start of another.
+        if excerpt and excerpt[-1].endswith("…"):
+            last = excerpt[-1]
+            stop = max(last.rfind(mark) for mark in "。！？")
+            if stop >= len(last) // 2:
+                excerpt[-1] = last[:stop + 1]
+        for line in excerpt:
+            canvas.text((x, y), line, 11, "ink", anchor="lm", bold=False, stroke="lead")
+            y += 14
     # Where the story stands on each list: the platform's logo and its place, its heat there and
     # how it moved since the list's previous reading.
     moves = lead_moves(payload, story)
@@ -476,9 +487,9 @@ def _boards_strip(canvas, boards, box):
     middle = (top + bottom) / 2
     night = _night(canvas)
     _glass(canvas, box, BRANDS["baidu"], fill_alpha=0.16 if night else 0.07, edge_alpha=0.55)
-    x = left + 8
+    x = left + 6
     x += _paste_logo(canvas, "baidu", x, middle, 14) + 4
-    x += canvas.text((x, middle), "分榜", 11, anchor="lm") + 8
+    x += canvas.text((x, middle), "分榜", 11, anchor="lm") + 6
     tabs = [tab for tab in sources.BAIDU_BOARDS if boards.get(tab)]
     wanted = []
     for tab in tabs:
@@ -498,8 +509,10 @@ def _boards_strip(canvas, boards, box):
         art = Image.new("RGBA", (12, 12), (0, 0, 0, 0))
         draw_icon(ImageDraw.Draw(art), icon, (0, 0), 11, (*ink, 255), (0, 0, 0, 0))
         canvas.image.paste(art, (round(cx + 2), round(middle - 6)), art)
-        tx = cx + 20
-        tx += canvas.text((tx, middle), row["title"], 12, anchor="lm", width=end - tx) + 3
+        tx = cx + STRIP_ICON_ROOM
+        limit = end - tx - (10 if row.get("change") in ("up", "down") else 0)
+        size = 12 if canvas.width(row["title"], 12) <= limit else 11
+        tx += canvas.text((tx, middle), row["title"], size, anchor="lm", width=limit) + 3
         tx += _arrow(canvas, tx, middle, row.get("change"))
         detail = row.get("detail") or ""
         if detail and end - tx - 4 >= canvas.width(detail[:2], 10, False):
@@ -524,25 +537,29 @@ def _frame(canvas, box, tint, title_drawer, pattern):
     canvas.draw.rounded_rectangle((left, top, right, top + BAR), radius=6, fill=tint, corners=(True, True, False, False))
     paint_doodles(canvas.image, (left + 2, top + BAR + 2, right - 2, bottom - 2), ASSETS / "doodles" / f"{pattern}.png",
                   tint, strength=DOODLE_STRENGTH, radius=4, offset=(left, top))
-    title_drawer(top + BAR + 11)
-    row_top = top + BAR + 23
-    return row_top, (bottom - 3 - row_top) / ROWS_SHOWN
+    # Keep the logo band, reclaim some padding when the separate boards strip is present.
+    compact = bottom - top < 150
+    title_drawer(top + BAR + (10 if compact else 11))
+    row_top = top + BAR + (20 if compact else 23)
+    return row_top, (bottom - (2 if compact else 3) - row_top) / ROWS_SHOWN
 
 
-def _row(canvas, box, y0, row_h, *, picture, tint, rank, title, move, meta):
-    """One entry: picture with its corner rank, title (its move at the line's end) and the meta line
-    ``meta`` draws from a left x and a middle y."""
+def _row(canvas, box, y0, row_h, *, picture, tint, rank, title, move, meta, summary=""):
+    """Keep the last line for metadata. Give the middle line to a long title first,
+    then to a platform summary that wouldn't fit on one line."""
     left, _top, right, _bottom = box
     thumb_h = int(row_h - 5)
-    thumb_left = left + 8
-    thumb = (thumb_left, int(y0 + 2), thumb_left + round(thumb_h * THUMB_RATIO), int(y0 + 2) + thumb_h)
+    narrow = right - left <= 300
+    thumb_left = left + 6
+    thumb_w = 32 if narrow else round(thumb_h * THUMB_RATIO)
+    thumb = (thumb_left, int(y0 + 2), thumb_left + thumb_w, int(y0 + 2) + thumb_h)
     _thumb(canvas, picture, thumb, tint)
     draw_image_badge(canvas.image, canvas.draw, (thumb[0] + 2, thumb[1] + 2), rank,
                      font=canvas.font(9, True), padding=(2, 1))
-    text_x = thumb[2] + 6
+    text_x = thumb[2] + 5
     # The move's room is kept only when there is a move to show.
-    room = right - 8 - (MOVE_ROOM if _has_move(move) else 0) - text_x
-    sizes = TITLE_SIZES if right - left > 300 else TITLE_SIZES[1:]
+    room = right - 6 - (MOVE_ROOM if _has_move(move) else 0) - text_x
+    sizes = TITLE_SIZES[1:] if narrow else TITLE_SIZES
     size = next((size for size in sizes if canvas.width(title, size) <= room), sizes[-1])
     if meta is None:
         # Title-only feed: use both lines, preserving the space for rank changes.
@@ -553,10 +570,25 @@ def _row(canvas, box, y0, row_h, *, picture, tint, rank, title, move, meta):
             canvas.text((text_x, middle), line, size, anchor="lm", width=room)
         _move(canvas, right - 8, centre, move)
         return
-    title_middle = y0 + 2 + sizes[0] / 2 + 1
-    canvas.text((text_x, title_middle), title, size, anchor="lm", width=room)
-    _move(canvas, right - 8, title_middle, move)
-    meta(text_x, y0 + row_h - 12, right - 8)
+    end = right - 6
+    lines = canvas.wrap(title, size, room, 2) if row_h >= 38 and canvas.width(title, size) > room else [title]
+    notes = []
+    if summary and row_h >= 38 and len(lines) == 1:
+        notes = canvas.wrap(summary, 10, end - text_x, 2, bold=False)
+    dense = len(lines) > 1 or len(notes) > 1
+    y = y0 + (6 if dense else 3 + sizes[0] / 2)
+    for line in lines:
+        canvas.text((text_x, y), line, size, anchor="lm", width=room)
+        y += 13
+    _move(canvas, end, y0 + 9, move)
+    middle = y0 + row_h - (8 if dense else 11)
+    if len(notes) > 1:
+        canvas.text((text_x, y), notes[0], 10, "muted", anchor="lm", bold=False)
+        meta(text_x, middle, end, compact=True, continuation=notes[1])
+    elif dense:
+        meta(text_x, middle, end, compact=True)
+    else:
+        meta(text_x, middle, end)
 
 
 def _compact_board(platform, payload):
@@ -602,18 +634,19 @@ def _platform_card(canvas, box, platform, payload, images, marks, now):
         topic = marks.get(rank)
         # An entry without a picture borrows the one another list gives the same story, else shows
         # an illustration of its topic.
-        picture = _picture_for(images, [row] + (list(topic["rows"].values()) if topic else []))             or topic_art.picture(row.get("title"), row.get("category"))
+        pictures = [row] + (list(topic["rows"].values()) if topic else [])
+        picture = _picture_for(images, pictures) or topic_art.picture(row.get("title"), row.get("category"))
         move = moves.get(row.get("title"))
         if move is None and platform == "baidu":
             move = {"up": 1, "down": -1}.get(row.get("change"))
 
-        def meta(x, middle, end, row=row, topic=topic):
+        def meta(x, middle, end, row=row, topic=topic, *, compact=False, continuation=None):
             heat = heat_text(row.get("heat"))
             tags = [(row["tag"], TAG_COLORS.get(row["tag"], SHARED), False)] if row.get("tag") else []
             if topic:
                 tags.append((f"全网{len(topic['ranks'])}", SHARED, True))
             count = row_count(platform, row)
-            note = row_note(platform, row, now)
+            note = continuation or row_note(platform, row, now)
 
             def marks(x):
                 if count:
@@ -621,12 +654,21 @@ def _platform_card(canvas, box, platform, payload, images, marks, now):
                 if heat:
                     x += canvas.text((x, middle), heat, 10, "ink", anchor="lm") + 5
                 for text, fill, outline in tags:
-                    x += _chip(canvas, x, middle, text, fill, outline=outline) + 4
+                    x += _chip(canvas, x, middle, text, fill, outline=outline, compact=compact) + 4
                 return x
 
             if not row.get("summary"):
                 # No sentence (Douyin's videos and age, Weibo's category): the heat and tags lead.
                 x = marks(x)
+                if not note and topic:
+                    # Use otherwise blank space for whole, verified ranks from the same topic.
+                    for other, place in sorted(topic["ranks"].items(), key=lambda item: item[1]):
+                        if other == platform:
+                            continue
+                        candidate = (note + " · " if note else "") + f"{NAMES[other]}第{place}"
+                        if canvas.width(candidate, 10, False) > end - x - 1:
+                            break
+                        note = candidate
                 if note and end - x > NOTE_MIN_WIDTH:
                     canvas.text((x + 1, middle), note, 10, "muted", anchor="lm", bold=False, width=end - x - 1)
                 return
@@ -638,7 +680,7 @@ def _platform_card(canvas, box, platform, payload, images, marks, now):
             marks(x)
 
         _row(canvas, box, y0, row_h, picture=picture, tint=BRANDS[platform], rank=rank, title=row.get("title"),
-             move=move, meta=None if compact and not topic else meta)
+             move=move, meta=None if compact and not topic else meta, summary=row.get("summary"))
 
 
 def _shared_card(canvas, box, payload, images):
@@ -659,17 +701,22 @@ def _shared_card(canvas, box, payload, images):
         if number:
             canvas.rule((left + 8, y0 - 1, right - 8, y0 - 1))
 
-        def meta(x, middle, end, topic=topic):
-            for platform in sources.ORDER:
-                rank = topic["ranks"].get(platform)
-                if rank is None:
-                    continue
-                art = _logo_art(platform, 11 if platform != "baidu" else 13, _night(canvas))
-                needed = (art.width if art is not None else 24) + canvas.width(f"#{rank}", 10) + 10
-                if x + needed > end:
-                    break
-                x += _paste_logo(canvas, platform, x, middle, 11 if platform != "baidu" else 13) + 2
-                x += canvas.text((x, middle), f"#{rank}", 10, BRANDS[platform], anchor="lm") + 8
+        def meta(x, middle, end, topic=topic, *, compact=False):
+            ranks = [(p, f"#{topic['ranks'][p]}") for p in sources.ORDER if p in topic["ranks"]]
+            # Fit the entire run before pasting its first logo. Four or five sources
+            # would otherwise silently drop the final rank in a narrow card.
+            for height, gap in ((11, 8), (9, 4), (8, 2)):
+                needed = 0
+                for platform, rank in ranks:
+                    art = _logo_art(platform, height + (2 if platform == "baidu" else 0), _night(canvas))
+                    needed += (art.width if art else canvas.width(NAMES[platform], 13)) + 2 + canvas.width(rank, 10) + gap
+                if needed - gap <= end - x:
+                    for platform, rank in ranks:
+                        x += _paste_logo(canvas, platform, x, middle, height + (2 if platform == "baidu" else 0)) + 2
+                        x += canvas.text((x, middle), rank, 10, BRANDS[platform], anchor="lm") + gap
+                    return
+            labels = "  ".join(NAMES[p] + rank for p, rank in ranks)
+            canvas.text((x, middle), labels, 9, anchor="lm", width=end - x)
 
         picture = _picture_for(images, topic["rows"].values()) or topic_art.picture(
             topic["title"], next((row.get("category") for row in topic["rows"].values() if row.get("category")), ""))
@@ -686,7 +733,7 @@ def _extra_meta(canvas, name, row, now):
     """A turn card row's second line: 澎湃's column, likes, comments and age; the overseas talk's
     network mark, Bluesky's category or the outlet, its posts or shares and its trend's state;
     Tieba's running discussion count, then the sentence it writes for the topic."""
-    def meta(x, middle, end):
+    def meta(x, middle, end, *, compact=False):
         if name == "tieba":
             if row.get("heat"):
                 x += canvas.text((x, middle), f"{heat_text(row['heat'])}讨论", 10, "ink", anchor="lm") + 6
