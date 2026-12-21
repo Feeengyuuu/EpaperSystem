@@ -13,6 +13,7 @@ from plugins.outside_now.outside_now import OutsideNow
 from plugins.sports_dashboard import arena, arena_render, display_rotation as rotation
 from plugins.sports_dashboard.common import DAY_COLORS, DEEP_NIGHT_COLORS, _ACTIVE_COLORS
 from plugins.sports_dashboard.isolated_refresh import _WorkerDeviceConfig
+from plugins.sports_dashboard.scorebug_kit import _kit_result_ink
 from plugins.sports_dashboard.sports_dashboard import SportsDashboard
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.page_canvas import PageCanvas
@@ -432,6 +433,46 @@ def test_simultaneous_live_matches_get_their_own_section_and_an_unconfirmed_star
     ]
     pending = sources.competition_matches("cba", [_future(6, -0.1), _match(1), _future(7, 2)], NOW)
     assert [row["bucket"] for row in pending] == ["pending", "soon", "result"]
+
+
+@pytest.mark.parametrize("palette", [DAY_COLORS, DEEP_NIGHT_COLORS], ids=["day", "night"])
+def test_live_scores_show_who_leads_in_both_feature_and_list(plugin, monkeypatch, palette):
+    rows = sources.competition_matches("cba", [
+        _match(1, state="live", home_score=58, away_score=65),
+        _match(2, state="live", home_score=56, away_score=72),
+        _match(3, state="live", home_score=89, away_score=76),
+    ], NOW)
+    model = {"matches": rows, "heads": {}, "details": {}}
+    colors = {}
+    original = PageCanvas.text
+
+    def capture(canvas, xy, text, size=14, color="ink", **kwargs):
+        if str(text).isdigit():
+            colors[text] = canvas.color(color)
+        return original(canvas, xy, text, size, color, **kwargs)
+
+    monkeypatch.setattr(PageCanvas, "text", capture)
+    token = _ACTIVE_COLORS.set(palette)
+    try:
+        with arena_render.render_panel(plugin, SIZE, model, NOW, {}, NOW):
+            green, red = _kit_result_ink("win"), _kit_result_ink("loss")
+            assert colors["58"] == colors["56"] == colors["76"] == red
+            assert colors["65"] == colors["72"] == colors["89"] == green
+    finally:
+        _ACTIVE_COLORS.reset(token)
+
+
+@pytest.mark.parametrize("bucket, home, away, expected", [
+    ("live", 1, 0, ("up", "down")),
+    ("live", 5, 5, ("ink", "ink")),
+    ("live", None, 2, ("ink", "ink")),
+    ("live", 2, None, ("ink", "ink")),
+    ("pending", 1, 2, ("ink", "ink")),
+    ("result", 0, 3, ("down", "up")),
+])
+def test_score_colors_require_a_confirmed_lead(bucket, home, away, expected):
+    match = _match(bucket=bucket, home_score=home, away_score=away)
+    assert tuple(arena_render._ink(match, side) for side in ("home", "away")) == expected
 
 
 @pytest.mark.parametrize("finished", [True, False])

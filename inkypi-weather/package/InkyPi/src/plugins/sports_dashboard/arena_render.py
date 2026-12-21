@@ -120,7 +120,7 @@ def _header(plugin, canvas, match, height, now, fetched, night):
 
 def _ink(match, side):
     home, away = match.get("home_score"), match.get("away_score")
-    if match["bucket"] != "result" or home is None or away is None or home == away:
+    if match["bucket"] not in ("live", "result") or home is None or away is None or home == away:
         return "ink"
     return "up" if (home > away) == (side == "home") else "down"
 
