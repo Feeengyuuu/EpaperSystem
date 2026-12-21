@@ -1,0 +1,731 @@
+{
+  "teams": {
+    "3246": {
+      "name": "Heroic",
+      "day": {
+        "file": "heroic.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/3246/680px_heroic_2023_allmode.png",
+        "sha256": "fb306205daee61ca12febe1c6a2ac56cd3e286be08b34437566b78192bdb1ecd"
+      }
+    },
+    "3248": {
+      "name": "TYLOO",
+      "day": {
+        "file": "tyloo.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/3248/TYLOO.png",
+        "sha256": "b06236bf19690c0539af195250f86b27fbbeabe00cee51fd1b66152d99c8b48b"
+      }
+    },
+    "125774": {
+      "name": "HAVU",
+      "day": {
+        "file": "havu.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/125774/606px_havu_2025_full_allmode.png",
+        "sha256": "142ad3ac226c372453ad6266fdcc3f12f20a274bafbac788f391b2c770b11dec"
+      }
+    },
+    "126439": {
+      "name": "Lynn Vision",
+      "day": {
+        "file": "lynn-vision.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/126439/800px_lynn_vision_gaming_2024_allmode.png",
+        "sha256": "78e1f1f97ca069f5060d76b00e915c9c07f99709163cc7c3fbcc34a93afdb901"
+      }
+    },
+    "126491": {
+      "name": "NAVI Junior",
+      "day": {
+        "file": "navi-junior.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/126491/630px_na_vi_jr.png",
+        "sha256": "d593871ac17181374a559e7e1476ccc6ada9f9a724282e64ea06cee1eff6b47a"
+      }
+    },
+    "126694": {
+      "name": "BIG Academy",
+      "day": {
+        "file": "big-academy.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/126694/big.png",
+        "sha256": "8a386de854e5d073def34f92ed1a54613e9dba4e2b0f5d3ff4967f4cccb04d8e"
+      },
+      "dark": {
+        "file": "big-academy-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/126694/140px_big_darkmode.png",
+        "sha256": "417fd45d7b7e5727f1bd01962a55868f93d58d1a31638f91f1c51e4bf34494b5"
+      }
+    },
+    "126709": {
+      "name": "9z",
+      "day": {
+        "file": "9z.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/126709/9z_team_2024_lightmode.png",
+        "sha256": "03a3b9138057b4ea6ae8c5966cd735d031b526483c9a9d83ad0b609d29c59953"
+      }
+    },
+    "126738": {
+      "name": "SAW",
+      "day": {
+        "file": "saw.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/126738/49.png",
+        "sha256": "3b2d2bd56df215a894e4e3b3a0d5f8267edeaa090b0dd9ba6361076c9456fe78"
+      }
+    },
+    "127899": {
+      "name": "VP.Prodigy",
+      "day": {
+        "file": "vp-prodigy.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/127899/600px_vp.prodigy_logo.png",
+        "sha256": "9ef56bc9f2ff90359b5b60083a893eb3e725c7d315eefac132953da70f935731"
+      }
+    },
+    "129381": {
+      "name": "B8",
+      "day": {
+        "file": "b8.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/129381/b8_lightmode.png",
+        "sha256": "886c2a0cb318bffc5f180510154a98df8a04df6b656951a10363e5b437b8bc32"
+      },
+      "dark": {
+        "file": "b8-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/129381/b8_darkmode.png",
+        "sha256": "715ab028046e58491877375c349a4c2c9a68c124cd69d8f258fe8c8e06b5a32e"
+      }
+    },
+    "130570": {
+      "name": "QUAZAR",
+      "day": {
+        "file": "quazar.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/130570/222px_quazar.gg_allmode.png",
+        "sha256": "0cdbaa7a214f3401cf76aef15e661f8078f029c6d3291f9ec68c72b25b2a1b19"
+      },
+      "dark": {
+        "file": "quazar-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/130570/222px_quazar.gg_allmode.png",
+        "sha256": "c1cc6231513841c77366c9df41b7a7c0526b7867db68f59bceec794f5b12c9e9"
+      }
+    },
+    "131552": {
+      "name": "The Chosen Few",
+      "day": {
+        "file": "the-chosen-few.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/131552/571px_the_chosen_few_lightmode.png",
+        "sha256": "757f587c13e8dfc0d329dbe10b6ddd58d08d99ee86248de77412185c387d77a5"
+      },
+      "dark": {
+        "file": "the-chosen-few-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/131552/571px_the_chosen_few_darkmode.png",
+        "sha256": "19e8618cd657a9810229e644528982decee9e3a1c517a8ce4bc1e0af7b030106"
+      }
+    },
+    "132795": {
+      "name": "INFURITY Gaming",
+      "day": {
+        "file": "infurity-gaming.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/132795/800px_infurity_gaming_2025_lightmode.png",
+        "sha256": "c5d8e749c6f5ff320aac58ddaec279df232912ab8d618237f815db333edbb661"
+      },
+      "dark": {
+        "file": "infurity-gaming-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/132795/800px_infurity_gaming_2025_darkmode.png",
+        "sha256": "55bce3c11c24dc851588d04f11ed97b9514d060dcc56b8d82c4ff175e07b71ee"
+      }
+    },
+    "133524": {
+      "name": "Romania",
+      "day": {
+        "file": "romania.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/133524/romania.png",
+        "sha256": "93e6a41e5fd7c833e2059cb8b7e836d8d7f3dafeeeba2d32cf5da79d38433a8a"
+      }
+    },
+    "133525": {
+      "name": "Mongolia",
+      "day": {
+        "file": "mongolia.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/133525/flag_of_mongolia.png",
+        "sha256": "fb5128b962ca8247ee2685e87f790d677f637f31c7d40ef6d24d642fc27fb7fc"
+      }
+    },
+    "133725": {
+      "name": "Alliance",
+      "day": {
+        "file": "alliance.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/133725/285px_alliance_2024_allmode.png",
+        "sha256": "01527b4f9d99b703b576945c0376113bd997f2b5e7fd3049dbfed99aaf779cf5"
+      }
+    },
+    "133900": {
+      "name": "The Huns Esports",
+      "day": {
+        "file": "the-huns-esports.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/133900/543px_the_huns_esports_2025_allmode.png",
+        "sha256": "e4666b5b9fa1998cd86752c8b36d18edd38a5082c58ea764b8fcb74c1494d905"
+      }
+    },
+    "134188": {
+      "name": "Johnny Speeds",
+      "day": {
+        "file": "johnny-speeds.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/134188/190px_johnny_speeds_allmode.png",
+        "sha256": "c860b545209e1d49ac74f5358b359f9a8cadedfd6de9b1ff71667115c03faa07"
+      }
+    },
+    "134746": {
+      "name": "FlyQuest",
+      "day": {
+        "file": "flyquest.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/134746/fly_questlogo_square.png",
+        "sha256": "65d60f5dd7b39edb1170683568a618ede3f3f86ffd2955674c148a5084c4a49a"
+      }
+    },
+    "135177": {
+      "name": "BC.Game Esports",
+      "day": {
+        "file": "bc-game-esports.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/135177/188px_bc.game_esports_lightmode.png",
+        "sha256": "fc6a26ba08fa8a5ae518308c50a797e9516de490457e62a76ac64359b10b4a31"
+      }
+    },
+    "135468": {
+      "name": "ShindeN",
+      "day": {
+        "file": "shinden.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/135468/241px_shinde_n_lightmode.png",
+        "sha256": "da8ad92c81ecb21a935d003e6a55d93c66840d884465ef5c2bda0676cb820554"
+      }
+    },
+    "135474": {
+      "name": "Fire Flux Esports",
+      "day": {
+        "file": "fire-flux-esports.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/135474/190px_fire_flux_esports_allmode.png",
+        "sha256": "3171d936976b56db54c75bac2913bbdd9aaf6530c1ad18b358b2d691b323e9f5"
+      }
+    },
+    "135497": {
+      "name": "WW Team",
+      "day": {
+        "file": "ww-team.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/135497/ww_team__russian_team__2024_allmode.png",
+        "sha256": "a2d1253f2c04fffde465232e5ad356dc2b1d66ce45c5dc9f8ad7d929e58dcabf"
+      }
+    },
+    "135786": {
+      "name": "Kazakhstan",
+      "day": {
+        "file": "kazakhstan.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/135786/ezgif_5_7783974bda.png",
+        "sha256": "11e5c9fdb49cfc0a8bff1099e309e7254d9844e755943565664ba28dc5422c97"
+      }
+    },
+    "135915": {
+      "name": "DEPO",
+      "day": {
+        "file": "depo.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/135915/563px_depo_2025_lightmode.png",
+        "sha256": "fc7b2542e621d07b19f7d6581b8f0722a3bbb8ecd53ab51797528a3ddb54790c"
+      },
+      "dark": {
+        "file": "depo-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/135915/563px_depo_2025_darkmode.png",
+        "sha256": "1fbec8fa2e624246d7b1c15a9338eae26beb7da63866075c158e682be4bd8a79"
+      }
+    },
+    "136059": {
+      "name": "POOHANK",
+      "day": {
+        "file": "poohank.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/136059/530px_poohank_allmode.png",
+        "sha256": "643d1e329464ce96c7bd6426898dd58317ffb4d5ca73067d0209d91162cbb385"
+      },
+      "dark": {
+        "file": "poohank-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/136059/530px_poohank_allmode.png",
+        "sha256": "26570b9634c3b3e72233ce09479ceb6799464fefcdb47f21e86ae55d8c31630d"
+      }
+    },
+    "136318": {
+      "name": "Marsborne",
+      "day": {
+        "file": "marsborne.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/136318/123px_marsborne_logo_allmode.png",
+        "sha256": "a61dc8bfb620ddeea9308b53c8d5c7282fcbd65ce3948a5a83ebe3d5d39135e6"
+      }
+    },
+    "136497": {
+      "name": "Inner Circle Esports",
+      "day": {
+        "file": "inner-circle-esports.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/136497/192px_inner_circle_esports_lightmode.png",
+        "sha256": "b1d9b535ffb99dd9741cf3238e1125001179b8a138d88bf63fda05344ce3f232"
+      },
+      "dark": {
+        "file": "inner-circle-esports-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/136497/127px_inner_circle_2025_allmode.png",
+        "sha256": "014c899f60e0093e25cff808f214f43712b08a4bcbe11730e501055c87b36aca"
+      }
+    },
+    "136560": {
+      "name": "Phantom",
+      "day": {
+        "file": "phantom.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/136560/124px_phantom_esports_lightmode.png",
+        "sha256": "e108db39e005cbe7b22e3df50356f646aefc56ad67618232068be928e95dffd8"
+      },
+      "dark": {
+        "file": "phantom-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/136560/185px_phantom_esports_darkmode.png",
+        "sha256": "532bde7792ea459660f227a453fdb35bf52eb30547fb052637a7f283053ada79"
+      }
+    },
+    "137154": {
+      "name": "Lithuania",
+      "day": {
+        "file": "lithuania.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137154/2560px_flag_of_lithuania.svg.png",
+        "sha256": "a40cc943a1e452801c63f9e992605e43853bee7e61f848d0032882f1498abcaa"
+      }
+    },
+    "137155": {
+      "name": "Kaleido Gaming",
+      "day": {
+        "file": "kaleido-gaming.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137155/kaleido_gaming_2025_allmode.png",
+        "sha256": "74a6cb9c3a4c9329b84289f011c79007217b61b10167726532e04f83e436a4e5"
+      }
+    },
+    "137289": {
+      "name": "Team Nemesis",
+      "day": {
+        "file": "team-nemesis.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137289/190px_team_nem_darkmode.png",
+        "sha256": "b8b25910b8ffdd08ef20f3bfd9938b7912bc01017bc4af3b17703575fa276d22"
+      },
+      "dark": {
+        "file": "team-nemesis-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/137289/190px_team_nem_darkmode.png",
+        "sha256": "6783420a560b35431d0efb7ce6d705622da8a472252af3b5e50ed3f497b00fe9"
+      }
+    },
+    "137508": {
+      "name": "Falcons Force",
+      "day": {
+        "file": "falcons-force.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137508/183px_team_falcons_2022_allmode.png",
+        "sha256": "fafe88c28dcc8d6659a7c3ea8a14706f90391bf45b97b3b3029d600c7ddd93f2"
+      },
+      "dark": {
+        "file": "falcons-force-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/137508/183px_team_falcons_2022_allmode.png",
+        "sha256": "b632261a37544b1848c7b969a35ba421725c4d253a38f7d68cc20b77330b0cee"
+      }
+    },
+    "137523": {
+      "name": "DQZS",
+      "day": {
+        "file": "dqzs.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137523/167px_dqzs_allmode.png",
+        "sha256": "90dbde7a911f4640fbc8e768b0dd439fc1c24236b12ef1d3b49b83a07abf9ba9"
+      }
+    },
+    "137741": {
+      "name": "Team buster",
+      "day": {
+        "file": "team-buster.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137741/team_buster_bbsb7_allmode.png",
+        "sha256": "c4fa969da2aeeb2bad4c40289c2ad56e320e09874cd7e76870f4a19cf065361c"
+      },
+      "dark": {
+        "file": "team-buster-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/137741/team_buster_bbsb7_allmode.png",
+        "sha256": "1e289ffaa6b4ac8e0ee5aa58b3b4ec7156ce934e2956151abde804f6817e09de"
+      }
+    },
+    "137745": {
+      "name": "Team OverDrive",
+      "day": {
+        "file": "team-overdrive.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137745/533px_team_over_drive_bbsb5_allmode.png",
+        "sha256": "b27daad0ae34520f8e7364fc102f635bab2543509b500b521ddc35eb08020550"
+      }
+    },
+    "137747": {
+      "name": "Team Shadowkek",
+      "day": {
+        "file": "team-shadowkek.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137747/533px_team_shadowkek_bbsb5_allmode.png",
+        "sha256": "10ee438eaf49eea36fc4331df50373344e8e0860b4e397986eaa09d4d5404fd7"
+      },
+      "dark": {
+        "file": "team-shadowkek-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/137747/533px_team_shadowkek_bbsb5_allmode.png",
+        "sha256": "2812ac08e8bc0da5b48e429dd57b40decb089153f3cd83b8a43eb0789fad62ac"
+      }
+    },
+    "137748": {
+      "name": "Team StRoGo",
+      "day": {
+        "file": "team-strogo.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137748/533px_st_ro_go_team_bbsb5_lightmode.png",
+        "sha256": "b2dbfe0296d8652a95b40584a3f3e2c299f4ba1e8922701c4b5ed4b8d4cb496e"
+      }
+    },
+    "137763": {
+      "name": "Morningstar",
+      "day": {
+        "file": "morningstar.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137763/morningstar_allmode.png",
+        "sha256": "4da10b6a8ddca31a62263fc7c50c8e13cb18d254038f80bee8cd3af5cb02dc12"
+      },
+      "dark": {
+        "file": "morningstar-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/137763/morningstar_allmode.png",
+        "sha256": "397e96fae20a8d80c04eaab1eb7330111ded919bb77550514be2bf0da106399a"
+      }
+    },
+    "137951": {
+      "name": "Invicta",
+      "day": {
+        "file": "invicta.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137951/420px_invicta_cs2_allmode.png",
+        "sha256": "e62ac8f6d0b3e7cb56e9dd3f7a05238158627fee587b30ca3e813f3ff7c3f1fe"
+      }
+    },
+    "137953": {
+      "name": "Fortress",
+      "day": {
+        "file": "fortress.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/137953/507px_fortress_esports_allmode.png",
+        "sha256": "a41540ee2db41eaf64f1e2e86173024b8bc05175e07a0a9e910b0fe82b49710a"
+      }
+    },
+    "138044": {
+      "name": "FarmVille",
+      "day": {
+        "file": "farmville.jpg",
+        "source_url": "https://distribution.faceit-cdn.net/images/623abd46-3935-4fab-be1a-c3fe763610b4.jpg",
+        "sha256": "6534c3412e7f367ea950c01a277b5965bde8c0eabbbbdd71a94e84338a65a8a3"
+      },
+      "reference": "https://www.faceit.com/en/cs2/room/1-624e6b96-63de-455d-97b4-ba26e6fd2f0a"
+    },
+    "138242": {
+      "name": "100RA",
+      "day": {
+        "file": "100ra.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138242/425px_100_ra_allmode.png",
+        "sha256": "79f590bc68eca1dac75cd4c89e7ebe1a4f26ce338709446ec4f079242dcb66e8"
+      },
+      "dark": {
+        "file": "100ra-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/138242/425px_100_ra_allmode.png",
+        "sha256": "d47b22a38f1549ed86feb2f0278e5e28d8c1aee0ad998588186bd3a4ba079c09"
+      }
+    },
+    "138281": {
+      "name": "Passion Academy",
+      "day": {
+        "file": "passion-academy.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138281/687px_passion_ua_academy_2025_darkmode.png",
+        "sha256": "ab6d313959bea1a0ab83b803dea2223b31f06d2bd51f53a61707f82ff032cb96"
+      }
+    },
+    "138284": {
+      "name": "5star",
+      "day": {
+        "file": "5star.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138284/600px_5star_e_sports_full_lightmode.png",
+        "sha256": "47d778e95635c6390b3f45a6d425f6d4211b80db965a3b8e78c32949bbe764be"
+      },
+      "dark": {
+        "file": "5star-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/138284/600px_5star_e_sports_full_darkmode.png",
+        "sha256": "604158990463605d25b10bb7e9d96b1f222c35237f812dc4b568767e0f6159f2"
+      }
+    },
+    "138685": {
+      "name": "Esport Academy Copenhagen",
+      "day": {
+        "file": "esport-academy-copenhagen.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138685/esport_academy_copenhagen_allmode.png",
+        "sha256": "cbafff31d6337e7c9d379b73ac55de8b81191540add25dad62cc4201ad4ae333"
+      }
+    },
+    "138729": {
+      "name": "DNK",
+      "day": {
+        "file": "dnk.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138729/761px_dnk_2026_allmode.png",
+        "sha256": "c7279fa8dbbdfc187b5d10f57af589ce19e37b8992383ea10ffa22cdb6bcda58"
+      }
+    },
+    "138841": {
+      "name": "WBT",
+      "day": {
+        "file": "wbt.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138841/r600iz_p.png",
+        "sha256": "37e15e04b7e8e8da7b67aaecdc9b473776760bf8a5438dd1f4e4ffabe88fe664"
+      }
+    },
+    "138880": {
+      "name": "Team Aunkere",
+      "day": {
+        "file": "team-aunkere.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138880/533px_team_aunkere_bbsb5_allmode.png",
+        "sha256": "e83f7abf7ac168c8219c03557a953cb3e7a6e461117707a4ef6fe840b0d21b15"
+      }
+    },
+    "138897": {
+      "name": "TrafficPills Esports",
+      "day": {
+        "file": "trafficpills-esports.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/138897/712px_traffic_pills_esports_lightmode.png",
+        "sha256": "fa03422835d81a92affad703344b86b0039bd2e6283d88499479b9806c977b6b"
+      },
+      "dark": {
+        "file": "trafficpills-esports-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/138897/712px_traffic_pills_esports_darkmode.png",
+        "sha256": "ebcbd92e3cdb98a10102a33b252c0e26fcdba94a20c4ccab8bc9fb08a9fdaff0"
+      }
+    },
+    "139119": {
+      "name": "Chaos Enforcers",
+      "day": {
+        "file": "chaos-enforcers.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139119/chaos_enforcers_lightmode.png",
+        "sha256": "e84e35a1855a3d097c8f4d76d29bdd604b7ed9705a07dbf4b566b68043ab88e3"
+      },
+      "dark": {
+        "file": "chaos-enforcers-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139119/chaos_enforcers_darkmode.png",
+        "sha256": "acee6d647102cba741eeca99c34b2bacae345cd2dd6726e1526d229ff51682a8"
+      }
+    },
+    "139200": {
+      "name": "Nice Try",
+      "day": {
+        "file": "nice-try.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139200/65px_nice_try_cs_allmode.png",
+        "sha256": "c8689e06b96bd22d0ed81fe84b169a6dc1fb8f79e256c755968f37e898c59d86"
+      },
+      "dark": {
+        "file": "nice-try-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139200/65px_nice_try_cs_allmode.png",
+        "sha256": "f4518058c0ad93bafe7bafc322e7e924a70d06fb71b99b95c877a2fd38e85beb"
+      }
+    },
+    "139245": {
+      "name": "Young27",
+      "day": {
+        "file": "young27.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139245/799px_young27_allmode.png",
+        "sha256": "89a4d6a10a4a94c3d89555e7a106104d77dc403aceaaadd42956bb00b6f04c68"
+      },
+      "dark": {
+        "file": "young27-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139245/799px_young27_allmode.png",
+        "sha256": "4ad9644ed2e5b2eeff31b231eb27ba483c3d4b70fe2acfe1ab0c22c97c75f22b"
+      }
+    },
+    "139249": {
+      "name": "WIMOK",
+      "day": {
+        "file": "wimok.jpg",
+        "source_url": "https://pbs.twimg.com/profile_images/2134425864783736832/hQN-hRUQ_400x400.jpg",
+        "sha256": "589a0be78133abd1010ac678b9e1ad80e3d048b49b53ecf2f2369ed1f01bac36"
+      },
+      "reference": "https://eseatracker.ru/en/teams/wimok"
+    },
+    "139332": {
+      "name": "Glitch Agency",
+      "day": {
+        "file": "glitch-agency.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139332/621px_glitch_agency_lightmode.png",
+        "sha256": "325efba8ef5f9f84ce68fca15df275b8f922b64465df8610e4fcef72d5069f1e"
+      },
+      "dark": {
+        "file": "glitch-agency-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139332/621px_glitch_agency_darkmode.png",
+        "sha256": "854a31e0d0e4503ac298b9b617d480c123ce7776322608d30d2c4d57f849d8d0"
+      }
+    },
+    "139353": {
+      "name": "TTG Esports",
+      "day": {
+        "file": "ttg-esports.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139353/ttg_esports_lightmode.png",
+        "sha256": "6d863e48aeb5cdc6ea2ba1ae8164ae12f0be7741d3c37c47773a86dfb5efb143"
+      },
+      "dark": {
+        "file": "ttg-esports-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139353/ttg_esports_darkmode.png",
+        "sha256": "34450c137132156bf4dedaf03eda06dc056951a5c8b82464e6e9324ce36be62a"
+      }
+    },
+    "139430": {
+      "name": "Wept Xyloid Melancholy",
+      "day": {
+        "file": "wept-xyloid-melancholy.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139430/6a66a6d0ae0b5265817340.png",
+        "sha256": "4fa6786b7b21e1990b4434932ab7dafbd6c95089e906584ee876bd60d48d0b01"
+      },
+      "dark": {
+        "file": "wept-xyloid-melancholy-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139430/team_wept_xyloid_melancholy_darkmode.png",
+        "sha256": "7b96b97d1668f00625826a59bcaefef85976571b5ff61dfa996cb83d9518ca48"
+      }
+    },
+    "139500": {
+      "name": "Bad Beavers",
+      "day": {
+        "file": "bad-beavers.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139500/900px_bad_beavers_allmode.png",
+        "sha256": "400dc035983bc3679c8d050a0d9ffb6495e6dbdbb93437edf7668c3aa3cd9797"
+      }
+    },
+    "139550": {
+      "name": "feet67",
+      "day": {
+        "file": "feet67.webp",
+        "source_url": "https://files.bo3.gg/uploads/team/25366/image/webp-ee3f308bfa2bfccf3c1c8c8b5fa6b330.webp",
+        "sha256": "d70a96f4ee1ea6cb0bf06e07a679a1fe0dab93e98f5bcc4729b14a3dee708cce"
+      },
+      "reference": "https://bo3.gg/matches/marsborne-vs-feet67-20-12-2026"
+    },
+    "139594": {
+      "name": "LUNTIKI",
+      "day": {
+        "file": "luntiki.png",
+        "source_url": "https://img-cdn.hltv.org/teamlogo/aUp5QmDdi96K27zfJCeeCH.png?ixlib=java-2.1.0&w=200&s=1ee423fe2934e4e8c6d20840cd5c3c53",
+        "sha256": "7f4e652112a7a82c4533071a482ed670edbe8bf7bedd8afbffaf5734a0acf717"
+      },
+      "reference": "https://www.hltv.org/matches/2401412/luntiki-vs-elimai-myskill-lg-ultragear-1000-hz-cup-2026"
+    },
+    "139621": {
+      "name": "Haze",
+      "day": {
+        "file": "haze.jpg",
+        "source_url": "https://distribution.faceit-cdn.net/images/29838670-4d8c-41a1-8d99-9f4fca78f912.jpg",
+        "sha256": "e12c3b8ab5be7fc0026329ac37ce47e1e3326bce0ae3ae5ebde768aa97d7e8d5"
+      },
+      "reference": "https://www.faceit.com/en/cs2/room/1-007a8079-6548-4481-bdbc-683826570762"
+    },
+    "139625": {
+      "name": "ENCELADE",
+      "day": {
+        "file": "encelade.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139625/68px_encelade_allmode.png",
+        "sha256": "72b448978de33819034773b5ebca8805f9c1bbbaed976f3886913c16603f514d"
+      },
+      "dark": {
+        "file": "encelade-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139625/68px_encelade_allmode.png",
+        "sha256": "35076ac42573cd4837d6fd74a4a5fec265b8c458c5e7273b4ecb8eab86ed0ee1"
+      }
+    },
+    "139685": {
+      "name": "Spectre Esports",
+      "day": {
+        "file": "spectre-esports.png",
+        "source_url": "https://img-cdn.hltv.org/teamlogo/gxtFf_cEES9AIy1_wMVY7D.png?ixlib=java-2.1.0&w=200&s=12947d6f6d4cb3889a35a952d5db15ff",
+        "sha256": "584082d44ef69a4a70f039af4e432eb55eeddcbf8a38c994312d2789a0ca3c66"
+      },
+      "reference": "https://www.hltv.org/matches/2401257/spectre-vs-infurity-ar3na-epicbet-open-season-2"
+    },
+    "139699": {
+      "name": "THE GRIT",
+      "day": {
+        "file": "the-grit.png",
+        "source_url": "https://pro.eslgaming.com/csgo/ecl/wp-content/uploads/2026/07/thegrit_logo.png",
+        "sha256": "155144a80876bfc152af420b70fa126101fc195a89f7bdbb85ee94ab8df3d7ba"
+      },
+      "reference": "https://pro.eslgaming.com/csgo/ecl/season52/teams/"
+    },
+    "139738": {
+      "name": "BALU TEAM",
+      "day": {
+        "file": "balu-team.png",
+        "source_url": "https://cdn.rdy.gg/assets/teams/icons/586034f-1001604.png",
+        "sha256": "2f4360dd0f7ecf5cf8dabaf8ccce9e94a130982d3d753fd45fd93f86d39745da"
+      },
+      "reference": "https://rdy.gg/en/cs2/tournaments/117840"
+    },
+    "139741": {
+      "name": "KOMANDA",
+      "day": {
+        "file": "komanda.webp",
+        "source_url": "https://distribution.faceit-cdn.net/images/446cc910-e091-4272-ad55-b134a14fd114.jpg",
+        "sha256": "3629c22799efda0e84d712316bd98e9bb9288a79e701628ab4d8d443e855b633",
+        "original_sha256": "b04ae8aa279ea614a314e00abd796d8c7d958d49819082bc550d8a3fefb011c5"
+      },
+      "reference": "https://www.faceit.com/en/cs2/room/1-feff74e0-a4a9-4d1e-b8c1-d537124c2060"
+    },
+    "139747": {
+      "name": "1wing Lab",
+      "day": {
+        "file": "1wing-lab.jpg",
+        "source_url": "https://distribution.faceit-cdn.net/images/8abb974d-c104-4285-afcb-c41312b010dd.jpeg",
+        "sha256": "60f3852067d86b6f2bbdca9f67fbdbd5c609481fdd34df15c0e18f41d53789ea"
+      },
+      "reference": "https://www.faceit.com/en/cs2/room/1-4e857d2c-8ad9-4490-9d9b-85222988b69f"
+    },
+    "139793": {
+      "name": "kairo",
+      "day": {
+        "file": "kairo.jpg",
+        "source_url": "https://distribution.faceit-cdn.net/images/e0f0ac22-795e-4dfd-8f18-c468df6ba562.jpg",
+        "sha256": "1ae3e5a45da77ba9aaa2702557a657651d048aa4d70f78ed8164f2f4d1594d1f"
+      },
+      "reference": "https://www.faceit.com/en/cs2/room/1-624e6b96-63de-455d-97b4-ba26e6fd2f0a"
+    },
+    "139798": {
+      "name": "Team Solo",
+      "day": {
+        "file": "team-solo.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139798/team_solo_bbsb7_allmode.png",
+        "sha256": "38c28be07131fcec899c01ae34516f340d5adc3d9e9c0b4086c244a4cddef2e7"
+      }
+    },
+    "139799": {
+      "name": "Team VladRagovsky",
+      "day": {
+        "file": "team-vladragovsky.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139799/team_vlad_ragovsky_bsb6_allmode.png",
+        "sha256": "ee032f8daf59924ee5b618ce3b5a4ad745a6998cbbb707fca95adabc55f30066"
+      },
+      "dark": {
+        "file": "team-vladragovsky-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139799/team_vlad_ragovsky_bsb6_allmode.png",
+        "sha256": "3338ef11703659219d7025ef41dd0f1738a44ddceb8f3d7bab376e62597ee65c"
+      }
+    },
+    "139800": {
+      "name": "Team chopper",
+      "day": {
+        "file": "team-chopper.png",
+        "source_url": "https://cdn.rdy.gg/assets/teams/icons/chopper_1797531066581.png",
+        "sha256": "b107e5a9dd0cd73cfd9c23ad8e356feeab48f32b82763b095bf265d047ce9420"
+      },
+      "reference": "https://rdy.gg/en/cs2/tournaments/117869"
+    },
+    "139806": {
+      "name": "KORVAX",
+      "day": {
+        "file": "korvax.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139806/korvax_allmode.png",
+        "sha256": "dbbe2c39699b9350e1a060a5eac0e35629e16a223e882065c380d5d06d289a16"
+      }
+    },
+    "139813": {
+      "name": "alienn academy",
+      "day": {
+        "file": "alienn-academy.png",
+        "source_url": "https://cdn-api.pandascore.co/images/team/image/139813/alienn_academy_lightmode.png",
+        "sha256": "9a68c44c004aaaadeb70e484df287f741fcd5c72938c722b75a8c7466f3165b7"
+      },
+      "dark": {
+        "file": "alienn-academy-dark.png",
+        "source_url": "https://cdn-api.pandascore.co/dark_images/team/dark_image/139813/alienn_academy_darkmode.png",
+        "sha256": "8ca64d5f9a5032599681cbe4150ab3033b79b7ce2f627e74ca46163f1b2f06df"
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""CS2 team logos missing from the provider, looked up once on HLTV and cached.
+"""Verified CS2 team marks with a bounded HLTV lookup for missing artwork.
 
 PandaScore has no image for many tier-2/3 teams. HLTV's search endpoint names a
 team's day/night logo on its image CDN, which the renderer already accepts. Only
@@ -9,7 +9,11 @@ lookups per refresh are bounded, and a failure backs off for an hour.
 
 from collections.abc import Mapping
 from datetime import timedelta
+from functools import lru_cache
+import json
 import logging
+from pathlib import Path
+import re
 import time
 from urllib.parse import quote, urlparse
 
@@ -25,6 +29,31 @@ MISSING_TTL = timedelta(days=3)
 RETRY_DELAY = timedelta(hours=1)
 MAX_LOOKUPS_PER_REFRESH = 4
 MAX_RECORDS = 256
+PROVIDER_DIR = Path(__file__).parent / "assets" / "logos" / "cs2" / "pandascore"
+
+
+@lru_cache(maxsize=1)
+def _provider_catalog():
+    try:
+        teams = json.loads((PROVIDER_DIR / "manifest.json").read_text(encoding="utf-8")).get("teams")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return teams if isinstance(teams, dict) else {}
+
+
+def provider_logo(event, side, *, dark=False):
+    """Match a bundled team mark by both PandaScore identity and registered name."""
+    if event.get("series") != "CS" or event.get("source") != "PandaScore":
+        return None
+    row = _provider_catalog().get(str(event.get(f"team_{side}_id")))
+    if not isinstance(row, dict) or normalized_name(row.get("name")) != normalized_name(event.get(f"team_{side}")):
+        return None
+    asset = (row.get("dark") if dark else None) or row.get("day") or {}
+    filename = str(asset.get("file") or "")
+    if not re.fullmatch(r"[a-z0-9_-]+\.(?:png|webp|jpg)", filename):
+        return None
+    path = PROVIDER_DIR / filename
+    return (str(path), asset.get("source_url")) if path.is_file() else None
 
 
 def _hltv_png(url):
@@ -106,7 +135,8 @@ def enrich_team_logos(plugin, card, settings, now, session, *, allow_network=Tru
                 continue
             # A bundled team mark is available even while an old negative
             # lookup is cached. Save the bounded searches for missing teams.
-            if not can_fetch or lookups >= MAX_LOOKUPS_PER_REFRESH or plugin._cs2_bundled_team_logo_paths(name):
+            if (not can_fetch or lookups >= MAX_LOOKUPS_PER_REFRESH or provider_logo(event, side)
+                    or plugin._cs2_bundled_team_logo_paths(name)):
                 continue
             if client is None:
                 client = HttpClient(session=session, max_attempts=1)

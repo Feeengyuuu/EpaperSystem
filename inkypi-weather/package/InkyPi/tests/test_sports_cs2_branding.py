@@ -367,6 +367,46 @@ def test_fuzzy_edition_match_needs_the_event_dates():
     assert fuzzy_match_event(FUZZY_ENTRIES, main) is None
 
 
+@pytest.mark.parametrize("name,day", [
+    ("European Pro League Season 11 2026", 21),
+    ("Svenska Cupen 2026", 19),
+    ("DraculaN Season 8 2026", 20),
+    ("Roman Imperium Cup Season 10 2026", 19),
+    ("VOID Masters 2026", 25),
+    ("Epicbet Open Season 2 2026", 19),
+    ("United21 Season 60 2026", 21),
+    ("CCT Europe Contenders #12 2026", 21),
+    ("ESEA European Finals season 59 2026", 20),
+    ("IESF World Championship 2026", 19),
+    ("eXTREMESLAND Stage 2 2026", 19),
+    ("ESEA North American Finals season 59 2026", 20),
+    ("BetBoom Streamers Battle Season 7 2026", 21),
+    ("Spanish Circuit Winter 2026", 19),
+    ("CyberClash Season 3 2026", 25),
+    ("LG UltraGear Cup 2026", 23),
+])
+def test_open_discovery_uses_edition_art_in_both_themes_without_network(monkeypatch, name, day):
+    from plugins.sports_dashboard import common
+    from plugins.sports_dashboard.cs2_branding import local_event_branding
+    from plugins.sports_dashboard.sports_dashboard import SportsDashboard
+
+    card = {"series": "CS", "auto_follow": True, "event_name": name,
+            "main": {"start": datetime(2026, 12, day, 19, tzinfo=timezone.utc)}}
+    branding = local_event_branding(card)
+    assert branding.get("event_logo_source") == "LOCAL"
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *_: pytest.fail("unexpected remote logo"))
+    monkeypatch.setattr(plugin, "_draw_cs2_event_badge", lambda *_: pytest.fail("text badge replaced the logo"))
+    for palette in (common.DAY_COLORS, common.DEEP_NIGHT_COLORS):
+        token = common._ACTIVE_COLORS.set(palette)
+        try:
+            with Image.new("RGB", (96, 74), palette["panel"]) as canvas:
+                assert plugin._draw_valve_focus_event_logo(canvas, (8, 8, 87, 65), card)
+                assert len(canvas.getcolors(96 * 74)) > 1
+        finally:
+            common._ACTIVE_COLORS.reset(token)
+
+
 def test_family_match_reuses_the_latest_past_edition_of_the_same_series():
     from plugins.sports_dashboard.cs2_branding import family_match_event
 
@@ -547,6 +587,7 @@ def test_cs2_card_without_any_event_logo_draws_a_badge_instead_of_the_tag_bar(mo
             assert plugin._draw_valve_focus_event_logo(canvas, (8, 8, 87, 65), primary)
             inside = set(canvas.crop((8, 8, 88, 66)).get_flattened_data())
             assert len(inside) > 2
+            assert canvas.getpixel((16, 16)) == palette["panel"]
             assert canvas.getpixel((100, 70)) == palette["panel"]
     finally:
         common._ACTIVE_COLORS.reset(token)

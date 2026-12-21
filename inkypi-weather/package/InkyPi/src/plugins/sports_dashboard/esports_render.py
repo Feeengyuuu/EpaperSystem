@@ -811,20 +811,29 @@ class EsportsRenderMixin:
 
     @esports_role("original")
     def _draw_cs2_event_badge(self, image, box, name):
+        """An unbranded cup for a new event with no verifiable artwork yet."""
         draw = ImageDraw.Draw(image)
         x1, y1, x2, y2 = box
         brand, edition = self._cs2_event_badge_lines(name)
-        fill, ink = self._solid_badge_colors(name)
-        draw.rounded_rectangle((x1, y1, x2, y2), radius=6, fill=fill, outline=COLORS["border"], width=1)
-        width = max(1, x2 - x1 - 8)
-        brand_text, brand_font = self._fit_text_ellipsis(draw, brand, width, 15, bold=True, min_size=8)
-        if edition:
-            middle = (y1 + y2) / 2
-            self._draw_centered(draw, ((x1 + x2) / 2, middle - 8), brand_text, brand_font, ink)
-            edition_text, edition_font = self._fit_text_ellipsis(draw, edition, width, 11, bold=True, min_size=7)
-            self._draw_centered(draw, ((x1 + x2) / 2, middle + 10), edition_text, edition_font, ink)
-        else:
-            self._draw_centered(draw, ((x1 + x2) / 2, (y1 + y2) / 2), brand_text, brand_font, ink)
+        cx = (x1 + x2) // 2
+        ink, gold = COLORS["text"], (250, 178, 0)
+        scale = min((x2 - x1) / 54, (y2 - y1 - 13) / 42)
+
+        def point(x, y):
+            return round(cx + x * scale), round(y1 + y * scale)
+
+        for sign in (-1, 1):
+            handle = [point(sign * x, y) for x, y in [(12, 8), (22, 8), (20, 16), (15, 21), (9, 22)]]
+            draw.line(handle, fill=ink, width=4, joint="curve")
+            draw.line(handle, fill=gold, width=2, joint="curve")
+        bowl = [(-15, 4), (15, 4), (12, 19), (7, 25), (2, 27), (2, 33),
+                (9, 35), (9, 38), (-9, 38), (-9, 35), (-2, 33), (-2, 27), (-7, 25), (-12, 19)]
+        draw.polygon([point(x, y) for x, y in bowl], fill=gold, outline=ink)
+        draw.line([point(-10, 8), point(-8, 17), point(-5, 21)], fill="white", width=2)
+        draw.line([point(-11, 39), point(11, 39)], fill=ink, width=2)
+        label = edition or brand
+        text, font = self._fit_text_ellipsis(draw, label, x2 - x1 - 2, 11, bold=True, min_size=7)
+        self._draw_centered(draw, (cx, y2 - 6), text, font, ink)
 
     @esports_role("event")
     def _draw_cs2_event_caption(self, draw, box, caption):
@@ -948,12 +957,26 @@ class EsportsRenderMixin:
         series = str(event.get("series") or "").strip().upper()
         # Some teams publish only one variant. The panel contrast pass below
         # also makes a white-on-transparent night mark readable in daylight.
-        urls = [night_url, day_url] if sum(COLORS["panel"]) < sum(COLORS["text"]) else [day_url, night_url]
+        dark = sum(COLORS["panel"]) < sum(COLORS["text"])
+        urls = [night_url, day_url] if dark else [day_url, night_url]
+        urls = list(dict.fromkeys(url for url in urls if url))
         logo = None
-        for url in dict.fromkeys(url for url in urls if url):
-            logo = self._load_team_logo_for_render(url, int(size))
-            if logo:
-                break
+        if series == "CS":
+            from .cs2_team_logos import provider_logo
+
+            mark = provider_logo(event, side, dark=dark)
+            if mark:
+                path, original_url = mark
+                # Pick up a rebrand, but retain the verified file if the new URL is unavailable.
+                if urls and urls[0] != original_url:
+                    logo = self._load_team_logo_for_render(urls.pop(0), int(size))
+                if not logo:
+                    logo = self._load_local_logo(path, (int(size), int(size)))
+        if not logo:
+            for url in urls:
+                logo = self._load_team_logo_for_render(url, int(size))
+                if logo:
+                    break
         if not logo:
             hltv_ids = str(event.get("source") or "").strip().upper().startswith("HLTV")
             logo = self._load_valve_local_team_logo(name, team_id, int(size), series, hltv_ids=hltv_ids)
@@ -970,6 +993,18 @@ class EsportsRenderMixin:
         name = str(event.get(f"team_{side}") or "TBD").strip() or "TBD"
         tag = str(event.get(f"team_{side}_tag") or "").strip()
         fill, ink = self._solid_badge_colors(f"{event.get(f'team_{side}_id') or ''}:{name}")
+        if event.get("series") == "CS":
+            # An unregistered crest stays identifiable by its team tag at both row sizes.
+            edge, mid = size - 1, size // 2
+            shoulder = max(2, size // 10)
+            points = [(0, 0), (edge, 0), (edge - 1, size * 2 // 3), (edge - shoulder, size * 4 // 5),
+                      (mid, edge), (shoulder, size * 4 // 5), (1, size * 2 // 3)]
+            draw.polygon([(x + dx, y + dy) for dx, dy in points], fill=fill, outline=COLORS["text"])
+            if size >= 30:
+                draw.line((x + mid - 5, y + 5, x + mid + 5, y + 5), fill=ink, width=2)
+            label, font = self._valve_badge_label(draw, tag, name, size - 2)
+            self._draw_centered(draw, (x + mid, y + size * 0.46), label, font, ink)
+            return
         draw.rounded_rectangle((x, y, x + size, y + size), radius=5, fill=fill, outline=COLORS["border"], width=1)
         label, font = self._valve_badge_label(draw, tag, name, size)
         self._draw_centered(draw, (x + size / 2, y + size / 2), label, font, ink)

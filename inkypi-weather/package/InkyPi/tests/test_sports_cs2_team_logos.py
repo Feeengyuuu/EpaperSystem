@@ -1,6 +1,8 @@
 """CS2 team logos: night variants, the bundled catalog, an HLTV fallback and a legible badge."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -108,6 +110,68 @@ def test_cs2_tournament_marks_render_without_provider_urls(monkeypatch, name, ta
     assert not plugin._valve_local_team_logo_candidates("Unknown Club", team_id, "CS")
 
 
+@pytest.mark.parametrize("name,team_id", [
+    ("Team OverDrive", 137745),
+    ("Team Solo", 139798),
+    ("Team Aunkere", 138880),
+    ("Team StRoGo", 137748),
+    ("Team chopper", 139800),
+    ("Fortress", 137953),
+    ("NAVI Junior", 126491),
+])
+def test_pandascore_match_and_secondary_rows_keep_their_crests_offline(monkeypatch, name, team_id):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    event = dict(series="CS", source="PandaScore", team_a=name, team_a_id=team_id)
+    monkeypatch.setattr(plugin, "_draw_valve_team_badge", lambda *_: pytest.fail("acronym drawn"))
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *_: pytest.fail("unexpected remote lookup"))
+    for palette in (common.DAY_COLORS, common.DEEP_NIGHT_COLORS):
+        token = common._ACTIVE_COLORS.set(palette)
+        try:
+            for size in (40, 17):
+                with Image.new("RGB", (size, size), palette["panel"]) as canvas:
+                    plugin._draw_valve_team_icon(canvas, ImageDraw.Draw(canvas), event, "a", 0, 0, size)
+                    assert len(canvas.getcolors(size * size)) > 1
+        finally:
+            common._ACTIVE_COLORS.reset(token)
+
+
+def test_cs2_team_asset_needs_both_provider_identity_and_name():
+    event = dict(series="CS", source="PandaScore", team_a="Team Solo", team_a_id=139798)
+    assert cs2_team_logos.provider_logo(event, "a")
+    for wrong in ({"team_a": "Solo Academy"}, {"team_a_id": 1}, {"source": "HLTV"}, {"series": "TI"}):
+        assert not cs2_team_logos.provider_logo({**event, **wrong}, "a")
+
+
+def test_new_provider_art_is_tried_before_the_bundled_previous_team_mark(monkeypatch):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    url = "https://cdn-api.pandascore.co/images/team/image/139798/solo-new.png"
+    event = dict(series="CS", source="PandaScore", team_a="Team Solo", team_a_id=139798, team_a_logo=url)
+    calls = []
+    monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda link, size: calls.append(link))
+    monkeypatch.setattr(plugin, "_draw_valve_team_badge", lambda *_: pytest.fail("lost offline logo"))
+    with Image.new("RGB", (40, 40), "white") as canvas:
+        plugin._draw_valve_team_icon(canvas, ImageDraw.Draw(canvas), event, "a", 0, 0, 40)
+        assert calls == [url]
+        assert len(canvas.getcolors(1600)) > 1
+
+
+def test_pandascore_team_catalog_is_readable_and_content_verified():
+    directory = cs2_team_logos.PROVIDER_DIR
+    teams = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["teams"]
+    for key, row in teams.items():
+        event = dict(series="CS", source="PandaScore", team_b=row["name"], team_b_id=int(key))
+        for dark in (False, True):
+            asset = row.get("dark") if dark and row.get("dark") else row["day"]
+            filename, url = cs2_team_logos.provider_logo(event, "b", dark=dark)
+            assert url == asset["source_url"]
+            path = Path(filename)
+            assert path == directory / asset["file"]
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == asset["sha256"]
+            for size in (17, 40):
+                logo = SportsDashboard._load_local_logo(str(path), (size, size))
+                assert logo is not None and logo.getbbox(), path.name
+
+
 def test_dota_team_logos_keep_their_numeric_files():
     names = [Path(path).name for path in SportsDashboard._valve_local_team_logo_candidates("Team Spirit", 7119388, "TI")]
 
@@ -150,7 +214,7 @@ class TextSpy:
 
 
 @pytest.mark.parametrize("palette", [common.DAY_COLORS, common.DEEP_NIGHT_COLORS])
-def test_team_without_any_logo_gets_a_solid_acronym_badge(monkeypatch, palette):
+def test_team_without_any_logo_gets_a_high_contrast_shield(monkeypatch, palette):
     plugin = SportsDashboard({"id": "sports_dashboard"})
     monkeypatch.setattr(plugin, "_load_team_logo_for_render", lambda *args: None)
     texts = []
@@ -160,6 +224,8 @@ def test_team_without_any_logo_gets_a_solid_acronym_badge(monkeypatch, palette):
         with Image.new("RGB", (60, 60), palette["panel"]) as canvas:
             plugin._draw_valve_team_icon(canvas, TextSpy(ImageDraw.Draw(canvas), texts), event, "b", 10, 10, 30)
             fill = canvas.getpixel((13, 13))
+            assert canvas.getpixel((13, 37)) == palette["panel"]
+            assert canvas.getpixel((25, 37)) != palette["panel"]
     finally:
         common._ACTIVE_COLORS.reset(token)
 

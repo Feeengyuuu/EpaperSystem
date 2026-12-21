@@ -992,6 +992,202 @@
       "asset_scope": "Official Punto Gamers emblem used on the Cup website. The adjacent match caption identifies the edition.",
       "retrieved_at": "2026-12-13",
       "event_logo_path": "e6cef38087d050cb8307.png"
+    },
+    {
+      "id": "pandascore:series:11260",
+      "name": "European Pro League Season 11 2026",
+      "path": "https://www.hltv.org/events/9523/european-pro-league-series-11",
+      "start": "2026-12-05T09:00:00+00:00",
+      "end": "2026-12-23T15:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/bLbZhWtpMVCIuFkfoKdQ9V.png?ixlib=java-2.1.0&w=200&s=0fd41eca1b1f61f207c1de0507aa45d7",
+      "asset_source": "https://www.hltv.org/events/9523/european-pro-league-series-11",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "fda4544c32da0fa72903.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/ETBmLxbaHSdcy4_rAaZA2a.png?ixlib=java-2.1.0&w=200&s=bd2bfd90b17cd05bfb9eee23954aef6f",
+      "event_logo_path_dark": "0964fba0cd3bbe7da78d.png"
+    },
+    {
+      "id": "pandascore:series:11275",
+      "name": "Svenska Cupen 2026",
+      "path": "https://www.hltv.org/events/9482/svenska-cupen-2026",
+      "start": "2026-12-16T09:00:00+00:00",
+      "end": "2026-12-19T21:15:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/AdtAkCtDQEZedHFcPcEmAb.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=440f8d83aa21e7db65e039a5d81e1706",
+      "asset_source": "https://www.hltv.org/events/9482/svenska-cupen-2026",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "6e257e6a2b0d13f17c41.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/AdtAkCtDQEZedHFcPcEmAb.png?ixlib=java-2.1.0&w=200&s=1a3c0daa20f4e25fce470ddf4958a511",
+      "event_logo_path_dark": "2e94fd7121939cb860e2.png"
+    },
+    {
+      "id": "pandascore:series:11276",
+      "name": "DraculaN Season 8 2026",
+      "path": "https://www.hltv.org/events/9488/digital-crusade-draculan-season-8",
+      "start": "2026-12-15T09:00:00+00:00",
+      "end": "2026-12-20T19:38:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/ug5gOKBLypJOKFyNi1Q2WL.png?ixlib=java-2.1.0&w=200&s=46d299fa6c6852d9290a8c8df34b458e",
+      "asset_source": "https://www.hltv.org/events/9488/digital-crusade-draculan-season-8",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "240ec0288b53994680e6.png"
+    },
+    {
+      "id": "pandascore:series:11277",
+      "name": "Roman Imperium Cup Season 10 2026",
+      "path": "https://www.hltv.org/events/9481/roman-imperium-cup-x",
+      "start": "2026-12-16T09:00:00+00:00",
+      "end": "2026-12-19T17:26:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/q4xasNcWg5V4PG3CzIPEOx.png?ixlib=java-2.1.0&w=200&s=ed369899b1105ec2835af0e82938c00c",
+      "asset_source": "https://www.hltv.org/events/9481/roman-imperium-cup-x",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "e1b36c7177ac864a5743.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/q4xasNcWg5V4PG3CzIPEOx.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=4407ebb7d7e11cc57227dcffa6252a4e",
+      "event_logo_path_dark": "180e74a4883b7dd7beb7.png"
+    },
+    {
+      "id": "pandascore:series:11278",
+      "name": "VOID Masters 2026",
+      "path": "https://www.hltv.org/events/9539/macemedia-void-masters-2026",
+      "start": "2026-12-25T03:00:00+00:00",
+      "end": "2026-12-30T22:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/BEhjOdRCue0cNFLeXno3q4.png?ixlib=java-2.1.0&w=200&s=0212276f228d2955d48951b1585b958e",
+      "asset_source": "https://www.hltv.org/events/9539/macemedia-void-masters-2026",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "25ec477fb3836075a3af.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/BEhjOdRCue0cNFLeXno3q4.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=986bdb72ba73e66b41c3d3bc9f4229be",
+      "event_logo_path_dark": "09c8df4a9b7eb7cef94d.png"
+    },
+    {
+      "id": "pandascore:series:11279",
+      "name": "Epicbet Open Season 2 2026",
+      "path": "https://echamp.ru/counterstrike/tournaments/Epicbet_Open/2",
+      "start": "2026-12-14T16:00:00+00:00",
+      "end": "2026-12-19T22:10:00+00:00",
+      "event_logo_url": "https://cdn.echamp.ru/thumbs/380/tournaments/ef59d656731876c864c4e4cfcf5819e2.webp",
+      "asset_source": "https://echamp.ru/counterstrike/tournaments/Epicbet_Open/2",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "a52cff8c3f70f8a57642.webp",
+      "event_logo_url_dark": "https://cdn.echamp.ru/thumbs/380/tournaments/6dd6b044ec0955bfdb3d495633e16908.webp",
+      "event_logo_path_dark": "536180b14c34690d6549.webp"
+    },
+    {
+      "id": "pandascore:series:11280",
+      "name": "United21 Season 60 2026",
+      "path": "https://cdn-api.pandascore.co/images/league/image/5078/800px-united21_allmode-png",
+      "start": "2026-12-11T14:00:00+00:00",
+      "end": "2026-12-28T14:00:00+00:00",
+      "event_logo_url": "https://cdn-api.pandascore.co/images/league/image/5078/800px-united21_allmode-png",
+      "asset_source": "https://cdn-api.pandascore.co/images/league/image/5078/800px-united21_allmode-png",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "80f162a5c304db54dae9.png"
+    },
+    {
+      "id": "pandascore:series:11285",
+      "name": "CCT Europe Contenders #12 2026",
+      "path": "https://www.hltv.org/events/9524/cct-2026-contenders-europe-series-12",
+      "start": "2026-12-13T19:00:00+00:00",
+      "end": "2026-12-22T02:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/hlzSsCONdMFN17D4sfVgcW.png?ixlib=java-2.1.0&w=200&s=f680844b9b54ff1ed0d0bbe2d08d3a8c",
+      "asset_source": "https://www.hltv.org/events/9524/cct-2026-contenders-europe-series-12",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "97ae8752086ea5ec3f82.png"
+    },
+    {
+      "id": "pandascore:series:11293",
+      "name": "ESEA European Finals season 59 2026",
+      "path": "https://www.hltv.org/events/9540/esea-season-59-europe-finals",
+      "start": "2026-12-15T18:00:00+00:00",
+      "end": "2026-12-20T22:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/b75aNG0i4UVPNQHX_Tq-Zq.png?ixlib=java-2.1.0&w=200&s=c2b4792bf39caa41a6868115f7f6aec5",
+      "asset_source": "https://www.hltv.org/events/9540/esea-season-59-europe-finals",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "b0f5933ffa1ac0cf9551.png"
+    },
+    {
+      "id": "pandascore:series:11295",
+      "name": "IESF World Championship 2026",
+      "path": "https://www.hltv.org/events/9545/iesf-world-championship-2026",
+      "start": "2026-12-15T09:00:00+00:00",
+      "end": "2026-12-20T07:41:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/NHD31Q6Z_Qvwc7ToAmTrma.png?ixlib=java-2.1.0&w=200&s=8df59d3cfeceb0c215efe6e9813cf3b7",
+      "asset_source": "https://www.hltv.org/events/9545/iesf-world-championship-2026",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "9466b099e4d54e930791.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/29lIvr8DPBB0buJdPy_Aki.png?ixlib=java-2.1.0&w=200&s=a521d7d8e23e17ecc796a2e58e325c54",
+      "event_logo_path_dark": "9be3b03112021c412732.png"
+    },
+    {
+      "id": "pandascore:series:11300",
+      "name": "eXTREMESLAND Stage 2 2026",
+      "path": "https://www.hltv.org/events/9415/zowie-extremesland-asia-open-2026",
+      "start": "2026-12-18T04:00:00+00:00",
+      "end": "2026-12-20T11:30:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/-W0b9_j8wRkLTixzsNu3ZV.png?ixlib=java-2.1.0&w=200&s=c9c4fe3e0bb77d8c9948ac5e30a61c8a",
+      "asset_source": "https://www.hltv.org/events/9415/zowie-extremesland-asia-open-2026",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "b0bd219a2333de0ebaf2.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/Lwafvpg576aSgJoaUPS1Up.png?ixlib=java-2.1.0&w=200&s=450f4f4234d5acf0abb9a3023d99f535",
+      "event_logo_path_dark": "9be91483d6f8760f48e9.png"
+    },
+    {
+      "id": "pandascore:series:11303",
+      "name": "ESEA North American Finals season 59 2026",
+      "path": "https://www.hltv.org/events/9541/esea-season-59-north-america-finals",
+      "start": "2026-12-17T01:00:00+00:00",
+      "end": "2026-12-21T05:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/b75aNG0i4UVPNQHX_Tq-Zq.png?ixlib=java-2.1.0&w=200&s=c2b4792bf39caa41a6868115f7f6aec5",
+      "asset_source": "https://www.hltv.org/events/9541/esea-season-59-north-america-finals",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "b0f5933ffa1ac0cf9551.png"
+    },
+    {
+      "id": "pandascore:series:11306",
+      "name": "BetBoom Streamers Battle Season 7 2026",
+      "path": "https://rdy.gg/en/cs2/tournaments/117869",
+      "start": "2026-12-18T11:00:00+00:00",
+      "end": "2026-12-27T23:00:00+00:00",
+      "event_logo_url": "https://cdn.rdy.gg/assets/tournaments/icons/bb_streamers_battle_cs_7.png",
+      "asset_source": "https://rdy.gg/en/cs2/tournaments/117869",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "72cb9e50d3fd30f21b63.png"
+    },
+    {
+      "id": "pandascore:series:11309",
+      "name": "Spanish Circuit Winter 2026",
+      "path": "https://www.hltv.org/events/9585/winamax-spanish-circuit-season-4",
+      "start": "2026-12-19T18:00:00+00:00",
+      "end": "2026-12-19T20:51:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/LHSZ3IiRt1EORIS5T-MgUH.png?ixlib=java-2.1.0&w=200&s=5a8b1d04c880e5f5ec3fb1c56bb4a184",
+      "asset_source": "https://www.hltv.org/events/9585/winamax-spanish-circuit-season-4",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "db62059700a7d2af2f8e.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/PiRH6o3px_eQA8yvWJZzT_.png?ixlib=java-2.1.0&w=200&s=18f1d9a6fa804a48a8caa5dae9ac3ec4",
+      "event_logo_path_dark": "b086373040a060be4e18.png"
+    },
+    {
+      "id": "pandascore:series:11310",
+      "name": "CyberClash Season 3 2026",
+      "path": "https://www.hltv.org/events/9586/cis-esports-league-cyberclash-season-3",
+      "start": "2026-12-25T12:00:00+00:00",
+      "end": "2026-12-27T18:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/qyu5qT0bFEqTrcPxMTEa6O.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=8236a26b6545883a597032882336109c",
+      "asset_source": "https://www.hltv.org/events/9586/cis-esports-league-cyberclash-season-3",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "5670cf7cd5405f1a9a70.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/qyu5qT0bFEqTrcPxMTEa6O.png?ixlib=java-2.1.0&w=200&s=fe395c841e2d9fdecf0eee0be6bf5142",
+      "event_logo_path_dark": "9437351acbea276ff509.png"
+    },
+    {
+      "id": "pandascore:series:11317",
+      "name": "LG UltraGear Cup 2026",
+      "path": "https://www.hltv.org/events/9587/myskill-lg-ultragear-1000-hz-cup-2026",
+      "start": "2026-12-23T06:00:00+00:00",
+      "end": "2026-12-24T19:00:00+00:00",
+      "event_logo_url": "https://img-cdn.hltv.org/eventlogo/4XK27vBtPhFuiTc-JtU8lg.png?ixlib=java-2.1.0&w=200&s=f86b6f5314b1a999d323fe72b12479eb",
+      "asset_source": "https://www.hltv.org/events/9587/myskill-lg-ultragear-1000-hz-cup-2026",
+      "retrieved_at": "2026-12-21",
+      "event_logo_path": "781ffb20c3b737044a3c.png",
+      "event_logo_url_dark": "https://img-cdn.hltv.org/eventlogo/4XK27vBtPhFuiTc-JtU8lg.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=2076c5c13552924e826b490a11c7822a",
+      "event_logo_path_dark": "c6358b978af68de6e62d.png"
     }
   ],
   "assets": [
@@ -1704,6 +1900,256 @@
         192
       ],
       "url": "https://puntogamers.ar/favicon_io/android-chrome-192x192.png"
+    },
+    {
+      "file": "fda4544c32da0fa72903.png",
+      "sha256": "fda4544c32da0fa729038fec7187cc441cc8362aef26a5643238700cc1229b7f",
+      "bytes": 1613,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/bLbZhWtpMVCIuFkfoKdQ9V.png?ixlib=java-2.1.0&w=200&s=0fd41eca1b1f61f207c1de0507aa45d7"
+    },
+    {
+      "file": "0964fba0cd3bbe7da78d.png",
+      "sha256": "0964fba0cd3bbe7da78d69fd8c7a7eb1f41aad7fa660359e8ba5ee384380e8e3",
+      "bytes": 1667,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/ETBmLxbaHSdcy4_rAaZA2a.png?ixlib=java-2.1.0&w=200&s=bd2bfd90b17cd05bfb9eee23954aef6f"
+    },
+    {
+      "file": "6e257e6a2b0d13f17c41.png",
+      "sha256": "6e257e6a2b0d13f17c41d72b6e8787e4aa88cdeb815452ddce9967c9a7aa6836",
+      "bytes": 4974,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/AdtAkCtDQEZedHFcPcEmAb.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=440f8d83aa21e7db65e039a5d81e1706"
+    },
+    {
+      "file": "2e94fd7121939cb860e2.png",
+      "sha256": "2e94fd7121939cb860e288ea4f09e4bfadfae8d1d57aa395d8a948f37d6a41a2",
+      "bytes": 5668,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/AdtAkCtDQEZedHFcPcEmAb.png?ixlib=java-2.1.0&w=200&s=1a3c0daa20f4e25fce470ddf4958a511"
+    },
+    {
+      "file": "240ec0288b53994680e6.png",
+      "sha256": "240ec0288b53994680e60f4cea47a9bd04b40df4864de4a5d5b70e1937fe2441",
+      "bytes": 9881,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/ug5gOKBLypJOKFyNi1Q2WL.png?ixlib=java-2.1.0&w=200&s=46d299fa6c6852d9290a8c8df34b458e"
+    },
+    {
+      "file": "e1b36c7177ac864a5743.png",
+      "sha256": "e1b36c7177ac864a57434f1cd6cc79adab070a6d15237ee66d0e2f86c949dc12",
+      "bytes": 4629,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/q4xasNcWg5V4PG3CzIPEOx.png?ixlib=java-2.1.0&w=200&s=ed369899b1105ec2835af0e82938c00c"
+    },
+    {
+      "file": "180e74a4883b7dd7beb7.png",
+      "sha256": "180e74a4883b7dd7beb765de577296085cdbe5abac4cfbd56028d26bc05d4edf",
+      "bytes": 4598,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/q4xasNcWg5V4PG3CzIPEOx.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=4407ebb7d7e11cc57227dcffa6252a4e"
+    },
+    {
+      "file": "25ec477fb3836075a3af.png",
+      "sha256": "25ec477fb3836075a3afeea5cb4254d33de4b9607f472a46f97f57936fe35f82",
+      "bytes": 4879,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/BEhjOdRCue0cNFLeXno3q4.png?ixlib=java-2.1.0&w=200&s=0212276f228d2955d48951b1585b958e"
+    },
+    {
+      "file": "09c8df4a9b7eb7cef94d.png",
+      "sha256": "09c8df4a9b7eb7cef94d2fc94a33d977928d35d3e54ac3336d52d729183deb4e",
+      "bytes": 4606,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/BEhjOdRCue0cNFLeXno3q4.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=986bdb72ba73e66b41c3d3bc9f4229be"
+    },
+    {
+      "file": "a52cff8c3f70f8a57642.webp",
+      "sha256": "a52cff8c3f70f8a5764227ae9f1ddb924cecc6fecfc343707d0d32268759d2b8",
+      "bytes": 3652,
+      "size": [
+        380,
+        380
+      ],
+      "url": "https://cdn.echamp.ru/thumbs/380/tournaments/ef59d656731876c864c4e4cfcf5819e2.webp"
+    },
+    {
+      "file": "536180b14c34690d6549.webp",
+      "sha256": "536180b14c34690d65496030910be68698dbeeb4efc337dc25954a3c606e18ff",
+      "bytes": 3622,
+      "size": [
+        380,
+        380
+      ],
+      "url": "https://cdn.echamp.ru/thumbs/380/tournaments/6dd6b044ec0955bfdb3d495633e16908.webp"
+    },
+    {
+      "file": "80f162a5c304db54dae9.png",
+      "sha256": "80f162a5c304db54dae9a673b344a7418f6d422bb403747bbe198c5812e39667",
+      "bytes": 12260,
+      "size": [
+        800,
+        396
+      ],
+      "url": "https://cdn-api.pandascore.co/images/league/image/5078/800px-united21_allmode-png"
+    },
+    {
+      "file": "97ae8752086ea5ec3f82.png",
+      "sha256": "97ae8752086ea5ec3f827cca61fcb7f9b21e1272a3e0f28796319544728477c5",
+      "bytes": 2856,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/hlzSsCONdMFN17D4sfVgcW.png?ixlib=java-2.1.0&w=200&s=f680844b9b54ff1ed0d0bbe2d08d3a8c"
+    },
+    {
+      "file": "b0f5933ffa1ac0cf9551.png",
+      "sha256": "b0f5933ffa1ac0cf9551c3183aa940bb1677e79c68a23a472dab4ddf3e025728",
+      "bytes": 3982,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/b75aNG0i4UVPNQHX_Tq-Zq.png?ixlib=java-2.1.0&w=200&s=c2b4792bf39caa41a6868115f7f6aec5"
+    },
+    {
+      "file": "9466b099e4d54e930791.png",
+      "sha256": "9466b099e4d54e930791df4d7cc0b05f076f117efb78b9fcffaa8a6cc8e21b4d",
+      "bytes": 4636,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/NHD31Q6Z_Qvwc7ToAmTrma.png?ixlib=java-2.1.0&w=200&s=8df59d3cfeceb0c215efe6e9813cf3b7"
+    },
+    {
+      "file": "9be3b03112021c412732.png",
+      "sha256": "9be3b03112021c41273283bb22f641a930fc5640460d45cb2e8cdb5f45cd9217",
+      "bytes": 4671,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/29lIvr8DPBB0buJdPy_Aki.png?ixlib=java-2.1.0&w=200&s=a521d7d8e23e17ecc796a2e58e325c54"
+    },
+    {
+      "file": "b0bd219a2333de0ebaf2.png",
+      "sha256": "b0bd219a2333de0ebaf24026ed9afd24d8858dc948332b2adf64fdb35fbcf00f",
+      "bytes": 16674,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/-W0b9_j8wRkLTixzsNu3ZV.png?ixlib=java-2.1.0&w=200&s=c9c4fe3e0bb77d8c9948ac5e30a61c8a"
+    },
+    {
+      "file": "9be91483d6f8760f48e9.png",
+      "sha256": "9be91483d6f8760f48e92b6977126f9765ed853f075543b9f6d3ee04eea91f09",
+      "bytes": 17199,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/Lwafvpg576aSgJoaUPS1Up.png?ixlib=java-2.1.0&w=200&s=450f4f4234d5acf0abb9a3023d99f535"
+    },
+    {
+      "file": "72cb9e50d3fd30f21b63.png",
+      "sha256": "72cb9e50d3fd30f21b63dac923c30544405a5e45dd4be536c3b09a929f294a38",
+      "bytes": 18074,
+      "size": [
+        250,
+        250
+      ],
+      "url": "https://cdn.rdy.gg/assets/tournaments/icons/bb_streamers_battle_cs_7.png"
+    },
+    {
+      "file": "db62059700a7d2af2f8e.png",
+      "sha256": "db62059700a7d2af2f8ea650502d474555d95aab61aaf44fbb441969a1382840",
+      "bytes": 17124,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/LHSZ3IiRt1EORIS5T-MgUH.png?ixlib=java-2.1.0&w=200&s=5a8b1d04c880e5f5ec3fb1c56bb4a184"
+    },
+    {
+      "file": "b086373040a060be4e18.png",
+      "sha256": "b086373040a060be4e188960052ac4b91d4a5104003390a4b26de1fda60210bd",
+      "bytes": 27825,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/PiRH6o3px_eQA8yvWJZzT_.png?ixlib=java-2.1.0&w=200&s=18f1d9a6fa804a48a8caa5dae9ac3ec4"
+    },
+    {
+      "file": "5670cf7cd5405f1a9a70.png",
+      "sha256": "5670cf7cd5405f1a9a7059d97f25622c1ec1454d3021616fda08f64e91ed0ad4",
+      "bytes": 3752,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/qyu5qT0bFEqTrcPxMTEa6O.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=8236a26b6545883a597032882336109c"
+    },
+    {
+      "file": "9437351acbea276ff509.png",
+      "sha256": "9437351acbea276ff509ed395adf80297f47d8590ab7c817529cc81336dbeb2b",
+      "bytes": 3761,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/qyu5qT0bFEqTrcPxMTEa6O.png?ixlib=java-2.1.0&w=200&s=fe395c841e2d9fdecf0eee0be6bf5142"
+    },
+    {
+      "file": "781ffb20c3b737044a3c.png",
+      "sha256": "781ffb20c3b737044a3c246df57b0e82ac97747df8269245d8ea2326c70786cb",
+      "bytes": 5002,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/4XK27vBtPhFuiTc-JtU8lg.png?ixlib=java-2.1.0&w=200&s=f86b6f5314b1a999d323fe72b12479eb"
+    },
+    {
+      "file": "c6358b978af68de6e62d.png",
+      "sha256": "c6358b978af68de6e62d1456318147f140f65525c50ac1cce1e1ff83bc278341",
+      "bytes": 4783,
+      "size": [
+        200,
+        200
+      ],
+      "url": "https://img-cdn.hltv.org/eventlogo/4XK27vBtPhFuiTc-JtU8lg.png?invert=true&ixlib=java-2.1.0&sat=-100&w=200&s=2076c5c13552924e826b490a11c7822a"
     }
   ]
 }
