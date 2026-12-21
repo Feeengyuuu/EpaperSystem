@@ -94,6 +94,71 @@ def _disjoint(boxes):
                for i, a in enumerate(boxes) for b in boxes[i + 1:])
 
 
+@pytest.mark.parametrize("night", [False, True])
+def test_dense_agenda_has_opaque_paper_and_room_for_short_sources(monkeypatch, night):
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    records = _recording(monkeypatch)
+    paper, ink = ((0, 0, 0), (255, 255, 255)) if night else ((255, 255, 255), (0, 0, 0))
+    theme = dict(background=paper, panel=paper, ink=ink, muted=(128, 128, 128), rule=(166, 166, 166), accent=ink)
+    pattern = (243, 13, 207)
+
+    def backdrop(image, page, surface, month, bottom):
+        ImageDraw.Draw(image).rectangle(page, fill=pattern)
+
+    monkeypatch.setattr(plugin, "_print_month_backdrop", backdrop)
+    selected = date(2026, 12, 20)
+    rows = [{"date": selected, "label": "STEAM", "title": "冬季特卖 至1/4"},
+            {"date": selected.replace(day=21), "label": "ME", "time": "08:15", "title": "城市图书馆还书"}]
+    rows.extend({"date": selected.replace(day=d), "label": "ME", "title": f"Event {d}"} for d in range(22, 31))
+    rows.extend({"date": date(2027, 1, 1), "label": label, "title": title}
+                for label, title in [("CN", "元旦"), ("US", "New Year's Day")])
+    with plugin._render_calendar((800, 480), selected, (30, 80, 110), (180, 20, 20),
+                                 LOCALE_DATA["en"], "en", holiday_events=rows, theme_palette=theme) as image:
+        boxes = {text: box for text, box, _ in records if box[1] > 300}
+        titles = [boxes[plugin._event_display_title(row)] for row in rows]
+        assert _disjoint(titles)
+        assert len({box[0] for box in titles[:7]}) == 1
+        assert titles[0][2] + 5 <= boxes["STEAM"][0]
+        assert titles[-1][2] + 5 <= boxes["US"][0]
+        assert titles[3][1] - titles[2][1] >= 19
+        assert titles[7][0] > titles[0][2]
+        assert boxes["NEXT MONTH"][3] < titles[-2][1]
+        assert max(b[3] for b in titles) <= image.height - 2
+        with image.crop((310, titles[0][1], 792, image.height)) as agenda:
+            colors = {rgb: count for count, rgb in agenda.getcolors(agenda.width * agenda.height)}
+            assert pattern not in colors
+            assert colors[paper] > agenda.width * agenda.height // 2
+
+
+@pytest.mark.parametrize("size", [(400, 300), (480, 280), (640, 384), (800, 480)])
+def test_last_week_marker_clears_agenda_rule(size):
+    marker = (12, 215, 130)
+    rows = [{"date": date(2026, 12, d), "label": "ME", "title": f"Event {d}", "color": marker}
+            for d in range(23, 32)]
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    with plugin._render_calendar(size, date(2026, 12, 20), (30, 80, 110), (180, 20, 20),
+                                 LOCALE_DATA["en"], "en", holiday_events=rows) as image:
+        # December 31 falls on Thursday, in the fifth column of the last week.
+        xs = range(int(size[0] * 0.75), int(size[0] * 0.82))
+        ys = [y for y in range(size[1] // 2, size[1]) if any(image.getpixel((x, y)) == marker for x in xs)]
+        assert ys[-7:] == list(range(ys[-1] - 6, ys[-1] + 1))
+        assert all(image.getpixel((x, ys[-1] + 1)) != (0, 0, 0) for x in xs)
+
+
+def test_long_agenda_title_preserves_start_time_and_end_date(monkeypatch):
+    records = _recording(monkeypatch)
+    selected = date(2026, 12, 22)
+    rows = [{"date": selected, "label": "STEAM", "time": "08:15", "title": "冬季特别活动和年末限时优惠 至1/4"}]
+    rows.extend({"date": selected.replace(day=d), "label": "ME", "title": f"Event {d}"} for d in range(23, 30))
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    with plugin._render_calendar((800, 480), selected, (30, 80, 110), (180, 20, 20),
+                                 LOCALE_DATA["en"], "en", holiday_events=rows):
+        title, box = next((t, b) for t, b, _ in records if b[1] > 300 and t.startswith("08:15"))
+        source = next(b for t, b, _ in records if b[1] > 300 and t == "STEAM")
+        assert title.startswith("08:15 冬") and title.endswith("至1/4")
+        assert box[2] + 5 <= source[0]
+
+
 @pytest.mark.parametrize("layout", ["left", "right"])
 def test_a_long_agenda_runs_on_into_a_second_column(monkeypatch, layout):
     records = _recording(monkeypatch)
