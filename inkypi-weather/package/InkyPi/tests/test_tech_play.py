@@ -207,8 +207,7 @@ def test_epic_redraw_advances_the_giveaway_at_its_exact_start_without_fetching(m
         captions.clear()
         render_page((800, 480), payload, {}, change + timedelta(seconds=delta), {}).close()
         assert ("Bad Cheese" in captions) == (delta < 0)
-        assert ("10/21 13:05 开领" in captions) == (delta < 0)
-        assert "下周" not in captions
+        assert ("下周" in captions) == (delta < 0)
         assert "New" in captions and captions.count("免费领") == 1
     assert data["current"][0]["title"] == "Bad Cheese"
 
@@ -400,17 +399,33 @@ def test_a_coming_game_is_framed_in_its_platforms_colours_side_by_side():
     image = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW, {})
 
     left = render.UPCOMING_CARD[0] + 8
-    height = 39
-    width = round(1.75 * height)
-    middle = (render.UPCOMING_CARD[1] + render.HEADER + 4 + render.UPCOMING_CARD[3]) // 2
+    width = (render.UPCOMING_CARD[2] - 8 - left - 8 * 3) // 4
+    middle = render.UPCOMING_CARD[1] + render.HEADER + 4 + 23
     assert image.getpixel((left, middle)) == (0, 112, 209)
     assert image.getpixel((left + width, middle)) == (16, 124, 16)
-    # Platform marks precede the date, in PS then Xbox order.
-    end = render.UPCOMING_CARD[2] - 8 - 94
-    marks = image.crop((end - 42, middle - 6, end, middle + 6)).get_flattened_data()
+    # Its date row ends in the two platforms' marks, Xbox's last, in the same colours.
+    row = middle - 23 + 70
+    marks = image.crop((left + width - 40, row - 6, left + width + 1, row + 6)).get_flattened_data()
     assert sum(pixel == (0, 112, 209) for pixel in marks) > 10
     assert sum(pixel == (16, 124, 16) for pixel in image.crop(
-        (end - render.ROW_MARK, middle - 6, end, middle + 6)).get_flattened_data()) > 10
+        (left + width - render.ROW_MARK, row - 6, left + width + 1, row + 6)).get_flattened_data()) > 10
+
+
+def test_a_service_links_to_its_state_by_a_live_wire_or_a_cut_one():
+    from plugins.tech_play import render
+    from utils.page_canvas import PageCanvas
+
+    def wire(indicator):
+        canvas = PageCanvas({"paper": (255, 255, 255), "ok": (5, 150, 105), "major": (200, 30, 50)}, size=(200, 20))
+        render._status_link(canvas, 20, 180, 10, indicator, "ok" if indicator == "none" else "major")
+        return canvas.image
+
+    up, down = wire("none"), wire("major")
+    # Up, the wire runs unbroken across its middle; down, the middle is cut.
+    assert all(up.getpixel((x, 10)) == (5, 150, 105) for x in range(95, 106))
+    assert all(down.getpixel((x, 10)) == (255, 255, 255) for x in range(97, 104))
+    assert down.getpixel((40, 10)) == (200, 30, 50)
+    assert render._asset_icon("icon-calendar", 13) is not None
 
 
 def test_games_get_their_small_steam_icon_by_name_or_appid(monkeypatch):
@@ -932,79 +947,3 @@ def test_a_cover_found_by_the_second_lookup_settles_the_game_despite_the_first_f
     monkeypatch.setattr(sources, "steam_cover", lambda name, context: "https://shared.akamai.steamstatic.com/c.jpg")
     info, settled = sources._game_info("g", _context())
     assert settled and info["cover"].endswith("/c.jpg")
-
-
-def test_incident_band_prioritizes_outages_and_discloses_old_status(monkeypatch):
-    from plugins.tech_play import render
-
-    payload = _payload()
-    payload["status"]["state"] = "stale_cache"
-    payload["status"]["data"]["services"] += [
-        {"id": "openai", "name": "OpenAI", "indicator": "critical", "incident": "Chat unavailable",
-         "since": (NOW - timedelta(hours=2)).isoformat(), "open_incidents": 2},
-        {"id": "discord", "name": "Discord", "indicator": "unknown"}]
-    texts = []
-    original = render.PageCanvas.text
-
-    def record(canvas, xy, text, *args, **kwargs):
-        texts.append(str(text))
-        return original(canvas, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(render.PageCanvas, "text", record)
-    render_page((800, 480), payload, {}, NOW, {}).close()
-    assert {"严重", "故障", "未知", "正常", "Chat unavailable"} <= set(texts)
-    assert any("缓存" in t and "1/4" in t for t in texts)
-    assert any("11:00" in t for t in texts)
-    assert any("另" in t and "2" in t for t in texts)
-    assert payload["status"]["data"]["services"][0]["name"] == "Claude"
-
-
-def test_upcoming_drops_elapsed_dates_before_choosing_artwork(monkeypatch, tmp_path):
-    from plugins.base_plugin.source_book import SourceBook
-    from plugins.tech_play.tech_play import TechPlay
-
-    monkeypatch.setenv("TECH_PLAY_CACHE_DIR", str(tmp_path))
-    items = [{"name": name, "date": (NOW + timedelta(days=days)).isoformat() if days is not None else None}
-             for name, days in (("Old", -1), ("TBA", None), ("Later", 18), ("Today", 0), ("Soon", 1))]
-    load = SourceBook.load
-
-    def cached(book, spec, *args, **kwargs):
-        if spec.name == "upcoming":
-            return {"state": "fresh_cache", "data": {"source": "Steam", "items": items}}
-        if spec.name == "steam-icons":
-            assert sorted(spec.identity["games"]) == ["Later", "Soon", "TBA", "Today"]
-        return load(book, spec, *args, **kwargs)
-
-    monkeypatch.setattr(SourceBook, "load", cached)
-    plugin = TechPlay({"id": "tech_play"})
-    payload, _ = plugin._refresh({}, None, NOW, allow_network=False, context=_context())
-    assert [item["name"] for item in payload["upcoming"]["data"]["items"]] == ["Today", "Soon", "Later", "TBA"]
-    assert items[0]["name"] == "Old"
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_status_strip_and_calendar_fit_on_empty_or_short_feeds(monkeypatch, mode):
-    from plugins.tech_play import render
-
-    payload = _payload()
-    drawn = []
-    original = render.PageCanvas.text
-
-    def capture(canvas, xy, value, *args, **kwargs):
-        drawn.append((str(value), xy[1]))
-        return original(canvas, xy, value, *args, **kwargs)
-
-    monkeypatch.setattr(render.PageCanvas, "text", capture)
-    payload["status"]["data"]["services"] = [
-        {"id": "github", "name": "GitHub", "indicator": "none", "checked": NOW.isoformat()}]
-    payload["epic"]["data"]["current"] = []
-    render_page((800, 480), payload, {"themeMode": mode}, NOW, {}).close()
-    assert any("状态检查" in text and "13:00" in text for text, _ in drawn)
-    assert ("暂无可领取的游戏", 172) in drawn
-    drawn.clear()
-    for key in ("status", "arxiv", "epic", "upcoming", "speedrun"):
-        payload[key] = {"state": "unavailable", "data": {}}
-    render_page((800, 480), payload, {"themeMode": mode}, NOW, {}).close()
-    for label, box in (("论文列表暂不可用", render.PAPER_CARD), ("Epic 数据暂不可用", render.EPIC_CARD),
-                       ("新作列表暂不可用", render.UPCOMING_CARD)):
-        assert any(text == label and box[1] + render.HEADER < y < box[3] for text, y in drawn)

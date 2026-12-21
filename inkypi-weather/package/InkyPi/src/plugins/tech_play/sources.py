@@ -428,20 +428,6 @@ def valid_wishlist(data):
     return isinstance(items, list) and all(isinstance(item, dict) and item.get("name") for item in items)
 
 
-def release_calendar(data, now):
-    """Upcoming releases by local calendar day, preserving feed order within each date."""
-    dated, pending = [], []
-    for item in data.get("items", []):
-        stamp = parse_time(item.get("date"))
-        if not stamp:
-            pending.append(item)
-        else:
-            day = stamp.astimezone(now.tzinfo).date()
-            if day >= now.date():
-                dated.append((day, item))
-    return [item for _, item in sorted(dated, key=lambda entry: entry[0])] + pending
-
-
 def valid_upcoming(data):
     items = (data or {}).get("items")
     return isinstance(items, list) and all(isinstance(item, dict) and item.get("name") for item in items)

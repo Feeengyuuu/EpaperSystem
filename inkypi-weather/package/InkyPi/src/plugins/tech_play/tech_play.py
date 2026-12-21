@@ -139,10 +139,6 @@ class TechPlay(BasePlugin):
             now, allow_network=allow_network, context=context, force=force, kept=previous)
         epic = sources.epic_at(payload["epic"]["data"], now)
         payload["epic"] = {**payload["epic"], "data": epic}
-        # Select artwork for the same releases that the calendar will display, even on cached redraws.
-        releases = payload["upcoming"]["data"]
-        payload["upcoming"] = {**payload["upcoming"], "data": {
-            **releases, "items": sources.release_calendar(releases, now)}}
         # Each shown game's small Steam icon, looked up once a week for the names on the page.
         games = icon_games(payload)
         # "match" versions the lookup rule and "path" the icons' address, so a change to either
