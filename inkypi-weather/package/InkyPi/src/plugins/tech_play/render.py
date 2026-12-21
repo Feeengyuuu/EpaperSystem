@@ -1,8 +1,5 @@
-"""800 x 480 Tech & Play page, laid out as outlined cards with coloured accent bars.
-
-Left: service status tiles and numbered arXiv papers. Right: Epic giveaways, upcoming
-releases beside Steam's most wishlisted games, and per-game speedrun runs with box art, trophies,
-runner flags and a WR tag on a world record.
+"""800 x 480 Tech & Play. A service ticker above papers and the games calendar,
+with three comparable speedrun leaderboards across the foot of the page.
 """
 
 from __future__ import annotations
@@ -24,7 +21,7 @@ from utils.picture_grounds import (
 from utils.safe_image import ImageLimits, safe_open_image
 from utils.theme_utils import contrast_ratio, relative_luminance
 
-from .sources import epic_at, epic_end_label, flag_url, local_now, parse_time, run_time
+from .sources import epic_at, flag_url, local_now, parse_time, run_time
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -36,7 +33,7 @@ DAY = {
     "paper": "#ffffff", "panel": "#ebe8de", "ink": "#121a20", "muted": "#222c34", "rule": "#999999",
     "ok": "#059669", "minor": "#e8a90c", "major": "#c81e32", "maintenance": "#2554c7", "unknown": "#8a949b",
     "accent": "#2554c7", "gold": "#e8a90c", "badge_ink": "#ffffff", "band": "#121a20",
-    "status_bar": "#059669", "papers_bar": "#c81e32", "epic_bar": "#121a20", "upcoming_bar": "#2554c7",
+    "papers_bar": "#c81e32", "epic_bar": "#121a20", "upcoming_bar": "#2554c7",
     "speed_bar": "#e8a90c",
     # Platform frames: the console makers' own colours (PlayStation blue, Xbox green, Nintendo red);
     # PC has none of its own and takes the page's ink.
@@ -46,7 +43,7 @@ NIGHT = {
     "paper": "#000000", "panel": "#1c2a35", "ink": "#edf1ea", "muted": "#c6d0d5", "rule": "#5a5a5a",
     "ok": "#34d399", "minor": "#fbbf24", "major": "#ff6b78", "maintenance": "#7aa2ff", "unknown": "#7d8b94",
     "accent": "#7aa2ff", "gold": "#fbbf24", "badge_ink": "#000000", "band": "#05090c",
-    "status_bar": "#34d399", "papers_bar": "#ff6b78", "epic_bar": "#edf1ea", "upcoming_bar": "#7aa2ff",
+    "papers_bar": "#ff6b78", "epic_bar": "#edf1ea", "upcoming_bar": "#7aa2ff",
     "speed_bar": "#fbbf24",
     "platform_pc": "#edf1ea", "platform_ps": "#0070d1", "platform_xbox": "#107c10", "platform_switch": "#e60012",
 }
@@ -55,12 +52,8 @@ STATUS_TEXT = {"none": "正常", "minor": "轻微", "major": "故障", "critical
 STATUS_ICON = {"none": "ok", "minor": "alert", "major": "outage", "critical": "outage",
                "maintenance": "maintenance", "unknown": "info"}
 WEEKDAYS = "一二三四五六日"
-LEFT_CARD = (12, 58, 268, 244)
-# The wire from a service's name to its state keeps this gap at both ends and needs this room (px).
-LINK_GAP, LINK_MIN = 8, 34
-PAPER_CARD = (12, 250, 268, 468)
-# A paper's figure stands at the left of its row, this big; a diagram is cut to its box's shape only
-# so far (at least this share stays). Its organisation's logo is this tall.
+STATUS_PRIORITY = {"critical": 0, "major": 1, "minor": 2, "maintenance": 3, "none": 4, "unknown": 5}
+PAPER_CARD = (6, 107, 305, 346)
 PAPER_FIGURE = (64, 52)
 PAPER_DIAGRAM_KEPT = 0.5
 # A figure on white is a diagram when at least this share of it is white; less, and it is photos
@@ -71,28 +64,21 @@ PAPER_MARK = 13
 DARK_MARK_VALUE = 160
 # A logo at least this much wider than tall is a wordmark.
 WORDMARK_RATIO = 2.2
-EPIC_CARD = (280, 58, 788, 196)
-UPCOMING_CARD = (280, 202, 788, 314)
-SPEED_CARD = (280, 320, 788, 468)
-HEADER = 28
-CARD_BAND = 5
-# Each card's generated icon, by its colour key.
-SECTION_ART = {"status_bar": "section-status", "papers_bar": "section-papers", "epic_bar": "section-free",
-               "upcoming_bar": "section-upcoming", "speed_bar": "section-speed"}
-# A minimal generated strip in the header room between a card's title and its detail, on its theme.
-SECTION_STRIPS = {"epic_bar": "strip-free", "upcoming_bar": "strip-upcoming", "speed_bar": "strip-speed"}
-STRIP_H = 20
+EPIC_CARD = (309, 107, 794, 220)
+UPCOMING_CARD = (309, 223, 794, 346)
+SPEED_CARD = (6, 350, 794, 475)
+HEADER = 23
 # A coming game's picture is framed this thick in its platforms' colours, side by side in this order
 # (their legend replaces the card's detail). Phones, VR headsets and the like are left out.
 PLATFORM_FRAME = 2
 PLATFORMS = ("PC", "PS", "Xbox", "Switch")
 # The legend's platform marks stand this tall (odd, so the gap between Windows' panes falls on a
-# pixel of its own), this far apart; each game's own, after its date, smaller and closer.
+# pixel of its own), this far apart; each game's own, before its date, smaller and closer.
 LEGEND_MARK, LEGEND_GAP = 13, 9
 ROW_MARK, ROW_GAP = 11, 3
 # Steam's most wishlisted coming games stand in a column at the card's right, this wide, beside three
 # coming games (four without the list).
-WISHLIST_W = 150
+WISHLIST_W = 158
 WISHLIST_ROWS = 4
 # Each listed game's small Steam icon before its name, this many px square.
 WISHLIST_ICON = 15
@@ -126,7 +112,7 @@ def _header_sources(canvas, left, right):
     paper, ink = tuple(canvas.color("paper")[:3]), tuple(canvas.color("ink")[:3])
     row = {name: _header_logo(name, HEADER_LOGO_HEIGHTS.get(name, HEADER_LOGO_HEIGHT), paper, ink)
            for name in HEADER_LOGOS}
-    return paste_header_logo_row(canvas.image, row, left, right, 28, HEADER_LOGO_GAP, HEADER_LOGO_SPARE)
+    return paste_header_logo_row(canvas.image, row, left, right, 25, HEADER_LOGO_GAP, HEADER_LOGO_SPARE)
 
 
 @lru_cache(maxsize=32)
@@ -184,14 +170,6 @@ def time_left(stamp, now):
     return f"剩 {int(seconds // 86400)} 天" if seconds >= 86400 else f"剩 {max(1, int(seconds // 3600))} 小时"
 
 
-def _corner_chip(canvas, right, top, text, fill, color="badge_ink"):
-    """A solid tag on a picture's top right corner, the counterpart of the 免费领 tag on its left."""
-    width = canvas.width(text, 12) + 12
-    canvas.draw.rectangle((right - width, top, right, top + 18), fill=canvas.color(fill))
-    canvas.text((right - width / 2, top + 9), text, 12, color, anchor="mm")
-    return width
-
-
 def ago(stamp, now):
     seconds = max(0, (now - stamp).total_seconds())
     if seconds < 3600:
@@ -201,63 +179,25 @@ def ago(stamp, now):
     return f"{int(seconds // 86400)} 天前"
 
 
-@lru_cache(maxsize=8)
-def _section_art(name, height):
-    """A card's generated section icon (assets/section-<card>.png)."""
-    path = ASSETS / f"{name}.png"
-    if not path.is_file():
-        return None
-    with safe_open_image(path, limits=_LIMITS) as source:
-        image = source.convert("RGBA")
-    return ImageOps.contain(image, (height * 2, height), Image.Resampling.LANCZOS)
-
-
-def _strip_art(name, max_width, height):
-    """A card's header strip (assets/<name>.png) fitted to ``max_width`` x ``height``; None when there
-    is no strip or too little room for it to read."""
-    art = _asset_icon(name, height) if name and max_width >= 60 else None
-    if art is None:
-        return None
-    return art if art.width <= max_width else ImageOps.contain(art, (int(max_width), height), Image.Resampling.LANCZOS)
-
-
-def _card(canvas, box, bar, title, *, logo=None, icon=None, detail="", chip=None, legend=()):
-    """A card in its own colour: a solid band across the top, a frame and header rule in that
-    colour, the source's official logo (or a generated icon on the band where there is none),
-    the title and a detail (or, in its place, a ``legend`` of (platform, colour) marks)."""
-    left, top, right, bottom = box
-    colour = canvas.color(bar)
-    canvas.draw.rounded_rectangle(box, radius=7, outline=colour, width=2)
-    canvas.draw.rounded_rectangle((left, top, right, top + CARD_BAND), radius=7, fill=colour,
-                                  corners=(True, True, False, False))
-    cursor = left + 8
-    # A card with its source's official logo shows only that; the generated icon stands in for one.
-    art = _section_art(SECTION_ART.get(bar, ""), 26) if logo is None else None
-    if art is not None:
-        cursor += _paste(canvas, art, (cursor, top + 2)) + 5
-    elif icon:
-        draw_icon(canvas.draw, icon, (cursor, top + 7), 16, canvas.color("ink"), canvas.color("paper"))
-        cursor += 22
+def _card(canvas, box, bar, title, *, logo=None, detail="", chip=None, legend=()):
+    """One section baseline; leave the rest of each column for content."""
+    left, top, right, _ = box
+    x, y = left + 7, top + 11
     if logo is not None:
-        cursor += _paste(canvas, logo, (cursor, top + 16 - logo.height / 2)) + 6
-    cursor += canvas.text((cursor, top + 16), title, 15, anchor="lm") + 8
+        x += _paste(canvas, logo, (x, y - logo.height / 2)) + 6
+    x += canvas.text((x, y), title, 15, anchor="lm") + 8
     if chip:
-        width = canvas.width(chip, 11) + 12
-        canvas.draw.rounded_rectangle((cursor, top + 8, cursor + width, top + 24), radius=8,
-                                      outline=canvas.color("ink"), width=1)
-        canvas.text((cursor + width / 2, top + 16), chip, 11, anchor="mm")
-        cursor += width + 8
-    detail_w = 0
+        canvas.text((x, y), chip, 12, bar, anchor="lm")
+        x += canvas.width(chip, 12) + 8
+    end = right - 8
     if legend:
-        detail_w = _legend(canvas, right - 8, top + 16, legend)
+        end -= _legend(canvas, end, y, legend)
     elif detail:
-        detail_w = canvas.text((right - 8, top + 16), detail, 11, "muted", anchor="rm",
-                               width=right - 8 - cursor)
-    strip = _strip_art(SECTION_STRIPS.get(bar, ""), right - 8 - detail_w - 14 - cursor, STRIP_H)
-    if strip is not None:
-        room_left, room_right = cursor, right - 8 - detail_w - 14
-        _paste(canvas, strip, (room_left + (room_right - room_left - strip.width) / 2, top + 17 - strip.height / 2))
-    canvas.rule((left + 8, top + HEADER, right - 8, top + HEADER), colour)
+        end -= canvas.text((end, y), detail, 12, "muted", anchor="rm", width=end - x)
+    strip = {"epic_bar": "strip-free", "speed_bar": "strip-speed"}.get(bar)
+    if strip and (art := _asset_icon(strip, 18)) and art.width + 16 <= end - x:
+        _paste(canvas, art, ((x + end - art.width) / 2, y - 9))
+    canvas.rule((left + 6, top + HEADER, right - 6, top + HEADER), bar, 2)
 
 
 def _platform_mark(canvas, family, height):
@@ -285,93 +225,62 @@ def _legend(canvas, right, y, entries):
     return right - x
 
 
-# --- Left column -----------------------------------------------------------------------------------
+# --- Service strip ---------------------------------------------------------------------------------
 
-def _status(canvas, payload):
+def _status(canvas, payload, now):
     source = payload["status"]
-    services = source["data"].get("services", [])
-    healthy = sum(1 for service in services if service.get("indicator") == "none")
-    detail = f"{healthy}/{len(services)} 正常" if services else "暂不可用"
-    if source["state"] == "stale_cache":
-        detail = "缓存 · " + detail
-    _card(canvas, LEFT_CARD, "status_bar", "服务状态", icon="pulse", detail=detail)
-    left, right = LEFT_CARD[0] + 8, LEFT_CARD[2] - 8
+    services = source["data"].get("services", [])[:5]
     if not services:
-        canvas.text((left, 120), "状态页暂不可用", 14, "muted", anchor="lm")
+        canvas.text((14, 76), "服务状态暂不可用", 15, "muted", anchor="lm")
         return
-    for index, service in enumerate(services[:5]):
-        top = LEFT_CARD[1] + HEADER + 4 + index * 31
+    for index, service in enumerate(services):
+        x = 10 + 780 * index // len(services)
+        right = 10 + 780 * (index + 1) // len(services) - 7
+        if index:
+            canvas.rule((x, 55, x, 74))
         indicator = service.get("indicator") or "unknown"
-        tone = "major" if indicator == "critical" else indicator if indicator in STATUS_TEXT else "unknown"
-        tone = "ok" if tone == "none" else tone
-        canvas.draw.rounded_rectangle((left, top, left + 4, top + 26), radius=2, fill=canvas.color(tone))
-        logo = _logo(service["id"], 18, max_width=22)
+        tone = {"none": "ok", "critical": "major"}.get(indicator, indicator if indicator in STATUS_TEXT else "unknown")
+        logo = _logo(service.get("id", ""), 19, max_width=26)
         if logo is not None:
-            _paste(canvas, logo, (left + 19 - logo.width / 2, top + 13 - logo.height / 2))
+            logo = readable_on(logo, canvas.color("paper"), canvas.color("ink"))
+            _paste(canvas, logo, (x + 18 - logo.width / 2, 65 - logo.height / 2))
         label = STATUS_TEXT.get(indicator, "未知")
-        label_width = canvas.text((right, top + 9), label, 12, anchor="rm")
-        draw_icon(canvas.draw, STATUS_ICON.get(indicator, "info"), (right - label_width - 17, top + 2), 14,
+        mark = right - canvas.text((right, 65), label, 12, anchor="rm") - 18
+        draw_icon(canvas.draw, STATUS_ICON.get(indicator, "info"), (mark, 58), 14,
                   canvas.color(tone), canvas.color("paper"))
-        status_left = right - label_width - 17
-        name_width = status_left - LINK_MIN - (left + 34)
-        incident = service.get("incident")
-        name_y = top + (8 if incident else 13)
-        drawn = canvas.text((left + 34, name_y), service["name"], 13, anchor="lm", width=name_width)
-        if incident:
-            canvas.text((left + 34, top + 21), incident, 11, "muted", anchor="lm",
-                        width=right - left - 34)
-        # A wire from the name to its state: live current when it is up, a break when it is down.
-        _status_link(canvas, left + 34 + drawn + LINK_GAP, status_left - LINK_GAP, name_y, indicator, tone)
-        if index < len(services[:5]) - 1:
-            canvas.rule((left + 34, top + 29, right, top + 29))
+        canvas.text((x + 34, 65), service["name"], 13, anchor="lm", width=mark - x - 36)
 
-
-def _status_link(canvas, x0, x1, y, indicator, tone):
-    """The service's link to its state, drawn as a wire in the state's colour.
-
-    Up: one continuous wire between two plugged nodes with current chevrons running along it.
-    Degraded or in maintenance: the wire runs through a resistor zigzag. Down: the wire is cut in
-    the middle, its two ends bent apart with sparks, its nodes left open. Unknown: a faint dotted
-    line."""
-    if x1 - x0 < LINK_MIN:
+    # Leave the service order fixed. The most severe incident gets the entire second line.
+    healthy = sum(s.get("indicator") == "none" and not s.get("incident") for s in services)
+    kept = source["state"] == "stale_cache"
+    label = ("缓存 · " if kept else "") + f"{healthy}/{len(services)} 正常"
+    fill = "ok" if healthy == len(services) else "minor"
+    issues = [s for s in services if s.get("indicator") != "none" or s.get("incident")]
+    focus = None
+    if issues:
+        focus = min(issues, key=lambda s: STATUS_PRIORITY.get(s.get("indicator"), STATUS_PRIORITY["unknown"]))
+        if focus.get("indicator") in {"critical", "major"}:
+            fill = "major"
+    width = canvas.width(label, 12) + 16
+    canvas.draw.rectangle((12, 79, 12 + width, 100), fill=canvas.color(fill))
+    canvas.text((20, 89), label, 12, (20, 20, 20) if fill == "minor" else "badge_ink", anchor="lm")
+    x = 22 + width
+    if focus is None:
+        checked = [stamp for s in services if (stamp := parse_time(s.get("checked")))]
+        canvas.text((x, 89), "全部服务运行正常", 13, anchor="lm")
+        if checked:
+            canvas.text((787, 89), f"状态检查 {min(checked).astimezone(now.tzinfo):%m/%d %H:%M}",
+                        12, "muted", anchor="rm")
         return
-    draw, colour = canvas.draw, canvas.color(tone)
-    mid = (x0 + x1) / 2
-    r = 3
-
-    def node(x, filled=True):
-        draw.ellipse((x - r, y - r, x + r, y + r), fill=colour if filled else canvas.color("paper"), outline=colour,
-                     width=2)
-
-    if indicator == "none":
-        draw.line((x0 + r, y, x1 - r, y), fill=colour, width=2)
-        for x in (x0 + (x1 - x0) * share for share in (0.36, 0.64)):
-            draw.line(((x - 3, y - 4), (x + 1, y), (x - 3, y + 4)), fill=colour, width=2)
-        node(x0)
-        node(x1)
-    elif indicator in {"minor", "maintenance"}:
-        zig = min(18, (x1 - x0) / 3)
-        draw.line((x0 + r, y, mid - zig / 2, y), fill=colour, width=2)
-        draw.line((mid + zig / 2, y, x1 - r, y), fill=colour, width=2)
-        steps = 6
-        points = [(mid - zig / 2 + zig * index / steps, y + (0 if index in (0, steps) else (-4 if index % 2 else 4)))
-                  for index in range(steps + 1)]
-        draw.line(points, fill=colour, width=2)
-        node(x0)
-        node(x1)
-    elif indicator in {"major", "critical"}:
-        gap = 7
-        draw.line((x0 + r, y, mid - gap - 4, y), fill=colour, width=2)
-        draw.line(((mid - gap - 4, y), (mid - gap, y + 4)), fill=colour, width=2)
-        draw.line((mid + gap + 4, y, x1 - r, y), fill=colour, width=2)
-        draw.line(((mid + gap + 4, y), (mid + gap, y - 4)), fill=colour, width=2)
-        for dx, dy in ((-3, -6), (0, -7), (3, -6)):
-            draw.line((mid + dx * 0.5, y - 2, mid + dx, y + dy), fill=colour, width=1)
-        node(x0, filled=False)
-        node(x1, filled=False)
-    else:
-        for x in range(round(x0), round(x1), 4):
-            draw.point((x, y), fill=colour)
+    more = sum(max(1, s.get("open_incidents") or 0) for s in issues) - 1
+    since = parse_time(focus.get("since"))
+    tag = f"{since.astimezone(now.tzinfo):%m/%d %H:%M} 起" if since else ""
+    if more:
+        tag = (tag + "  " if tag else "") + f"另 {more} 项"
+    right = 787 - canvas.text((787, 89), tag, 11, "muted", anchor="rm") - 8
+    x += canvas.text((x, 89), focus["name"], 13, anchor="lm", width=105) + 10
+    message = focus.get("incident") or (focus.get("description") if focus.get("indicator") != "unknown" else None)
+    canvas.text((x, 89), message or "暂未取得详细信息", 12, anchor="lm", width=right - x)
 
 
 def _night(canvas):
@@ -423,7 +332,7 @@ def figure_misfit(picture, rank):
 def _paper_figure(canvas, figure, mark, box):
     """A paper's figure filling ``box``: a photo (or a grid of them on white) cropped to it, a
     diagram (its white margins gone) blended into the page with no ground of its own; without one,
-    its organisation's logo, else the card's own generated paper icon."""
+    its organisation's logo."""
     left, top, right, bottom = box
     size = (right - left, bottom - top)
     drawing = figure is not None and drawn_on_white(figure)
@@ -442,7 +351,6 @@ def _paper_figure(canvas, figure, mark, box):
         blend_drawing(canvas.image, shown, at, night=_night(canvas))
         return
     art = institution_mark(canvas, mark, round(size[1] * 0.6), size[0]) if mark is not None else None
-    art = art or _section_art("section-papers", round(size[1] * 0.8))
     if art is not None:
         _paste(canvas, art, (left + (size[0] - art.width) / 2, top + (size[1] - art.height) / 2))
 
@@ -451,29 +359,35 @@ def _papers(canvas, payload, now, images):
     source = payload["arxiv"]
     papers = source["data"].get("papers", [])
     _card(canvas, PAPER_CARD, "papers_bar", "新论文", logo=_logo("arxiv", 18), chip=payload["arxiv_category"],
-          detail=f"最新 {len(papers)} 篇" if papers else "")
+          detail=f"最新 {min(len(papers), 3)} 篇" if papers else "")
     left, right = PAPER_CARD[0] + 8, PAPER_CARD[2] - 8
     if not papers:
-        canvas.text((left, 300), "论文列表暂不可用", 14, "muted", anchor="lm")
+        canvas.text((left, 180), "论文列表暂不可用", 14, "muted", anchor="lm")
         return
     for index, paper in enumerate(papers[:3]):
-        top = PAPER_CARD[1] + HEADER + 6 + index * 61
+        top = PAPER_CARD[1] + HEADER + 6 + index * 71
         institution = paper.get("institution") or {}
         mark = images.get(institution.get("logo") or "")
         figure = images.get(paper.get("figure") or "")
-        # Each row: the figure with a small corner rank (its organisation's logo stands in
-        # for a paper without one), then its title (two lines) over the organisation behind it, or
-        # its authors when the logo already fills the figure's place, and when it came out.
-        figure_left = left
-        _paper_figure(canvas, figure, mark, (figure_left, top, figure_left + PAPER_FIGURE[0], top + PAPER_FIGURE[1]))
+        # Without a real diagram or institutional mark the title gets the full row.
+        if figure is not None or mark is not None:
+            _paper_figure(canvas, figure, mark, (left, top + 3, left + PAPER_FIGURE[0], top + 3 + PAPER_FIGURE[1]))
+            draw_image_badge(canvas.image, canvas.draw, (left + 3, top + 6), index + 1, font=canvas.font(10))
+            x = left + PAPER_FIGURE[0] + 7
+        else:
+            canvas.text((left, top + 7), f"{index + 1:02}", 12, "papers_bar", anchor="lm")
+            x = left + 21
         if figure is None:
-            mark, institution = None, {}
-        draw_image_badge(canvas.image, canvas.draw, (figure_left + 3, top + 3), index + 1,
-                         font=canvas.font(10, True))
-        x = figure_left + PAPER_FIGURE[0] + 7
-        for line_index, line in enumerate(canvas.wrap(paper["title"], 13, right - x, 2)):
-            canvas.text((x, top + line_index * 16), line, 13, anchor="la")
-        middle = top + 44
+            mark = None
+        lines = canvas.wrap(paper["title"], 13, right - x, 3)
+        size = 13
+        if lines and lines[-1].endswith("…"):
+            size = 12
+            lines = canvas.wrap(paper["title"], size, right - x, 3)
+        first = top + 6 + (3 - len(lines)) * 7
+        for row, line in enumerate(lines):
+            canvas.text((x, first + row * 15), line, size, anchor="lm")
+        middle = top + 54
         stamp = parse_time(paper.get("time"))
         when = ago(stamp, now) if stamp else ""
         name_right = right - (canvas.text((right, middle), when, 11, "muted", anchor="rm") + 6
@@ -490,9 +404,8 @@ def _papers(canvas, payload, now, images):
                 who = ""
         if who and x < name_right:
             canvas.text((x, middle), who, 11, "muted", anchor="lm", width=name_right - x)
-        if index < 2:
-            for dash in range(left, right, 6):
-                canvas.draw.line((dash, top + 57, dash + 2, top + 57), fill=canvas.color("rule"), width=1)
+        if index + 1 < min(3, len(papers)):
+            canvas.rule((left, top + 66, right, top + 66))
 
 
 # --- Right column ----------------------------------------------------------------------------------
@@ -540,47 +453,46 @@ def _cover(image, size):
 def _epic(canvas, payload, images, now):
     data = epic_at(payload["epic"]["data"], now)
     current, upcoming = data.get("current", []), data.get("upcoming", [])
-    later = "、".join(item["title"] for item in upcoming[:2])
-    _card(canvas, EPIC_CARD, "epic_bar", "本周免费", logo=_logo("epic", 20),
-          detail=f"下周：{later}" if later else "")
-    cards = [(item, False) for item in current[:2]] + [(item, True) for item in upcoming[:2 - len(current[:2])]]
+    cards = [(item, False) for item in current[:2]] + [(item, True) for item in upcoming[:max(0, 2 - len(current))]]
+    legend = []
+    if current:
+        legend.append(f"{len(current)} 款可领")
+    if upcoming:
+        legend.append(f"{len(upcoming)} 款预告")
+    _card(canvas, EPIC_CARD, "epic_bar", "限时免费", logo=_logo("epic", 19), detail="  ·  ".join(legend))
     left, right = EPIC_CARD[0] + 8, EPIC_CARD[2] - 8
     if not cards:
-        canvas.text((left, 140), "本周暂无免费游戏" if payload["epic"]["state"] != "unavailable"
-                    else "Epic 数据暂不可用", 15, "muted", anchor="lm")
+        message = "暂无可领取的游戏" if payload["epic"]["state"] != "unavailable" else "Epic 数据暂不可用"
+        canvas.text((left, 172), message, 15, "muted", anchor="lm")
         return
-    top, bottom = EPIC_CARD[1] + HEADER + 4, EPIC_CARD[3] - 8
-    width = (right - left - 10) // 2
+    top, bottom = EPIC_CARD[1] + HEADER + 5, EPIC_CARD[3] - 1
+    width = (right - left - 8 * (len(cards) - 1)) // len(cards)
     for index, (item, is_next) in enumerate(cards):
-        x = left + index * (width + 10)
+        x = left + index * (width + 8)
         image = images.get(item.get("image"))
         if image is not None:
             canvas.image.paste(_cover(image, (width, bottom - top)), (x, top))
         else:
             canvas.draw.rectangle((x, top, x + width, bottom), fill=canvas.color("panel"))
-            draw_icon(canvas.draw, "gift", (x + width / 2 - 18, top + 18), 36, canvas.color("ink"),
-                      canvas.color("panel"))
-        canvas.draw.rectangle((x, bottom - 22, x + width, bottom), fill=canvas.color("band"))
-        end, start = parse_time(item.get("end")), parse_time(item.get("start"))
-        meta = (f"{start.astimezone(now.tzinfo):%m/%d} 开始" if is_next and start else
-                epic_end_label(end, now) if end else "")
-        # The deadline is what matters here: bold on the band, and the days left on the cover's corner
-        # (crimson on the last day).
-        meta_width = canvas.text((x + width - 6, bottom - 11), meta, 12, (255, 255, 255), anchor="rm")
-        left_text = time_left(end, now) if end and not is_next else ""
-        if left_text:
-            last_day = "小时" in left_text
-            _corner_chip(canvas, x + width, top, left_text, "major" if last_day else "gold",
-                         "badge_ink" if last_day else (20, 20, 20))
-        title_x = x + 6 + _game_icon(canvas, payload, images, item["title"], (x + 6, bottom - 19), 16)
-        canvas.text((title_x, bottom - 11), item["title"], 13, (255, 255, 255), anchor="lm",
-                    width=x + width - meta_width - 10 - title_x)
-        tag = "下周" if is_next else "免费领"
+            draw_icon(canvas.draw, "gift", (x + width / 2 - 13, top + 22), 26,
+                      canvas.color("ink"), canvas.color("panel"))
+        # One schedule row and one unbroken title row. A daily promotion is not necessarily next week.
+        tag = "预告" if is_next else "免费领"
+        event = parse_time(item["start" if is_next else "end"]).astimezone(now.tzinfo)
+        clock = f"{event:%m/%d %H:%M} " + ("开领" if is_next else "截止")
+        canvas.draw.rectangle((x, top, x + width, top + 18), fill=canvas.color("band"))
+        canvas.draw.rectangle((x, bottom - 21, x + width, bottom), fill=canvas.color("band"))
         tag_width = canvas.width(tag, 12) + 12
-        canvas.draw.rectangle((x, top, x + tag_width, top + 18),
-                              fill=canvas.color("maintenance" if is_next else "major"))
+        canvas.draw.rectangle((x, top, x + tag_width, top + 18), fill=canvas.color("accent" if is_next else "major"))
         canvas.text((x + tag_width / 2, top + 9), tag, 12, "badge_ink", anchor="mm")
-        _round_corners(canvas, (x, top, x + width, bottom), 8)
+        canvas.text((x + tag_width + 6, top + 9), clock, 11, (255, 255, 255), anchor="lm")
+        if not is_next:
+            canvas.text((x + width - 4, top + 9), time_left(event, now), 11, (255, 212, 62), anchor="rm")
+        title_x = x + 5 + _game_icon(canvas, payload, images, item["title"], (x + 5, bottom - 18), 16)
+        room = x + width - 4 - title_x
+        size = 13 if canvas.width(item["title"], 13) <= room else 11
+        canvas.text((title_x, bottom - 11), item["title"], size, (255, 255, 255), anchor="lm", width=room)
+        _round_corners(canvas, (x, top, x + width, bottom), 5)
 
 
 def platform_families(platforms):
@@ -620,13 +532,13 @@ def _upcoming(canvas, payload, images, now):
     data = payload["upcoming"]["data"]
     items = data.get("items", [])
     source_name = data.get("source") or ""
-    logo = _logo("igdb" if source_name == "IGDB" else "steam", 18)
+    logo = _logo("igdb" if source_name == "IGDB" else "steam", 18) if source_name else None
     if source_name == "IGDB" and logo is not None:
         # IGDB's logo is black lettering: it takes the page's ink, so it stays bright at night.
         logo = _inked(logo, canvas.color("ink"))
-    detail = "IGDB 期待度排行" if source_name == "IGDB" else "Steam 热门即将推出" if source_name else ""
+    detail = "按发售日期"
     wished = ((payload.get("wishlist") or {}).get("data") or {}).get("items") or []
-    count, gap = (3 if wished else 4), 8
+    count = 3 if wished else 4
     families = [platform_families(item.get("platforms")) for item in items[:count]]
     # The frames' colours, named in the header in place of the detail.
     legend = [(family, f"platform_{family.lower()}") for family in PLATFORMS
@@ -635,52 +547,56 @@ def _upcoming(canvas, payload, images, now):
     left, right = UPCOMING_CARD[0] + 8, UPCOMING_CARD[2] - 8
     top = UPCOMING_CARD[1] + HEADER + 4
     if wished:
-        _wishlist(canvas, payload, images, (right - WISHLIST_W, top, right, UPCOMING_CARD[3] - 8),
+        _wishlist(canvas, payload, images, (right - WISHLIST_W, top, right, UPCOMING_CARD[3] - 1),
                   wished[:WISHLIST_ROWS])
         right -= WISHLIST_W + 12
     if not items:
-        canvas.text((left, 260), "新作列表暂不可用", 14, "muted", anchor="lm")
+        canvas.text((left, top + 35), "暂无发售预告" if data.get("items") else "新作列表暂不可用",
+                    14, "muted", anchor="lm")
         return
-    width = (right - left - gap * (count - 1)) // count
+    row_height = (UPCOMING_CARD[3] - top) // min(count, len(items))
+    height = min(39, row_height - 5)
+    width = round(height * 1.75)
     for index, item in enumerate(items[:count]):
-        x = left + index * (width + gap)
-        box = (x, top, x + width, top + 46)
+        y = top + index * row_height + (row_height - height) // 2
+        middle = y + height // 2
+        box = (left, y, left + width, y + height)
         image = images.get(item.get("image"))
         if image is not None:
-            canvas.image.paste(_cover(image, (width, 46)), (x, top))
+            canvas.image.paste(_cover(image, (width + 1, height + 1)), (left, y))
         else:
             canvas.draw.rectangle(box, fill=canvas.color("panel"))
-            draw_icon(canvas.draw, "rocket", (x + width / 2 - 12, top + 11), 24, canvas.color("ink"),
+            draw_icon(canvas.draw, "rocket", (left + width // 2 - 8, middle - 8), 16, canvas.color("ink"),
                       canvas.color("panel"))
-        # How soon it comes out, on the cover's corner: crimson for today or tomorrow.
-        stamp = parse_time(item.get("date"))
-        soon = days_until(stamp, now) if stamp else ""
-        if soon:
-            _corner_chip(canvas, x + width, top, soon, "major" if soon in ("今天", "明天") else "upcoming_bar")
-        _round_corners(canvas, box, 6)
+        _round_corners(canvas, box, 4)
         if families[index]:
-            _platform_frame(canvas, box, families[index], 6)
-        name_x = x + _game_icon(canvas, payload, images, item["name"], (x, top + 49), 14)
-        canvas.text((name_x, top + 56), item["name"], 12, anchor="lm", width=x + width - name_x)
-        when = (f"{stamp.astimezone(now.tzinfo):%m/%d} 周{WEEKDAYS[stamp.astimezone(now.tzinfo).weekday()]}"
-                if stamp else (item.get("date_text") or "日期待定"))
-        calendar_mark = _asset_icon("icon-calendar", 13)
-        if calendar_mark is not None:
-            _paste(canvas, calendar_mark, (x, top + 63))
-        else:
-            draw_icon(canvas.draw, "calendar", (x, top + 64), 11, canvas.color("ink"), canvas.color("paper"))
-        # The release date in bold ink, then the game's platforms by their marks at the row's right
-        # end; when they leave too little room, the date goes without its weekday.
-        marks = [mark for mark in (_platform_mark(canvas, family, ROW_MARK) for family in families[index]) if mark]
-        marks_width = sum(mark.width for mark in marks) + ROW_GAP * max(0, len(marks) - 1)
-        room = width - 15 - (marks_width + 5 if marks else 0)
-        if stamp and canvas.width(when, 12) > room:
+            _platform_frame(canvas, box, families[index], 4)
+        stamp = parse_time(item.get("date"))
+        if stamp:
             when = f"{stamp.astimezone(now.tzinfo):%m/%d}"
-        canvas.text((x + 15, top + 70), when, 12, anchor="lm", width=room)
-        mark_x = x + width - marks_width
-        for mark in marks:
-            _paste(canvas, mark, (mark_x, top + 70 - mark.height / 2))
-            mark_x += mark.width + ROW_GAP
+            soon = days_until(stamp, now)
+            canvas.text((right, middle), soon, 11, "major" if soon in ("今天", "明天") else "accent", anchor="rm")
+            canvas.text((right - 49, middle), when, 12, anchor="rm")
+        else:
+            canvas.text((right, middle), item.get("date_text") or "日期待定", 11, "muted", anchor="rm", width=88)
+        mark_x = right - 94
+        for family in reversed(families[index]):
+            mark = _platform_mark(canvas, family, ROW_MARK)
+            if mark is not None:
+                mark_x -= mark.width
+                _paste(canvas, mark, (mark_x, middle - mark.height / 2))
+                mark_x -= ROW_GAP
+        name_x = left + width + 6
+        room = mark_x - name_x - 3
+        if canvas.width(item["name"], 12) + 18 <= room:
+            name_x += _game_icon(canvas, payload, images, item["name"], (name_x, middle - 7), 14)
+        room = mark_x - name_x - 3
+        if canvas.width(item["name"], 12) > room and height >= 26:
+            lines = canvas.wrap(item["name"], 11, room, 2)
+            for i, line in enumerate(lines):
+                canvas.text((name_x, middle + i * 13 - 6), line, 11, anchor="lm")
+        else:
+            canvas.text((name_x, middle), item["name"], 12, anchor="lm", width=room)
 
 
 def _wishlist(canvas, payload, images, box, items):
@@ -736,7 +652,8 @@ def _speedruns(canvas, payload, images, now):
     games = data.get("top", [])
     window = coverage_label(data, now)
     detail = f"speedrun.com · {window}新验证 {data.get('total', 0):,} 次" if games else "speedrun.com"
-    _card(canvas, SPEED_CARD, "speed_bar", "速通周榜", logo=_logo("speedrun", 18), detail=detail)
+    title = "速通周榜" if window == "本周" else "速通排行"
+    _card(canvas, SPEED_CARD, "speed_bar", title, logo=_logo("speedrun", 18), detail=detail)
     left, right = SPEED_CARD[0] + 8, SPEED_CARD[2] - 8
     if not games:
         canvas.text((left, 400), "正在统计 speedrun.com 新验证的成绩", 13, "muted", anchor="lm")
@@ -762,37 +679,44 @@ def _speedruns(canvas, payload, images, now):
         draw_image_badge(canvas.image, canvas.draw, (cover_left + 3, top + 3), index + 1,
                          font=canvas.font(9, True), padding=(2, 1))
         text_left = cover_left + 44
-        for line_index, line in enumerate(canvas.wrap(game.get("name") or "", 12, width - 44, 2)):
-            canvas.text((text_left, top + 1 + line_index * 15), line, 12, anchor="la")
-        meta = " · ".join(part for part in (f"{game.get('week_runs', 0)} 次验证", str(game.get("released") or ""))
-                          if part)
-        canvas.text((text_left, top + 40), meta, 11, "muted", anchor="lm", width=width - 44)
+        names = canvas.wrap(game.get("name") or "", 14, width - 44, 2)
+        for row, line in enumerate(names):
+            canvas.text((text_left, top + (12 if len(names) == 1 else 6) + row * 15), line, 14, anchor="lm")
+        count = game.get("week_runs", 0)
+        year = game.get("released")
+        meta = f"{count:,} 次验证" + (f" · {year}" if year else "")
+        middle = top + (32 if len(names) == 1 else 38)
+        bar_x = text_left + canvas.text((text_left, middle), meta, 11, "muted", anchor="lm", width=width - 44) + 7
+        # The leader fills the bar. Omit the scale when the count needs its space.
+        span = 85
+        if count and games[0].get("week_runs") and bar_x + span <= x + width:
+            start = x + width - span
+            canvas.rule((start, middle, x + width, middle), "rule", 1)
+            canvas.rule((start, middle, start + span * min(1, count / games[0]["week_runs"]), middle), "speed_bar", 5)
         for run_index, run in enumerate(game.get("runs", [])[:2]):
-            y = top + 58 + run_index * 30
-            canvas.draw.ellipse((x, y + 3, x + 8, y + 11), fill=canvas.color("speed_bar"), outline=canvas.color("ink"))
+            y = top + 49 + run_index * 26
             time_text = run_time(run["seconds"])
-            time_width = canvas.text((x + width, y + 7), time_text, 12, anchor="rm")
+            time_width = canvas.text((x + width, y + 5), time_text, 14, anchor="rm")
             if run.get("record"):
-                # A world record: a gold WR tag before its time.
-                time_width += _record_chip(canvas, x + width - time_width - 4, y + 7) + 4
-            canvas.text((x + 13, y + 7), run.get("category") or "", 11, anchor="lm", width=width - time_width - 19)
+                time_width += _record_chip(canvas, x + width - time_width - 4, y + 5) + 4
+            canvas.text((x, y + 5), run.get("category") or "", 12, anchor="lm", width=width - time_width - 6)
             flag = images.get(flag_url(run.get("country")))
-            runner_x = x + 13
+            runner_x = x
             if flag is not None:
                 small = ImageOps.contain(flag, (16, 11), Image.Resampling.LANCZOS)
-                canvas.image.paste(small, (runner_x, y + 15))
+                canvas.image.paste(small, (runner_x, y + 13))
                 runner_x += small.width + 4
             verified = parse_time(run.get("verified"))
             when = ago(verified, now) if verified else ""
-            when_width = canvas.text((x + width, y + 20), when, 10, "muted", anchor="rm")
-            canvas.text((runner_x, y + 20), run.get("runner") or "", 11, "muted", anchor="lm",
+            when_width = canvas.text((x + width, y + 18), when, 10, "muted", anchor="rm")
+            canvas.text((runner_x, y + 18), run.get("runner") or "", 11, "muted", anchor="lm",
                         width=x + width - when_width - 6 - runner_x)
 
 
 def render_page(dimensions, payload, settings, now, images):
     now = local_now(now)
     canvas = PageCanvas(_palette(settings), family=settings.get("fontFamily") or "Microsoft YaHei")
-    pasted = paste_local_wordmark(canvas.image, ASSETS / "title_wordmark.png", (12, 6, 212, 50), align="left")
+    pasted = paste_local_wordmark(canvas.image, ASSETS / "title_wordmark.png", (12, 4, 212, 47), align="left")
     if pasted:
         title_right = pasted[2]
     else:
@@ -800,8 +724,9 @@ def render_page(dimensions, payload, settings, now, images):
     date_left = 788 - canvas.text((788, 27), f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, anchor="rm")
     # Between the title and the date: where the page's data comes from, by the sources' own logos.
     canvas.image.info["header_sources"] = _header_sources(canvas, title_right + 16, date_left - 16)
-    canvas.rule((12, 52, 788, 52), "ink", 2)
-    _status(canvas, payload)
+    canvas.rule((12, 49, 788, 49), "ink", 2)
+    _status(canvas, payload, now)
+    canvas.rule((307, 109, 307, 343))
     _papers(canvas, payload, now, images)
     _epic(canvas, payload, images, now)
     _upcoming(canvas, payload, images, now)
