@@ -366,6 +366,12 @@ class Config:
         self._add_outside_now_page()
         self._add_composite_pages()
         self._retire_composite_pages()
+        self._stage_five_page_trial()
+
+    def _stage_five_page_trial(self):
+        from five_pages_trial_migration import apply_five_pages_trial_migration
+
+        apply_five_pages_trial_migration(self)
 
     def _migrate_aggregate_pages_playlist(self):
         from aggregate_pages_migration import apply_aggregate_pages_playlist_migration
