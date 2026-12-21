@@ -365,6 +365,46 @@ def test_header_uses_the_bundled_official_mark_in_each_theme_and_keeps_the_feed_
                     assert left >= 13 and top >= 0 and right <= 160 and bottom < height
 
 
+@pytest.mark.parametrize("size", [SIZE, (450, 170), (360, 140)])
+@pytest.mark.parametrize("palette", [DAY_COLORS, DEEP_NIGHT_COLORS], ids=["day", "night"])
+def test_illustrations_fill_only_the_gap_between_attribution_and_date(plugin, monkeypatch, size, palette):
+    original = arena_render.paste_local_wordmark
+    placed = []
+
+    def record(image, path, box):
+        with image.crop(box) as before:
+            bounds = original(image, path, box)
+            assert bounds
+            with image.crop(box) as after, ImageChops.difference(before, after) as delta:
+                changed = delta.getbbox()
+                assert changed and changed[2] - changed[0] > (bounds[2] - bounds[0]) * 0.9
+            # Only the two-colour halftone pattern belongs under the art.
+            assert before.getcolors(2) is not None
+            placed.append((path.stem, bounds))
+        return bounds
+
+    monkeypatch.setattr(arena_render, "paste_local_wordmark", record)
+    token = _ACTIVE_COLORS.set(palette)
+    try:
+        for key in arena.SPORTS:
+            model = _model(key)
+            header = arena_render.panel_layout(size, model["matches"]).header
+            with arena_render.render_panel(plugin, size, model, NOW, {}, NOW):
+                sport, (left, top, right, bottom) = placed.pop()
+                assert sport == key
+                assert right - left >= (185 if size == SIZE else 90)
+                assert 0 < top < bottom < header
+    finally:
+        _ACTIVE_COLORS.reset(token)
+
+
+def test_missing_illustration_keeps_the_matching_court(plugin, tmp_path, monkeypatch):
+    monkeypatch.setattr(arena_render, "ARENA_ART_DIR", tmp_path)
+    model = _model("cba")
+    with arena_render.render_panel(plugin, SIZE, model, NOW, {}, NOW) as page:
+        assert (231, 147, 57) in page.crop((160, 1, 375, 47)).get_flattened_data()
+
+
 def test_missing_logo_falls_back_to_the_sport_name_and_timestamp(monkeypatch):
     monkeypatch.setattr(arena_render, "load_source_logo", lambda *_: None)
     words = []

@@ -1,0 +1,40 @@
+{
+  "generator": "OpenAI image_gen",
+  "generated": "2026-12-20",
+  "source_sha256": "fd2e16fd2885c3dd17ac8cda9875a594f08500f9d03bb20a1353df1b6e11b9eb",
+  "processing": "Four full-colour sprites from one transparent 1536x1024 original illustration, fitted to 512 px width with bicubic sampling and alpha preserved.",
+  "assets": {
+    "cba.png": {
+      "scene": "Basketball dunk",
+      "sha256": "249a986420b684a00ed30e23c469fc2d45c08982675760e9edc983c9f822e439",
+      "size": [
+        512,
+        103
+      ]
+    },
+    "wtt.png": {
+      "scene": "Table tennis forehand drive",
+      "sha256": "38531f309ae2214201dce7644832d74928d584b36c23bbd503a5ed255d7c55b9",
+      "size": [
+        512,
+        92
+      ]
+    },
+    "bwf.png": {
+      "scene": "Badminton overhead smash",
+      "sha256": "745376f08fb40661c03a524da8828ff5789cb520daf0f027338f7c45691f9d93",
+      "size": [
+        512,
+        91
+      ]
+    },
+    "snooker.png": {
+      "scene": "Snooker break",
+      "sha256": "a005a324a7e9835161c8eed6e66ff494fda781ba83f6d36f2cff06e6f10fd2be",
+      "size": [
+        512,
+        71
+      ]
+    }
+  }
+}

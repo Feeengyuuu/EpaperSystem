@@ -6,15 +6,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from plugins.outside_now import render, sources
-from utils.local_wordmark import load_source_logo
+from utils.local_wordmark import load_source_logo, paste_local_wordmark
 from utils.page_canvas import PageCanvas
 
 from .card_backdrops import card_backdrop_box, paint_card_backdrop, paint_list_backdrop
-from .common import COLORS, LOCAL_TEAM_LOGO_DIR
+from .common import COLORS, LOCAL_DECOR_DIR, LOCAL_TEAM_LOGO_DIR
 from .scorebug_kit import _kit_result_ink
 
 NAMES = {**render.TAGS, "wtt": "乒乓球"}
 LOGO_DIR = Path(LOCAL_TEAM_LOGO_DIR)
+ARENA_ART_DIR = Path(LOCAL_DECOR_DIR) / "arena"
 MARKS = {"cba": "cba", "wtt": "wtt", "bwf": "bwf", "snooker": "wst"}
 WIDE_MARKS = {"wtt", "bwf"}
 STATUS = {"live": "LIVE", "pending": "CURRENT", "soon": "NEXT", "next": "NEXT", "result": "RECENT"}
@@ -31,7 +32,7 @@ def _logo(canvas, path, x, y, height, night):
 
 
 def _competition_title(canvas, key, height, fetched, night):
-    """Give a crest the full header height. Wide wordmarks sit above the source."""
+    """Draw the mark and attribution and return the rightmost occupied position."""
     wide = key in WIDE_MARKS
     mark = MARKS[key] + ("_white" if night and wide else "")
     # The BWF white wordmark is 21 px high. Keep the lettering at native resolution.
@@ -48,9 +49,10 @@ def _competition_title(canvas, key, height, fetched, night):
     if not source_w:
         source_w = canvas.text((x, y), "腾讯体育", 11, anchor="lm")
     if wide:
-        canvas.text((x + source_w + 5, y), f"{fetched:%H:%M}", 10, "muted", anchor="lm")
-    else:
-        canvas.text((x + source_w // 2, y + 15), f"{fetched:%H:%M}", 12, "muted", anchor="mm")
+        clock_w = canvas.text((x + source_w + 5, y), f"{fetched:%H:%M}", 10, "muted", anchor="lm")
+        return x + max(width, source_w + 5 + clock_w)
+    clock_w = canvas.text((x + source_w // 2, y + 15), f"{fetched:%H:%M}", 12, "muted", anchor="mm")
+    return x + max(source_w, (source_w + clock_w) / 2)
 
 
 def _court(draw, key, cx, cy):
@@ -100,11 +102,18 @@ def _header(plugin, canvas, match, height, now, fetched, night):
     key = match["competition"]
     width = canvas.image.width
     mid = height // 2
-    _competition_title(canvas, key, height, fetched.astimezone(now.tzinfo), night)
-    if height >= 40 and width >= 420:
-        _court(canvas.draw, key, width // 2, mid)
+    title_end = _competition_title(canvas, key, height, fetched.astimezone(now.tzinfo), night)
+    date_start = width - 88
     if width >= 450:
-        canvas.text((width - 101, mid), f"{now.month}/{now.day} 周{render.WEEKDAYS[now.weekday()]}", 13, anchor="rm")
+        date = f"{now.month}/{now.day} 周{render.WEEKDAYS[now.weekday()]}"
+        date_start = width - 101 - canvas.text((width - 101, mid), date, 13, anchor="rm")
+    # Centre the sport between the actual painted labels, including on panels without a date.
+    left, right = round(title_end) + 8, round(date_start) - 8
+    middle = (left + right) // 2
+    box = (max(left, middle - 256), 2, min(right, middle + 256), height - 2)
+    if right - left >= 65 and height >= 33:
+        if not paste_local_wordmark(canvas.image, ARENA_ART_DIR / f"{key}.png", box) and height >= 36:
+            _court(canvas.draw, key, middle, mid)
     plugin._draw_status_pill(canvas.draw, width - 88, mid - 12, STATUS[match["bucket"]], match["bucket"] == "live")
     canvas.rule((12, height, width - 14, height), "ink")
 
