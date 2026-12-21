@@ -21,7 +21,7 @@ from runtime.long_task_executor import current_instance_identity
 from runtime.source_diagnostics import record_groups
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
-from utils.http_client import HttpStatusError, observe_http_reads
+from utils.http_client import HttpClientError, HttpStatusError, observe_http_reads
 
 
 logger = logging.getLogger(__name__)
@@ -59,6 +59,8 @@ class Source:
     validate: Callable[[dict], bool] = _is_dict
     timeout_seconds: float = 12.0
     min_remaining_seconds: float = 4.0
+    # Opt in only for a single idempotent read. Both attempts share one deadline.
+    retry_read_once: bool = False
 
 
 def parse_utc(value):
@@ -215,7 +217,17 @@ class SourceBook:
                 try:
                     self.checkpoint(context)
                     with observe_http_reads() as reads:
-                        data = source.fetch(child)
+                        try:
+                            data = source.fetch(child)
+                        except HttpClientError as exc:
+                            # The adapter already handles connect/status retries. Only
+                            # retry an interrupted read with time left on this source.
+                            if (not source.retry_read_once or reads.connection_retry or not reads.transient(exc)
+                                    or child.remaining_seconds() < source.min_remaining_seconds):
+                                raise
+                            self.checkpoint(context)
+                            child.raise_if_cancelled()
+                            data = source.fetch(child)
                     self._retry_blocked |= reads.blocked
                     if not source.validate(data):
                         raise ValueError("provider data is invalid")

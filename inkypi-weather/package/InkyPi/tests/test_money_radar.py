@@ -314,6 +314,86 @@ def test_crypto_transport_failure_attests_a_single_early_data_retry(monkeypatch,
     assert not has_transient_network_failure(recovered)
 
 
+@pytest.mark.parametrize("name", ["fx", "crypto"])
+def test_slow_quotes_complete_in_budget_and_do_not_extend_cache_lifetime(monkeypatch, tmp_path, name):
+    from datetime import timedelta
+    from runtime.refresh_contracts import TaskContext
+
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    _fake_sources(monkeypatch)
+    plugin = MoneyRadar({"id": "money_radar"})
+    original = getattr(sources, "fetch_" + name)
+    elapsed, calls = [0.0], []
+
+    def delayed(key, ctx):
+        calls.append(ctx.remaining_seconds())
+        elapsed[0] += 10.4  # the observed slow request exceeded the old 8s source deadline
+        ctx.raise_if_cancelled()
+        return original(key, ctx)
+
+    def fetch(at, network=True):
+        ctx = TaskContext.never_cancelled(deadline_monotonic=elapsed[0] + 45, clock=lambda: elapsed[0])
+        return plugin._payload({"symbols": "AAPL"}, Device(), at, allow_network=network, context=ctx)[name]
+
+    monkeypatch.setattr(sources, "fetch_" + name, delayed)
+    fresh = fetch(NOW)
+    assert fresh["state"] == "live" and len(calls) == 1
+    ttl = 1200 if name == "crypto" else 21600
+    assert fetch(NOW + timedelta(seconds=ttl - 1))["state"] == "fresh_cache"
+    stale = fetch(NOW + timedelta(seconds=ttl), network=False)
+    assert stale["state"] == "stale_cache" and stale["fetched_at"] == fresh["fetched_at"]
+    assert len(calls) == 1
+
+
+def test_quote_retry_finishes_before_the_optional_feeds_and_keeps_real_failures_stale(monkeypatch, tmp_path):
+    from datetime import timedelta
+    import requests
+    from runtime.refresh_contracts import TaskContext
+    from utils.http_client import HttpClient
+
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    fetch_crypto = sources.fetch_crypto
+    _fake_sources(monkeypatch)
+    plugin = MoneyRadar({"id": "money_radar"})
+    elapsed, calls = [0.0], []
+
+    class Flaky:
+        def request(self, method, url, **kwargs):
+            assert method == "GET" and url == sources.COINGECKO_URL
+            calls.append(kwargs["timeout"])
+            if len(calls) != 2:
+                elapsed[0] += 8.2 if len(calls) % 2 else 1
+                raise requests.ReadTimeout("interrupted")
+            response = requests.Response()
+            response.status_code = 200
+            response._content = b'[{"id":"bitcoin","symbol":"btc","current_price":123}]'
+            response._content_consumed = True
+            return response
+
+    def refresh(at):
+        ctx = TaskContext.never_cancelled(deadline_monotonic=elapsed[0] + 45, clock=lambda: elapsed[0])
+        return plugin._payload({"symbols": "AAPL", "coins": "bitcoin"}, Device(), at, allow_network=True, context=ctx)
+
+    monkeypatch.setattr(sources, "fetch_crypto", fetch_crypto)
+    monkeypatch.setattr(sources, "get_http_client", lambda: HttpClient(session=Flaky()))
+    restored = refresh(NOW)
+    assert len(calls) == 2 and calls[1][1] < calls[0][1]
+    assert restored["crypto"]["state"] == "live" and restored["crypto"]["data"]["coins"][0]["price"] == 123
+    assert not restored["transient_network_failure"]
+
+    def bad_extra(book, now, *, allow_network, context, force):
+        def invalid(_ctx):
+            raise ValueError("bad optional panel")
+        spec = money_module.Source("pmms", {}, invalid, fresh_seconds=86400, usable_seconds=7 * 86400)
+        return {"pmms": book.load(spec, now, allow_network=allow_network, context=context, force=force)}
+
+    monkeypatch.setattr(money_module.extras, "load", bad_extra)
+    stale = refresh(NOW + timedelta(hours=3))
+    assert len(calls) == 4 and stale["transient_network_failure"]
+    assert stale["crypto"]["state"] == "stale_cache"
+    assert stale["crypto"]["fetched_at"] == restored["crypto"]["fetched_at"]
+
+
 def test_keyless_refresh_disables_key_gated_feeds(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])

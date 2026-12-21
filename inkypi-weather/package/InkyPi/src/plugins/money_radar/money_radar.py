@@ -31,6 +31,12 @@ CACHE_SCHEMA = 1
 CACHE_BUDGET = CacheBudget(30 * 86400, 40, 4 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 45
+# Allow a slow connection and a response inside the same quote deadline.
+# Keep the original 8 s floor, leaving the remaining feeds and rendering
+# their share when markets or the other quote has already taken a while.
+QUOTE_MIN_SECONDS = 8
+QUOTE_MAX_SECONDS = 15
+AFTER_QUOTE_SECONDS = 18
 PORTFOLIO_CONTEXT_MAX_AGE = 30 * 86400
 EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,190}\.[A-Za-z]{2,24}$")
 
@@ -103,16 +109,21 @@ class MoneyRadar(BasePlugin):
         def load(spec):
             return book.load(spec, now, allow_network=allow_network, context=context, force=force)
 
+        def quote_seconds(reserved=0):
+            spare = context.remaining_seconds() - AFTER_QUOTE_SECONDS - reserved
+            return min(QUOTE_MAX_SECONDS, max(QUOTE_MIN_SECONDS, spare))
+
         results = {
             "markets": load(Source("markets", {"symbols": list(sources.MARKET_SYMBOLS)}, sources.fetch_markets,
                                    fresh_seconds=1800, usable_seconds=2 * 86400, validate=sources.valid_markets,
                                    timeout_seconds=12)),
             "fx": load(Source("fx", {"base": "USD", "to": list(sources.FX_CURRENCIES)},
                               lambda ctx: sources.fetch_fx(now, ctx), fresh_seconds=6 * 3600,
-                              usable_seconds=5 * 86400, validate=sources.valid_fx, timeout_seconds=8)),
+                              usable_seconds=5 * 86400, validate=sources.valid_fx,
+                              timeout_seconds=quote_seconds(QUOTE_MIN_SECONDS), retry_read_once=True)),
             "crypto": load(Source("crypto", {"coins": list(coins)}, lambda ctx: sources.fetch_crypto(coins, ctx),
                                   fresh_seconds=1200, usable_seconds=86400, validate=sources.valid_crypto,
-                                  timeout_seconds=8)),
+                                  timeout_seconds=quote_seconds(), retry_read_once=True)),
             "news": load(Source("news", {"symbols": list(symbols)}, lambda ctx: sources.fetch_news(symbols, ctx),
                                 fresh_seconds=1800, usable_seconds=86400, validate=sources.valid_news,
                                 timeout_seconds=12)),
@@ -145,17 +156,21 @@ class MoneyRadar(BasePlugin):
                 timeout_seconds=12))
         else:
             results["earnings"] = self._week_earnings(load, symbols, now)
+        core_failure = book.transient_network_failure
         # CoinGecko's most searched coins of the day with their logos: an extra along the coin
         # tiles that never makes the page stale.
         trending = load(Source("trending", {"skip": list(coins)}, lambda ctx: sources.fetch_trending(coins, ctx),
                                fresh_seconds=2 * 3600, usable_seconds=2 * 86400, validate=sources.valid_trending,
                                timeout_seconds=12))
+        # Respect a block from the same CoinGecko host. Rotating feeds have
+        # their own failure cooldown and cannot override a core read failure.
+        retry_core = not force and core_failure and book.transient_network_failure
         # The rotating feeds (extras.py): CBOE positioning, China's markets and retail chatter. At most one is
         # fetched a refresh, and like the trending coins they stay outside the page's provenance.
         rotating = extras.load(book, now, allow_network=allow_network, context=context, force=force)
         book.log_summary(PLUGIN_ID, context)
         return {**results, "trending": trending, "extras": rotating, "symbols": list(symbols),
-                "transient_network_failure": not force and book.transient_network_failure,
+                "transient_network_failure": retry_core,
                 "symbols_from_portfolio": from_portfolio, "provenance": combined_provenance(results.values())}
 
     @staticmethod

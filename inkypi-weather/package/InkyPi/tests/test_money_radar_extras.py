@@ -791,6 +791,38 @@ def test_the_mortgage_survey_is_asked_for_its_last_bytes_only():
     assert asked[0][1]["max_bytes"] == household.PMMS_MAX_BYTES
 
 
+@pytest.mark.parametrize("first", [
+    '6.48","","5.79"',  # Range starts inside a quoted row.
+    'date,pmms30,pmms30p,pmms15,pmms15p,pmms51,pmms51p,pmms51m,pmms51spread',
+])
+def test_pmms_accepts_mixed_csv_quoting_and_keeps_distinct_weeks(first):
+    tail = '\r\n'.join((first, '12/3/2026,7.21,,6.5,,,,,',
+                       '"12/17/2026","7.15","","6.55","","","",""',
+                       '"12/10/2026","7.23","0.5","6.51","","","",""',
+                       '"12/17/2026","7.15","","6.55","","","",""'))
+    assert household.normalize_pmms(tail) == {
+        "date": "2026-12-17", "rate": 7.15, "previous": 7.23, "rate15": 6.55}
+
+
+def test_pmms_ignores_partial_first_row_and_does_not_read_points_as_a_rate():
+    tail = '1/05/2026,7.18,,6.57,,,,,\n"11/25/2026","7.21","0.73",""\n'
+    assert household.normalize_pmms(tail) == {
+        "date": "2026-11-25", "rate": 7.21, "previous": None, "rate15": None}
+
+
+@pytest.mark.parametrize("row", ['"02/30/2026","7.15","","6.55"', '"12/17/26","7.15","","6.55"',
+                                 '"12/17/2026","NaN","","6.55"', '"12/17/2026","7.15","","6.55'])
+def test_pmms_rejects_broken_dates_rates_and_quotes(row):
+    with pytest.raises(ValueError):
+        household.normalize_pmms("cut\n" + row)
+
+
+def test_pmms_neither_promotes_an_older_row_nor_accepts_an_impossible_cached_date():
+    with pytest.raises(ValueError):
+        household.normalize_pmms(PMMS_TAIL + '"12/17/2026","N/A","","6.55"')
+    assert not household.valid_pmms({"date": "2026-02-30", "rate": 7.15})
+
+
 def test_the_household_card_takes_its_turn_with_three_rows_and_each_missing_feed_only_loses_its_row(monkeypatch):
     _schedule(monkeypatch, "household")
     full = _all_extras()

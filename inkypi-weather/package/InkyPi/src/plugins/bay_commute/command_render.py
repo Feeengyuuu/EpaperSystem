@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta
 from functools import lru_cache
 import math
 from pathlib import Path
+from typing import NamedTuple
 
 from PIL import Image, ImageColor, ImageDraw, ImageOps
 
@@ -88,19 +89,15 @@ SIERRA_SHIELD_HEIGHT = 16
 BART_LEADER_MIN = 14
 STATION_RING = 12
 # With the next train's length in the reading, the row draws that train in place of the leader,
-# heading right for its times over a rail that runs back to its cars label, speed streaks behind it
-# in the TRAIN_LEAD kept after the label: one car drawn for each it runs (BART up to ten; eBART one
-# or two), the front car longer by its slanted nose. One scale for every train on the page, so a
-# longer train reads longer: the widest car (CAR_WIDTHS, widest first) that lets the tightest row
-# keep its destination whole, else in short ("Dublin"), else TRAIN_NAME_MIN of it; past that
-# narrower, down to CAR_FLOOR. Each car width has its body's height (TRAIN_HEIGHTS), no taller
-# than the rows' spacing allows.
+# heading right for its times. TRAIN_LEAD leaves space on either side of the length label.
+# One car is drawn for each it runs (BART up to ten; eBART one or two), the front car longer
+# by its slanted nose. Use one scale for the whole page, giving the longest name room where
+# possible and trying short names at 11px before going down to CAR_FLOOR.
 TRAIN_MAX_CARS = 10
 CAR_WIDTHS = range(12, 6, -1)
 CAR_FLOOR = 5
-TRAIN_HEIGHTS = {5: 8, 6: 10, 7: 12, 8: 12, 9: 13, 10: 13, 11: 14, 12: 14}
-TRAIN_LEAD = 10
-TRAIN_NAME_MIN = 36
+TRAIN_HEIGHTS = {5: 8, 6: 8, 7: 9, 8: 9, 9: 10, 10: 10, 11: 11, 12: 12}
+TRAIN_LEAD = 3
 # BART's own line colours, as its lettered bullets print them, for each train's stripe.
 BART_LINE_COLOURS = {"red": "#ed1c24", "orange": "#faa61a", "yellow": "#ffe600", "blue": "#009ad9",
                      "green": "#50b848"}
@@ -969,9 +966,9 @@ def bart(page, payload, now):
         name = fitted_destination(page, line["destination"], room)
         names.append((name, room, min(room, page.draw.textlength(name, font=font(12, "bart", False)))))
     cars_w = max([plan["cars_w"] for plan in plans if plan["cars"]] or [0])
-    label_x = round(529 + max(width for _name, _room, width in names) + 4)
+    label_x = round(529 + max(width for _name, _room, width in names) + TRAIN_LEAD)
     aligned = all(not plan["cars"] or
-                  plan["front"] + 1 - train_width(plan["cars"], shape) - TRAIN_LEAD >= label_x + cars_w
+                  plan["front"] + 1 - train_width(plan["cars"], shape) >= label_x + cars_w
                   for plan in plans)
     for index, (line, plan) in enumerate(zip(lines, plans)):
         y = round(band_top + index * step + (step - BART_ROW_STEP) / 2)
@@ -1003,9 +1000,9 @@ def bart(page, payload, now):
         # way to it.
         cars = plan["cars"]
         name, room, _width = names[index]
-        name_w = page.text((529, y), name, 12, role="bart", width=room, bold=False)
+        name_w = page.text((529, y), name, 12, role="bart", width=room, bold=False, min_size=11 if cars else 12)
         if cars:
-            label = label_x if aligned else round(529 + name_w + 4)
+            label = label_x if aligned else round(529 + name_w + TRAIN_LEAD)
             page.text((label, y - 1), f"{cars}节", 10, "muted", bold=False)
             draw_train(page, round(label + (cars_w if aligned else plan["cars_w"]) + 1), plan["front"], middle, cars,
                        train_colour(line), shape)
@@ -1056,35 +1053,27 @@ def row_plan(page, line):
     times_w = page.draw.textlength(" · ".join(parts), font=font(12, "bart"))
     cars = train_cars(line)
     destination, face = str(line["destination"]), font(12, "bart", False)
-    return {"parts": parts, "times_w": times_w, "front": round(784 - times_w - 6), "cars": cars,
-            "cars_w": page.draw.textlength(f"{cars}节", font=font(10, bold=False)) + 4 if cars else 0,
+    return {"parts": parts, "times_w": times_w, "front": round(784 - times_w - 5), "cars": cars,
+            "cars_w": page.draw.textlength(f"{cars}节", font=font(10, bold=False)) + TRAIN_LEAD if cars else 0,
             "full_w": page.draw.textlength(destination, font=face),
-            "short_w": page.draw.textlength(short_destination(destination), font=face)}
+            "short_w": page.draw.textlength(short_destination(destination), font=font(11, "bart", False))}
 
 
-def car_rows(height):
-    """A car's rows from its roof down for a body ``height`` px tall (8 to 14): the roof, the window
-    band, the belt under it, the line's stripe (4 px from 10 px tall, 5 at 14), the underframe; the
-    ink in 2 px bands from 12 px tall."""
-    stripe = 5 if height >= 14 else 4 if height >= 10 else 3
-    belt = frame = 2 if height >= 12 else 1
-    roof = 2 if height >= 9 else 1
-    window = height - roof - belt - stripe - frame
-    return ("roof",) * roof + ("window",) * window + ("belt",) * belt + ("stripe",) * stripe + ("frame",) * frame
+class TrainShape(NamedTuple):
+    width: int
+    height: int
+    nose: int
 
 
 def train_shape(car_w, tallest=TRAIN_HEIGHTS[12]):
-    """A train's shape for cars ``car_w`` wide: (car width, the gap between cars, the car's rows
-    from its roof down), its body as tall as that width has it but no taller than ``tallest``."""
+    """Car body and extra cab length, reserving three rows for the recessed wheelsets and rail."""
     height = max(TRAIN_HEIGHTS[CAR_FLOOR], min(tallest, TRAIN_HEIGHTS[car_w]))
-    return car_w, 2 if car_w >= 9 else 1, car_rows(height)
+    return TrainShape(car_w, height, height - 1)
 
 
 def train_width(cars, shape):
-    """How wide a train of ``cars`` cars is drawn in ``shape``, its nose (as long as the rows over
-    its stripe, the slope stepping a pixel a row) included."""
-    car_w, gap, rows = shape
-    return cars * (car_w + gap) - gap + rows.index("stripe")
+    """One pixel of flexible joint between each pair of cars, one cab at the front."""
+    return cars * shape.width + (cars - 1) + shape.nose
 
 
 def train_room(plan, shape):
@@ -1093,12 +1082,12 @@ def train_room(plan, shape):
 
 
 def train_shape_for(plans, step):
-    """The one shape every train on the page is drawn in: the widest car of CAR_WIDTHS with which
-    the rows stand as a table (every destination whole, the length labels in one column), else with
-    which every row keeps its destination whole. When even the narrowest leaves a row too little, the
-    destinations give way for it (in short, then cut to no less than TRAIN_NAME_MIN), and only past
-    that do the cars narrow, down to CAR_FLOOR. Its body is no taller than the rows' ``step``
-    leaves room for over the rail."""
+    """Pick the widest common cars that leave the length labels aligned.
+
+    Relax alignment before shortening destinations. For the tightest rows,
+    try compact names, then narrower cars down to CAR_FLOOR. Three rows go
+    to the running gear and two to separation from the next train.
+    """
     tallest = max(TRAIN_HEIGHTS[CAR_FLOOR], int(step) - 5)
     trains = [plan for plan in plans if plan["cars"]]
 
@@ -1111,53 +1100,71 @@ def train_shape_for(plans, step):
     widest = max([plan["full_w"] for plan in plans] or [0])
     labels = max([plan["cars_w"] for plan in trains] or [0])
     for car_w in CAR_WIDTHS:
-        if fits(car_w, lambda plan: widest + 4 + labels + 1 - plan["cars_w"]):
+        if fits(car_w, lambda plan: widest + labels - plan["cars_w"]):
             return train_shape(car_w, tallest)
     for car_w in CAR_WIDTHS:
         if fits(car_w, lambda plan: plan["full_w"]):
             return train_shape(car_w, tallest)
     for car_w in range(CAR_WIDTHS[-1], CAR_FLOOR, -1):
-        if fits(car_w, lambda plan: min(plan["short_w"], TRAIN_NAME_MIN)):
+        if fits(car_w, lambda plan: plan["short_w"]):
             return train_shape(car_w, tallest)
     return train_shape(CAR_FLOOR, tallest)
 
 
+def _running_gear(page, start, tail, front, base, cars, width):
+    """Recess each axle into the rail, with a solid lip just below the rim."""
+    d = page.draw
+    edge = min(tail, max(start, tail - 3))
+    rim, hub = "#081727", "#ffffff"
+    steel, foot = ("#a2b4c0", "#384b5b") if page.mode == "day" else ("#c0d5e1", "#7892a5")
+    d.rectangle((edge, base + 1, front + 2, base + 2), fill=steel)
+    # One visible bogie at each articulation and under both ends. At this
+    # scale two individual axles per narrow carriage would touch.
+    centres = [tail + 1, *(tail + i * (width + 1) - 1 for i in range(1, cars)), front - 5]
+    for i, x in enumerate(centres):
+        radius = 1 if i == 0 or width < 6 else 2
+        d.ellipse((x - radius, base, x + radius, base + 2), fill=rim)
+        d.point((x, base + 1), fill=hub)
+    d.line((edge, base + 3, front + 2, base + 3), fill=foot)
+
+
 def draw_train(page, start, front, middle, cars, colour, shape):
-    """A BART train in side view heading right in ``shape``, the tip of its nose at x ``front``, its
-    body centred on ``middle`` (the row's capitals): each car a solid block of ink with a window
-    band of paper and a stripe in the line's ``colour`` under it, its roof's corners rounded, a gap
-    between cars; the front car's roof and windscreen sloping down into its nose. Two speed streaks
-    behind it and a 2 px rail under it, both from no further back than ``start``. Square on the
-    pixel grid, the ink pure black by day, so the panel's dither leaves the train's edges clean."""
-    car_w, gap, rows = shape
-    draw, paper = page.draw, page.palette["paper"]
-    ink = "#000000" if page.mode == "day" else page.palette["ink"]
-    height, nose, roof = len(rows), rows.index("stripe"), rows.count("roof")
-    pillar = 2 if car_w >= 7 else 1
+    """Side profile with a continuous roof, articulated cars, sloping cab and a thin rail.
+
+    Body and windows keep their light/dark contrast in both themes. Only the
+    outside silhouette and track adapt to the surrounding paper.
+    """
+    width, height, nose = shape
+    d = page.draw
+    outline = "#0a2033" if page.mode == "day" else "#ebf4f8"
+    glass, shell, joint = "#0a2033", "#f5faff", "#40586e"
+    tail = front + 1 - train_width(cars, shape)
     top = middle - height // 2
-    tail = front - train_width(cars, shape) + 1
-    for index in range(cars):
-        cab = index == cars - 1
-        left = tail + index * (car_w + gap)
-        right = left + car_w - 1 + (nose if cab else 0)
-        for row, part in enumerate(rows):
-            # The cab steps down a pixel a row over its nose; the roof's corners round off over its
-            # rows, the nose's following the slope.
-            edge = right - max(0, nose - row) if cab else right
-            inset = roof - row if part == "roof" else 0
-            draw.line((left + inset, top + row, edge - (0 if cab else inset), top + row),
-                      fill=colour if part == "stripe" else ink)
-            if part == "window" and edge - pillar >= left + pillar:
-                draw.line((left + pillar, top + row, edge - pillar, top + row), fill=paper)
-    # The streaks at the windows and the stripe, a car and a car and a half long, clear of the last
-    # car by 3 px and shortened when the destination leaves less room; the rail to past the nose.
-    windows = top + rows.index("window") + (rows.count("window") - 2) // 2
-    stripe = top + nose + (rows.count("stripe") - 2) // 2
-    for row, length in ((windows, car_w), (stripe, car_w + car_w // 2 + 2)):
-        begin = max(start, tail - 3 - length)
-        if tail - 4 - begin >= 1:
-            draw.rectangle((begin, row, tail - 4, row + 1), fill=ink)
-    draw.rectangle((min(start, tail), top + height + 1, front + 2, top + height + 2), fill=ink)
+    base = top + height - 1
+    cab = front - nose
+    # A low, tapered cab silhouette. Keep a light sill between the glass
+    # and the stripe, even for a five-pixel car.
+    d.polygon(((tail, top + 2), (tail + 2, top), (cab + 2, top), (cab + 5, top + 1),
+               (front, middle), (front, base - 2), (front - 2, base), (tail + 1, base),
+               (tail, base - 1)), fill=shell, outline=outline)
+    for i in range(cars):
+        left = tail + i * (width + 1)
+        right = left + width - 1
+        if i:
+            d.line((left - 1, top + 1, left - 1, base - 1), fill=joint)
+        # Passenger glazing and a narrow, light door pillar.
+        d.rectangle((left + 1, top + 2, right - 1, middle - 1), fill=glass)
+        if width >= 9:
+            d.line((left + width // 2, top + 2, left + width // 2, middle - 1), fill=shell)
+        end = front - 3 if i == cars - 1 else right
+        d.rectangle((left, middle + 1, end, middle + 2), fill=colour)
+    # The driver's separate windscreen, a blue reflection and the headlight.
+    d.polygon(((cab + 1, top + 1), (cab + 4, top + 1), (front, middle), (front - 3, middle),
+               (cab + 2, middle - 1)), fill=glass)
+    d.line((cab + 2, top + 1, front - 3, middle - 1), fill="#208ebd")
+    d.line((front - 2, middle + 1, front, middle + 1), fill=glass)
+    d.point((front - 1, middle + 1), fill=shell)
+    _running_gear(page, start, tail, front, base, cars, width)
 
 
 def station_ring(page, x, middle, colours):

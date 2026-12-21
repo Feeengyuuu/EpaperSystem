@@ -14,6 +14,7 @@ one that fails only leaves its own row out of the card. ``get`` is extras' bound
 
 from __future__ import annotations
 
+import csv
 import re
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
@@ -37,7 +38,8 @@ USABLE_SECONDS = {"pmms": 21 * 86400, "tbills": 14 * 86400, "lpr": 45 * 86400, "
 PMMS_URL = "https://www.freddiemac.com/pmms/docs/PMMS_history.csv"
 PMMS_TAIL_BYTES = 1024
 PMMS_MAX_BYTES = 192 * 1024
-PMMS_ROW = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4}),(\d{1,2}(?:\.\d+)?),[^,]*,(\d{1,2}(?:\.\d+)?)?,")
+PMMS_DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
+PMMS_RATE = re.compile(r"\d{1,2}(?:\.\d+)?")
 # A week of bills is six auctions of 7 KB each (100 fields a row): twelve rows hold the last two
 # auctions of every term shown.
 TBILL_URL = "https://www.treasurydirect.gov/TA_WS/securities/auctioned"
@@ -70,22 +72,33 @@ def normalize_pmms(text):
     """{date, rate, previous, rate15} from the end of the survey's history: the newest week's
     30-year rate, the week before's and the 15-year rate. The first line is dropped: a ranged
     reply starts mid-row (a whole file starts with its header)."""
-    rows = []
-    for line in str(text or "").splitlines()[1:][-60:]:
-        match = PMMS_ROW.match(line.strip() + ",")
-        rate = _rate(match.group(4)) if match else None
-        if rate is None:
-            continue
-        try:
-            day = date(int(match.group(3)), int(match.group(1)), int(match.group(2)))
-        except ValueError:
-            continue
-        rows.append((day, rate, _rate(match.group(5))))
-    rows.sort()
+    # Freddie Mac mixes bare and quoted CSV records. Discard the partial line
+    # before parsing so an unmatched quote cannot swallow a complete record.
+    rows = {}
+    try:
+        for row in csv.reader(str(text or "").splitlines()[1:], strict=True):
+            if len(row) < 4:
+                continue
+            stamp, fixed30, _points, fixed15 = (field.strip() for field in row[:4])
+            match = PMMS_DATE.fullmatch(stamp)
+            if not match:
+                continue
+            month, day, year = map(int, match.groups())
+            try:
+                published = date(year, month, day)
+            except ValueError:
+                continue
+            rate = _rate(fixed30) if PMMS_RATE.fullmatch(fixed30) else None
+            rows[published] = (rate, _rate(fixed15) if PMMS_RATE.fullmatch(fixed15) else None)
+    except csv.Error as exc:
+        raise ValueError("Invalid Freddie Mac survey CSV") from exc
     if not rows:
         raise ValueError("Freddie Mac returned no survey rows")
-    day, rate, rate15 = rows[-1]
-    return {"date": day.isoformat(), "rate": rate, "previous": rows[-2][1] if len(rows) > 1 else None,
+    dates = sorted(rows)
+    rate, rate15 = rows[dates[-1]]
+    if rate is None:
+        raise ValueError("Freddie Mac returned no current 30-year rate")
+    return {"date": dates[-1].isoformat(), "rate": rate, "previous": rows[dates[-2]][0] if len(dates) > 1 else None,
             "rate15": rate15}
 
 
@@ -95,8 +108,13 @@ def fetch_pmms(get, context):
 
 
 def valid_pmms(data):
-    return isinstance(data, dict) and _rate(data.get("rate")) is not None and bool(ISO_DAY.fullmatch(
-        str(data.get("date") or "")))
+    if not isinstance(data, dict) or _rate(data.get("rate")) is None or not ISO_DAY.fullmatch(str(data.get("date"))):
+        return False
+    try:
+        date.fromisoformat(str(data["date"]))
+    except ValueError:
+        return False
+    return True
 
 
 # --- TreasuryDirect: the latest bill auctions --------------------------------------------------

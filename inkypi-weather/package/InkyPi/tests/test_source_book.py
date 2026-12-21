@@ -318,6 +318,45 @@ def test_parent_cancellation_still_propagates(tmp_path):
         book.load(_source(cancelled), NOW, allow_network=True, context=context)
 
 
+@pytest.mark.parametrize("fault, expected", [
+    ("fresh_budget", 2), ("little_budget", 1), ("status", 1), ("tls", 1), ("proxy", 1), ("cancel", 1),
+])
+def test_opt_in_read_retry_respects_deadline_and_transport_evidence(tmp_path, fault, expected):
+    import requests
+    from utils.http_client import HttpClient, HttpStatusError
+
+    clock, deadlines = [0.0], []
+    parent = TaskContext.never_cancelled(deadline_monotonic=45, clock=lambda: clock[0])
+
+    class Offline:
+        def request(self, method, url, **kwargs):
+            clock[0] += 6.5 if fault == "little_budget" else 1.0
+            if fault == "status":
+                raise HttpStatusError(method, url, 429)
+            if fault == "cancel":
+                parent.cancel_event.set()
+            if fault == "tls":
+                raise requests.exceptions.SSLError()
+            if fault == "proxy":
+                raise requests.exceptions.ProxyError()
+            raise requests.ReadTimeout()
+
+    def fetch(child):
+        deadlines.append(child.deadline_monotonic)
+        return HttpClient(session=Offline()).request_json("GET", "https://example.test", context=child).data
+
+    book = _book(tmp_path)
+    spec = _source(fetch, timeout_seconds=10, retry_read_once=True)
+    if fault == "cancel":
+        with pytest.raises(TaskCancelled):
+            book.load(spec, NOW, allow_network=True, context=parent)
+    else:
+        result = book.load(spec, NOW, allow_network=True, context=parent)
+        assert result["state"] == UNAVAILABLE
+        assert book.transient_network_failure is (fault in {"fresh_budget", "little_budget"})
+    assert deadlines == [10] * expected
+
+
 def test_source_budget_reserves_page_time_and_reports_group_age_without_identity(tmp_path, caplog):
     clock = [0.0]
     parent = TaskContext.never_cancelled(deadline_monotonic=10, clock=lambda: clock[0])

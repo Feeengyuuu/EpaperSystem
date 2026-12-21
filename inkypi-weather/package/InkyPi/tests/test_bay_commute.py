@@ -863,7 +863,7 @@ def stripe_rows(image, x, colour, top, bottom):
 def test_bart_rows_draw_the_next_train_as_long_as_it_runs_on_one_scale(monkeypatch, mode):
     from PIL import ImageColor
 
-    from plugins.bay_commute.command_render import BART_LINE_COLOURS, NIGHT
+    from plugins.bay_commute.command_render import BART_LINE_COLOURS
 
     image, rows = bart_rows_page(monkeypatch, [
         bart_etd("Millbrae", "RED", "#ff0000", (4, 25, 45), 5),
@@ -872,7 +872,6 @@ def test_bart_rows_draw_the_next_train_as_long_as_it_runs_on_one_scale(monkeypat
     # Ten cars beside three times take the room the whole name would; three cars leave it.
     assert "SFO" in rows and "SFO/Millbrae" not in rows and "Dublin/Pleasanton" in rows
     assert {"5节", "10节", "3节"} <= set(rows)
-    ink = (0, 0, 0) if mode == "day" else ImageColor.getrgb(NIGHT["ink"])
     trains = {}
     for name, line, cars in (("Millbrae", "red", 5), ("SFO", "yellow", 10), ("Dublin/Pleasanton", "blue", 3)):
         _x, y, _width = rows[name]
@@ -882,13 +881,11 @@ def test_bart_rows_draw_the_next_train_as_long_as_it_runs_on_one_scale(monkeypat
         assert len(runs) == cars
         first_time = min(x for text, (x, row_y, _w) in rows.items() if row_y == y and ":" in text)
         assert runs[-1][1] < first_time - 3
-        # The stripe at least 4 px deep, and under the train a 2 px rail from past its nose back to
-        # the cars label.
-        assert len(stripe_rows(image, runs[0][0] + 2, colour, y - 6, y + 16)) >= 4
-        rail = [row for row in range(y, y + 16) if image.getpixel((runs[-1][1] + 1, row)) == ink]
-        assert len(rail) == 2 and rail[1] == rail[0] + 1
-        label_x, _label_y, label_w = rows[f"{cars}节"]
-        assert all(image.getpixel((label_x + round(label_w) + 6, row)) == ink for row in rail)
+        # A slim uninterrupted livery band below a dark window and a light sill.
+        x = runs[0][0] + 2
+        assert stripe_rows(image, x, colour, y - 6, y + 16) == [y + 5, y + 6]
+        assert max(image.getpixel((x, y + 3))) < 128
+        assert min(image.getpixel((x, y + 4))) >= 224
         trains[cars] = runs
     # One scale for the page: every car as wide (7 to 12 px), the same pitch, the same nose.
     widths = {run[1] - run[0] + 1 for runs in trains.values() for run in runs[:-1]}
@@ -900,7 +897,7 @@ def test_bart_rows_draw_the_next_train_as_long_as_it_runs_on_one_scale(monkeypat
 
 
 def test_bart_trains_take_the_widest_cars_the_tightest_row_allows(monkeypatch):
-    from plugins.bay_commute.command_render import car_rows, row_plan, train_shape_for
+    from plugins.bay_commute.command_render import row_plan, train_shape_for
 
     # Two trains with room to spare: wide cars, as wide as lets the rows stand as a table (their
     # length labels in one column after the wider destination).
@@ -911,7 +908,7 @@ def test_bart_trains_take_the_widest_cars_the_tightest_row_allows(monkeypatch):
     assert len(runs) == 5 and 10 <= runs[0][1] - runs[0][0] + 1 <= 12
     assert rows["5节"][0] == rows["6节"][0]
     # Under an advisory and elevator notes the rows close up, and the body with them, rail and all
-    # clear of the next row; its stripe keeps 4 px.
+    # clear of the next row; its stripe keeps both rows of colour.
     busy = {"state": "live", "data": {"time": NOW.isoformat(), "advisories": sources.parse_bart_advisories(BSA_DELAY),
                                       "elevators": sources.parse_bart_elevators(ELEVATORS_OUT), "trains": 56}}
     # An exception keeps the notice in its original, two-line layout.
@@ -923,19 +920,67 @@ def test_bart_trains_take_the_widest_cars_the_tightest_row_allows(monkeypatch):
     first, second = rows["Millbrae"][1], rows["Antioch"][1]
     assert second - first <= 16
     runs = stripe_runs(image, first + 5, (0xed, 0x1c, 0x24))
-    assert len(runs) == 5 and len(stripe_rows(image, runs[0][0] + 2, (0xed, 0x1c, 0x24), first - 6, second)) >= 4
+    assert len(runs) == 5 and len(stripe_rows(image, runs[0][0] + 2, (0xed, 0x1c, 0x24), first - 6, second)) == 2
     page = Canvas({"_inkypi_theme": {"mode": "day"}})
     lines = sources.coming_trains(sources.parse_bart({"root": {"station": [{"name": "Fremont", "etd": [
         bart_etd("Antioch", "YELLOW", "#ffff33", (9, 29, 49), 9)]}]}}, NOW), NOW)
     shape = train_shape_for([row_plan(page, line) for line in lines], 15.3)
-    assert len(shape[2]) + 3 <= 15 - 2
-    # Every body height keeps its parts: the stripe 4 px from 10 px tall, the ink 2 px from 12.
-    for height in range(8, 15):
-        parts = car_rows(height)
-        assert len(parts) == height and parts[0] == "roof" and parts[-1] == "frame"
-        assert parts.count("stripe") >= (4 if height >= 10 else 3)
-        if height >= 12:
-            assert min(parts.count(part) for part in ("roof", "window", "belt", "frame")) >= 2
+    assert shape.height + 3 <= 15 - 2
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("width, cars", [(5, 10), (7, 9), (9, 6), (12, 2), (12, 1)])
+def test_bart_icons_keep_the_cab_wheels_and_track_in_their_row(mode, width, cars):
+    from PIL import ImageChops
+
+    from plugins.bay_commute.command_render import draw_train, train_shape, train_width
+
+    page = Canvas({"themeMode": mode})
+    shape = train_shape(width, 10)
+    front, middle = 684, 388
+    left = front + 1 - train_width(cars, shape)
+    top = middle - shape.height // 2
+    bottom = top + shape.height - 1
+    with page.image as image, image.copy() as empty:
+        draw_train(page, left - 5, front, middle, cars, "#ffe600", shape)
+        x0, y0, x1, y1 = ImageChops.difference(image, empty).getbbox()
+        assert left - 5 <= x0 < x1 <= front + 3 and top <= y0 < y1 <= top + 13
+        assert len(stripe_runs(image, middle + 1, (255, 230, 0))) == cars
+        # The nose projects beyond the roof.
+        assert image.getpixel((front, top)) == empty.getpixel((front, top))
+        assert image.getpixel((front, middle + 1)) != empty.getpixel((front, middle + 1))
+        # The rail must run through the axles and lower rims, not below two-pixel legs.
+        # Sample its steel at the clear end, then check the whole channel around each hub.
+        steel = image.getpixel((front + 1, bottom + 1))
+        assert image.getpixel((front + 1, bottom + 2)) == steel != empty.getpixel((front + 1, bottom + 2))
+        centres = [left + 1, *(left + i * (width + 1) - 1 for i in range(1, cars)), front - 5]
+        for x in centres:
+            rim = image.getpixel((x, bottom + 2))
+            assert min(image.getpixel((x, bottom + 1))) > 240
+            assert max(rim) < 64 and rim != steel
+            assert image.getpixel((x - 1, bottom + 1)) == image.getpixel((x + 1, bottom + 1)) == rim
+        for a, b in zip(centres, centres[1:]):
+            assert any(image.getpixel((x, bottom + 1)) == steel for x in range(a, b))
+            assert any(image.getpixel((x, bottom + 2)) == steel for x in range(a, b))
+        rail = {image.getpixel((x, bottom + 3)) for x in range(left, front + 2)}
+        assert len(rail) == 1 and steel not in rail and empty.getpixel((left, bottom + 3)) not in rail
+
+
+@pytest.mark.parametrize("cars", [9, 10])
+def test_bart_long_trains_keep_the_short_station_names_and_all_three_times(monkeypatch, cars):
+    image, _ = bart_rows_page(monkeypatch, [
+        bart_etd("SF Airport", "YELLOW", "#ffff33", (22, 30, 42), cars),
+        bart_etd("Pittsburg/Bay Point", "YELLOW", "#ffff33", (23, 43, 63), cars),
+        bart_etd("Antioch", "YELLOW", "#ffff33", (31, 54, 71), cars)])
+    with image:
+        # Page.text records what was actually drawn, after any ellipsis.
+        labels = image.info["bay_text_bounds"]
+        for station in ("SF Airport", "Pittsburg", "Antioch"):
+            _, y, last, _ = dict(labels)[station]
+            times = [box[0] for text, box in labels if box[1] == y and ":" in text]
+            train = stripe_runs(image, y + 5, (255, 230, 0))
+            assert len(times) == 3 and len(train) == cars
+            assert last < train[0][0] < train[-1][1] < min(times) - 3
 
 
 def test_bart_trains_stripe_follows_the_line_the_next_train_runs_on(monkeypatch):
