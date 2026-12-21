@@ -3,9 +3,39 @@ from runtime.refresh_contracts import TaskCancelled
 from .common import *
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
 from . import event_ranking
+from .cs2_cards import display_card as cs2_display_card, is_recent_result
 from html.parser import HTMLParser
 
 SportsDashboard = None
+
+
+def _has_pending_team(event):
+    if not event or not ("team_a" in event or "team_b" in event):
+        return False
+    return any(
+        str(team or "").strip().lower() in {"", "unknown"} or SportsDashboard._is_tbd_team_label(team)
+        for team in (event.get("team_a"), event.get("team_b"))
+    )
+
+
+def _fixture_rank(event, now):
+    """Keep tier and rotation tie-breaks within comparable time windows."""
+    if _has_pending_team(event) or not (event or {}).get("feed_fresh", True):
+        return 3
+    start = (event or {}).get("start")
+    if not isinstance(start, datetime) or not isinstance(now, datetime):
+        return 2
+    seconds = start.timestamp() - now.timestamp()
+    if 0 <= seconds <= 3600:
+        return 0
+    if 0 <= seconds <= 24 * 3600:
+        return 1
+    return 2
+
+
+def _sidebar_main(selected):
+    selected = selected or {}
+    return selected.get("main") or (selected.get("live") or selected.get("upcoming") or [{}])[0]
 
 
 class _HltvMajorEventParser(HTMLParser):
@@ -526,8 +556,7 @@ class EsportsMixin:
             if worlds_card.get("in_window") or worlds_card.get("sidebar_pinned") or worlds_forced:
                 cards.append(worlds_card)
         if self._bool_setting(settings, "vctEnabled", True):
-            # VALORANT's top tier competes under the same rules as the LoL leagues; out of season
-            # (only results) it is no candidate at all.
+            # VALORANT competes under the same rules as the LoL leagues.
             vct_events, vct_source_state = self._load_vct_events(settings, timezone_info)
             cards.append(
                 {
@@ -537,6 +566,9 @@ class EsportsMixin:
                     "priority": VCT_SIDEBAR_PRIORITY,
                 }
             )
+        for card in cards:
+            if not _sidebar_main(card["selected"]).get("feed_fresh", True):
+                card["source_state"] = f"{card['league_key']} STALE"
         return cards
 
     def _load_lol_esports_sidebar(self, settings, device_config, timezone_info, now):
@@ -594,6 +626,7 @@ class EsportsMixin:
             return sorted(
                 upcoming_cards,
                 key=lambda card: (
+                    _fixture_rank(_sidebar_main(card["selected"]), now),
                     -SportsDashboard._right_sidebar_upcoming_score(
                         SportsDashboard._right_sidebar_lol_tie_value(card),
                         SportsDashboard._lol_card_tier(card),
@@ -617,11 +650,10 @@ class EsportsMixin:
            (Worlds, TI and CS2 Majors, then MSI and playoffs, then the
            regular season), then LoL (LPL > LCK > MSI > Worlds) > CS2 > TI >
            other Valve events.
-        3. Otherwise the next match ranked by event_ranking: how soon it
-           starts plus how big the event is, and a league shown at the last
-           display gives way to a close runner-up (Worlds rest days included).
-        4. With nothing scheduled, a recent Valve tournament result, else the
-           LPL page.
+        3. Confirmed matches within an hour, then within a day. Tier and
+           rotation decide close calls inside each group.
+        4. A verified result from the last day, then longer-range fixtures,
+           pending opponents and finally the normal league fallback.
 
         LoL leagues are first reduced to one card by the same rules. The
         lolEsportsSidebarOverride preview is handled by the caller.
@@ -639,6 +671,7 @@ class EsportsMixin:
                 "phase": phase,
                 "priority": SportsDashboard._right_sidebar_lol_priority(lol_choice),
                 "tie": SportsDashboard._right_sidebar_lol_tie_value(lol_choice),
+                "schedule_rank": _fixture_rank(_sidebar_main(lol_choice["selected"]), now),
                 "pinned": bool((lol_choice or {}).get("sidebar_pinned")),
             }
             if lol_candidate["pinned"]:
@@ -672,6 +705,7 @@ class EsportsMixin:
                     "source_state": source_state,
                     "phase": phase,
                     "priority": SportsDashboard._right_sidebar_valve_priority(card),
+                    "schedule_rank": _fixture_rank(_sidebar_main(card), now),
                     "tie": SportsDashboard._valve_sidebar_main_timestamp(
                         card,
                         float("inf"),
@@ -679,14 +713,55 @@ class EsportsMixin:
                 }
             )
 
-        if candidates:
-            if not SportsDashboard._right_sidebar_has_active_competition(candidates):
-                return {"kind": "lol", "choice": SportsDashboard._right_sidebar_default_lpl_choice(lol_cards, now)}
-            return sorted(
-                candidates,
-                key=lambda item: SportsDashboard._right_sidebar_ranked_key(item, now, recent_shown),
-            )[0]
+        best = min(candidates, key=lambda item: SportsDashboard._right_sidebar_ranked_key(item, now, recent_shown),
+                   default=None)
+        if best and (best["phase"] == 0 or (best["phase"] == 1 and best["schedule_rank"] < 2)):
+            return best
+        result = SportsDashboard._right_sidebar_fresh_result(lol_cards, valve_selected, valve_source_state, now)
+        if result:
+            return result
+        if best and SportsDashboard._right_sidebar_has_active_competition(candidates):
+            return best
         return {"kind": "lol", "choice": SportsDashboard._right_sidebar_default_lpl_choice(lol_cards, now)}
+
+    @staticmethod
+    def _right_sidebar_fresh_result(lol_cards, valve_selected, valve_source_state, now):
+        """Choose the latest decided series without making a finished match eligible for live polling."""
+        results = []
+        for card in [*lol_cards, *((valve_selected or {}).get("cards") or [])]:
+            if not card:
+                continue
+            is_riot = "selected" in card
+            source = card.get("source_state") or ("" if is_riot else valve_source_state)
+            if SportsDashboard._sports_source_state_provenance(source) not in {
+                SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE,
+            }:
+                continue
+            selected = card["selected"] if is_riot else card
+            # A custom CS2 watchlist constrains the headline, not its secondary rows.
+            results_to_check = [card.get("main")] if card.get("auto_follow") else selected.get("recent") or []
+            for event in results_to_check:
+                if not event or not event.get("team_a") or not event.get("team_b"):
+                    continue
+                finished = event.get("end") or event.get("start")
+                if not isinstance(finished, datetime):
+                    continue
+                if _has_pending_team(event) or not is_recent_result({"feed_fresh": True, **event}, now):
+                    continue
+                results.append((finished.timestamp(), card, event, source))
+        if not results:
+            return None
+        _, card, event, source = max(results, key=lambda row: row[0])
+        if "selected" in card:
+            selected = dict(card["selected"], main=event, live=[], upcoming=[], featured_event=None,
+                            featured_event_page=False, offseason=False,
+                            recent=[e for e in card["selected"]["recent"] if e is not event])
+            return {"kind": "lol", "phase": 2, "choice": dict(card, selected=selected)}
+        primary = dict(card, main=event, status="RECENT", live=[], upcoming=[])
+        return {
+            "kind": "valve", "phase": 2, "source_state": source,
+            "selected": SportsDashboard._valve_esports_selected_for_card(valve_selected, primary, now),
+        }
 
     @staticmethod
     def _right_sidebar_ranked_key(item, now, recent_shown=()):
@@ -748,7 +823,7 @@ class EsportsMixin:
     @staticmethod
     def _lol_card_tier(card):
         selected = (card or {}).get("selected") or {}
-        event = selected.get("main") or (selected.get("live") or selected.get("upcoming") or [{}])[0]
+        event = _sidebar_main(selected)
         if SportsDashboard._lol_card_key(card) == "VCT":
             return event_ranking.vct_tier((event or {}).get("league_slug"), (event or {}).get("block"))
         return event_ranking.esports_tier("lol", SportsDashboard._lol_card_key(card), (event or {}).get("block"))
@@ -1116,6 +1191,9 @@ class EsportsMixin:
         if card and card.get("status") == "RECENT" and "NO KEY" not in state and "STALE" not in state:
             if bo3_card.get("status") not in {"LIVE", "NEXT"} or not bo3_card.get("window_active", True):
                 return card, source_state
+            if bo3_card.get("status") == "NEXT" and is_recent_result(card.get("main") or {}, now):
+                if _fixture_rank(bo3_card.get("main"), now) >= 2 or cs2_display_card(card, now)["status"] == "NEXT":
+                    return card, source_state
         return bo3_card, bo3_state
 
     def _load_pandascore_cs2_fixed_card(
@@ -2608,7 +2686,7 @@ class EsportsMixin:
 
     @staticmethod
     def _select_valve_esports(cards, now):
-        cards = [card for card in cards or [] if card and card.get("main")]
+        cards = [cs2_display_card(card, now) for card in cards or [] if card and card.get("main")]
         pool = sorted(
             [
                 card
@@ -3025,13 +3103,12 @@ class EsportsMixin:
     def _lol_schedule_dir(self):
         return self._sports_dashboard_cache_dir()
 
-    def _lol_schedule_payload(self, url, timezone_info, now):
-        """A league's schedule as the provider answers it, kept between renders.
+    def _lol_schedule_payload(self, url, timezone_info, now, *, schedule_only=False):
+        """Return the schedule and whether it is fresh enough to infer a live match.
 
-        Every region of the page is drawn by its own worker and each asked for the same four
-        schedules again. An answer is kept three minutes while one of its matches is near (from
-        three hours before its start to six hours after, or marked live) and half an hour
-        otherwise; when the provider fails, the kept answer serves for up to a day."""
+        VCT relies entirely on this schedule for scores. Cache it for only a
+        minute during play. Other leagues have a separate live endpoint.
+        """
         path = self._lol_schedule_dir() / f"lol_schedule_{hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]}.json"
         cache = self._read_json_file(path)
         cache = cache if isinstance(cache, dict) and cache.get("url") == url else {}
@@ -3047,12 +3124,16 @@ class EsportsMixin:
             except Exception:  # noqa: BLE001 - an answer that no longer parses is asked for again.
                 events = None
             if events is not None:
-                near = self._should_poll_lpl_live_endpoint(events, now) or any(
+                in_match_window = self._should_poll_lpl_live_endpoint(events, now)
+                near = in_match_window or any(
                     isinstance(event.get("start"), datetime)
                     and event["start"] - LOL_SCHEDULE_NEAR_BEFORE <= now <= event["start"] + LOL_SCHEDULE_NEAR_AFTER
                     for event in events)
-                if age <= (LOL_SCHEDULE_NEAR_SECONDS if near else LOL_SCHEDULE_IDLE_SECONDS):
-                    return payload
+                ttl = LOL_SCHEDULE_NEAR_SECONDS if near else LOL_SCHEDULE_IDLE_SECONDS
+                if schedule_only and in_match_window:
+                    ttl = 60
+                if age < ttl:
+                    return payload, True
         try:
             response = get_http_session().get(
                 url, headers={"x-api-key": LOLESPORTS_API_KEY, "Accept": "application/json"}, timeout=25)
@@ -3063,14 +3144,14 @@ class EsportsMixin:
         except Exception as exc:
             if age is not None and 0 <= age <= LOL_SCHEDULE_KEPT_SECONDS:
                 logger.warning("LoL Esports schedule unavailable, drawing the kept one: %s", type(exc).__name__)
-                return payload
+                return payload, False
             raise
         if isinstance(fresh, dict):
             try:
                 self._write_json_file(path, {"url": url, "fetched_at": now_utc.isoformat(), "payload": fresh})
             except (OSError, TypeError, ValueError) as exc:
                 logger.warning("Failed to keep a LoL Esports schedule: %s", exc)
-        return fresh
+        return fresh, True
 
     def _fetch_lol_esports_events(self, settings, timezone_info, league_setting_key, default_league_id, league_key,
                                   force_live_endpoint=False, now=None, schedule_url=LOLESPORTS_SCHEDULE_URL,
@@ -3078,7 +3159,11 @@ class EsportsMixin:
         league_id = str((settings.get(league_setting_key) if league_setting_key else None) or default_league_id).strip()
         url = schedule_url.format(league_id=league_id)
         now = now if isinstance(now, datetime) else datetime.now(timezone_info)
-        events = self._parse_lpl_events(self._lol_schedule_payload(url, timezone_info, now), timezone_info)
+        payload, fresh = self._lol_schedule_payload(url, timezone_info, now, schedule_only=not poll_live)
+        events = self._parse_lpl_events(payload, timezone_info)
+        if not fresh:
+            for event in events:
+                event["feed_fresh"] = False
         live_endpoint_key = {
             "LPL": "lplLiveEndpointEnabled",
             "LCK": "lckLiveEndpointEnabled",
@@ -3090,6 +3175,8 @@ class EsportsMixin:
         if self._bool_setting(settings, live_endpoint_key, True) and should_poll_live:
             try:
                 live_events = self._fetch_lpl_live_events(settings, timezone_info)
+                for event in live_events:
+                    event["feed_fresh"] = True
                 events = self._merge_lpl_live_events(events, live_events, league_id)
             except Exception as exc:
                 logger.warning("%s live endpoint fetch failed: %s", league_key, exc)
@@ -3511,11 +3598,14 @@ class EsportsMixin:
                 and event["start"] >= now
             )
         ]
+        upcoming.sort(key=lambda event: (_has_pending_team(event), event["start"]))
         recent = sorted(
             [
                 event for event in events
                 if not SportsDashboard._is_lpl_live_event(event, now)
                 and event["start"] < now
+                and not _has_pending_team(event)
+                and (event.get("feed_fresh", True) or event.get("state") == "completed")
             ],
             key=lambda item: item["start"],
             reverse=True,
@@ -3625,9 +3715,11 @@ class EsportsMixin:
     @staticmethod
     def _is_lpl_live_event(event, now=None):
         event = event or {}
+        if not event.get("feed_fresh", True):
+            return False
         if str(event.get("state") or "").strip().lower() in LPL_LIVE_STATES:
             return True
-        if now is None:
+        if now is None or _has_pending_team(event):
             return False
         start = event.get("start")
         if not isinstance(start, datetime):
@@ -3716,6 +3808,14 @@ class EsportsMixin:
                     "live_until": live_until.astimezone(timezone.utc).isoformat() if live_until else None,
                 }
             )
+        elif (selected or {}).get("upcoming"):
+            upcoming = selected["upcoming"][0]
+            if _fixture_rank(upcoming, now) < 2 and self._sports_source_state_provenance(source_state) in {
+                SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE,
+            }:
+                start = upcoming["start"].astimezone(timezone.utc)
+                payload["refresh_from"] = (start - LPL_LIVE_PREGAME_WINDOW).isoformat()
+                payload["refresh_until"] = (start + LPL_LIVE_PREGAME_WINDOW).isoformat()
         try:
             path = {
                 "LCK": self._lck_live_state_path,

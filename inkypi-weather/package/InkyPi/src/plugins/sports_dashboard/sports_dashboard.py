@@ -238,7 +238,15 @@ class SportsDashboard(
             return self._bool_setting(settings, "clubFootballLiveRefreshEnabled", True)
         if source == "offseason_hub":
             return self._bool_setting(settings, "offseasonHubLiveRefreshEnabled", True)
-        if source in {"lpl", "lck", "msi", "worlds"}:
+        if source == "vct":
+            if not self._bool_setting(settings, "vctEnabled", True):
+                return False
+            override = self._lol_esports_sidebar_override(settings)
+            if override and override != "VCT":
+                return False
+            if not override and self._worlds_sidebar_pin_marker_active(current_dt):
+                return False
+        if source in {"lpl", "lck", "msi", "worlds", "vct"}:
             return self._bool_setting(settings, "lplLiveRefreshEnabled", True)
         if source == "valve_esports":
             if not self._bool_setting(settings, "valveEsportsEnabled", True):
@@ -319,7 +327,7 @@ class SportsDashboard(
             )
         if source == "offseason_hub":
             return self._int_setting(settings, "offseasonHubLiveRefreshIntervalSeconds", 60, 60, 900)
-        if source in {"lpl", "lck", "msi", "worlds"}:
+        if source in {"lpl", "lck", "msi", "worlds", "vct"}:
             return self._int_setting(settings, "lplLiveRefreshIntervalSeconds", 60, 60, 900)
         if source == "valve_esports":
             return self._int_setting(

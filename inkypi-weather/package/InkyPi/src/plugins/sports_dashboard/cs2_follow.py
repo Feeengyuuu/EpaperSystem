@@ -9,7 +9,7 @@ import time
 
 from runtime.refresh_contracts import TaskContext
 from utils.http_client import HttpClient, create_single_attempt_http_client
-from .cs2_cards import apply_event_schedule, followed_names, parse_cs2_card, utc_datetime
+from .cs2_cards import apply_event_schedule, configured_teams, display_card, followed_names, parse_cs2_card, utc_datetime
 from .cs2_branding import enrich_event_branding
 from .cs2_team_logos import enrich_team_logos
 
@@ -213,16 +213,26 @@ def load_cs2_follow_card(plugin, settings, device_config, tz, now, *, session, g
     schedule_ttl = plugin._int_setting(settings, "pandaScoreCs2ScheduleCacheSeconds", 900, 300, 3600)
     live_ttl = plugin._int_setting(settings, "pandaScoreCs2CacheSeconds", 180, 60, 900)
     ttls = dict.fromkeys(FEEDS, schedule_ttl)
-    previous = parse_cs2_card(_merge_snapshots(snapshots, ttls, now), tz, now, settings, game_logo_path=game_logo_path)
+
+    def select_card(feed_ttls):
+        return parse_cs2_card(
+            _merge_snapshots(snapshots, feed_ttls, now), tz, now, settings,
+            game_logo_path=game_logo_path, allow_open_matches=True,
+        )
+
+    previous = display_card(apply_event_schedule(select_card(ttls), schedule, tz, now, schedule_ttl), now)
     near_match = previous and (
         previous["status"] == "LIVE"
         or (previous["status"] == "NEXT" and previous["main"]["start"] <= now + timedelta(minutes=30))
     )
     if near_match:
         ttls["running"] = live_ttl
+    elif not configured_teams(settings):
+        # Discover unscheduled starts without re-fetching every schedule page.
+        ttls["running"] = min(schedule_ttl, 300)
     # Theme-only redraws and cache-only workers never reach PandaScore or HLTV.
     if plugin._provider_cache_only(settings):
-        card = parse_cs2_card(_merge_snapshots(snapshots, ttls, now), tz, now, settings, game_logo_path=game_logo_path)
+        card = select_card(ttls)
         card = apply_event_schedule(card, schedule, tz, now, schedule_ttl)
         current_schedule = schedule if card and schedule.get("event_id") == card["event_id"] else {}
         source = _state(card, {**snapshots, "event_schedule": current_schedule}, set())
@@ -230,9 +240,7 @@ def load_cs2_follow_card(plugin, settings, device_config, tz, now, *, session, g
         return enrich_team_logos(plugin, card, settings, now, session, allow_network=False), source
     api_key = plugin._pandascore_api_key(device_config)
     if not api_key:
-        card = parse_cs2_card(
-            _merge_snapshots(snapshots, dict.fromkeys(FEEDS, 0), now), tz, now, settings, game_logo_path=game_logo_path
-        )
+        card = select_card(dict.fromkeys(FEEDS, 0))
         if card:
             apply_event_schedule(card, schedule, tz, now, 0)
             card.update(source_state="PANDASCORE STALE NO KEY", polling_blocked=True, polling_failure_kind="AUTH")
@@ -281,7 +289,7 @@ def load_cs2_follow_card(plugin, settings, device_config, tz, now, *, session, g
             if kind in {"AUTH", "LIMIT"}:
                 global_retry = retry
                 break
-    card = parse_cs2_card(_merge_snapshots(snapshots, ttls, now), tz, now, settings, game_logo_path=game_logo_path)
+    card = select_card(ttls)
     schedule, global_retry, schedule_changed = _refresh_event_schedule(
         plugin,
         card,

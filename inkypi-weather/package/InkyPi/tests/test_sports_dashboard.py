@@ -18828,6 +18828,87 @@ def test_right_sidebar_gives_a_close_runner_up_the_next_display():
     assert second["choice"]["league_key"] == "LCK"
 
 
+def test_esports_sidebar_prefers_confirmed_imminent_matches_even_after_rotation():
+    now = datetime(2026, 12, 21, 13, tzinfo=timezone.utc)
+    placeholder = dict(team_a="TBD", team_b="TBA", source_match_id="final", state="unstarted",
+                       start=now + timedelta(minutes=5), league_slug="champions", block="Finals")
+    regional = dict(team_a="A", team_b="B", start=now + timedelta(hours=2), state="unstarted")
+    vct = SportsDashboard._select_lck_events([placeholder, regional], now)
+    assert vct["main"] is regional
+    assert vct["upcoming"] == [regional, placeholder]
+    assert not SportsDashboard._is_lpl_live_event(placeholder, now + timedelta(minutes=6))
+
+    soon = dict(regional, start=now + timedelta(minutes=20))
+    cards = [
+        {"league_key": "LPL", "selected": SportsDashboard._select_lpl_events([soon], now)},
+        {"league_key": "VCT", "selected": vct},
+    ]
+    ti = dict(series="TI", status="NEXT", window_active=True, main=regional, upcoming=[regional])
+    choice = SportsDashboard._select_right_esports_sidebar(
+        cards, {"cards": [ti]}, "DOTA2 LIVE", now, recent_shown=[("LPL",)],
+    )
+    assert choice["choice"]["league_key"] == "LPL"
+
+
+@pytest.mark.parametrize("age,source,score,expected", [
+    (2, "PANDASCORE CACHE", (2, 1), "valve"),
+    (25, "PANDASCORE LIVE", (2, 1), "lol"),
+    (2, "PANDASCORE STALE", (2, 1), "lol"),
+    (2, "PANDASCORE LIVE", (0, 0), "lol"),
+])
+def test_esports_sidebar_recent_cs2_result_vs_distant_vct_placeholder(age, source, score, expected):
+    now = datetime(2026, 12, 21, 13, tzinfo=timezone.utc)
+    slot = dict(team_a="TBD", team_b="TBD", source_match_id="1", state="unstarted",
+                start=now + timedelta(days=24))
+    vct = {"league_key": "VCT", "selected": SportsDashboard._select_lck_events([slot], now)}
+    result = dict(team_a="A", team_b="B", state="completed", start=now - timedelta(hours=age),
+                  feed_fresh=True, best_of=3, wins_a=score[0], wins_b=score[1])
+    cs2 = dict(series="CS", status="RECENT", auto_follow=True, window_active=False, main=result, recent=[result])
+    valve = SportsDashboard._select_valve_esports([cs2], now)
+    choice = SportsDashboard._select_right_esports_sidebar([vct], valve, source, now)
+    assert choice["kind"] == expected
+    if expected == "valve":
+        assert choice["selected"]["primary"]["main"] == result
+        assert valve["primary"] is None
+
+
+def test_esports_recent_riot_result_only_yields_to_a_near_confirmed_fixture():
+    now = datetime(2026, 12, 21, 13, tzinfo=timezone.utc)
+    result = dict(team_a="A", team_b="B", state="completed", start=now - timedelta(hours=4),
+                  best_of=3, wins_a=2, wins_b=0)
+    slot = dict(team_a="TBD", team_b="TBD", source_match_id="1", state="unstarted",
+                start=now + timedelta(days=24))
+    vct = {"league_key": "VCT", "selected": SportsDashboard._select_lck_events([result, slot], now),
+           "source_state": "VCT LIVE DATA"}
+    choice = SportsDashboard._select_right_esports_sidebar([vct], None, "", now)
+    selected = choice["choice"]["selected"]
+    assert selected["main"] is result and not selected["upcoming"] and not selected["recent"]
+    assert vct["selected"]["main"] is slot
+    soon = dict(slot, team_a="C", team_b="D", start=now + timedelta(hours=8))
+    cs2 = dict(series="CS", status="NEXT", window_active=True, main=soon, upcoming=[soon])
+    choice = SportsDashboard._select_right_esports_sidebar([vct], {"cards": [cs2]}, "PANDASCORE LIVE", now)
+    assert choice["kind"] == "valve"
+
+
+def test_riot_schedule_wakes_at_pregame_without_declaring_a_match_live(tmp_path):
+    plugin = _plugin()
+    plugin._sports_dashboard_cache_dir = lambda: tmp_path
+    now = datetime(2026, 12, 21, 13, tzinfo=timezone.utc)
+    start = now + timedelta(hours=3)
+    event = dict(start=start, team_a="A", team_b="B", state="unstarted")
+
+    def write():
+        plugin._write_lol_live_state({"upcoming": [event]}, now, "VCT LIVE DATA", league_key="VCT")
+        return plugin._read_json_file(plugin._vct_live_state_path())
+
+    state = write()
+    assert not state["has_live"]
+    assert datetime.fromisoformat(state["refresh_from"]) == start - timedelta(minutes=30)
+    assert datetime.fromisoformat(state["refresh_until"]) == start + timedelta(minutes=30)
+    event.update(team_b="TBD")
+    assert not write().get("refresh_from")
+
+
 def test_club_odds_read_as_normalised_win_probabilities():
     event = {"odds": {"team_a": "1.87", "draw": "3.90", "team_b": "3.80"}}
 

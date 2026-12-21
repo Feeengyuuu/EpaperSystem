@@ -159,6 +159,33 @@ def test_live_vct_keeps_its_own_live_state(tmp_path):
     assert not (tmp_path / "lpl_live_state.json").exists()
 
 
+def test_vct_alone_schedules_refresh_until_its_live_state_expires(tmp_path):
+    plugin = _plugin()
+    plugin._sports_dashboard_cache_dir = lambda: tmp_path
+    live = _vct_match("l", NOW, "inprogress", "vct_emea", "Finals", (1, 0))
+    plugin._write_lol_live_state({"live": [live]}, NOW, "VCT LIVE DATA", league_key="VCT")
+
+    assert plugin.wants_background_live_refresh({}, NOW)
+    assert plugin.get_live_refresh_state({"lplLiveRefreshIntervalSeconds": "120"}, NOW) == {
+        "active": True,
+        "interval_seconds": 120,
+    }
+    assert plugin.get_live_refresh_state({}, NOW + timedelta(hours=7)) is None
+    for settings in (
+        {"vctEnabled": "false"},
+        {"lplLiveRefreshEnabled": "false"},
+        {"lolEsportsSidebarOverride": "LCK"},
+    ):
+        assert not plugin.wants_background_live_refresh(settings, NOW)
+
+    plugin._write_lol_live_state(
+        {}, NOW, "WORLDS LIVE DATA", league_key="WORLDS", sidebar_pinned_until=NOW + timedelta(minutes=15)
+    )
+    assert plugin.get_live_refresh_state({}, NOW) is None
+    assert plugin.wants_background_live_refresh({"lolEsportsSidebarOverride": "VCT"}, NOW)
+    assert plugin.get_live_refresh_state({}, NOW + timedelta(minutes=16)) is not None
+
+
 def test_the_sidebar_override_can_force_vct():
     assert SportsDashboard._lol_esports_sidebar_override({"lolEsportsSidebarOverride": "vct"}) == "VCT"
 
@@ -285,12 +312,44 @@ def test_a_league_schedule_is_kept_between_renders_and_serves_when_the_provider_
     monkeypatch.setattr(sports_dashboard_module, "get_http_session", lambda: FakeSession())
     now = datetime.now(timezone.utc)
 
-    first = plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now)
-    assert plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(seconds=60)) == first
+    url = "https://example.test/schedule"
+    first, fresh = plugin._lol_schedule_payload(url, timezone.utc, now)
+    assert fresh
+    assert plugin._lol_schedule_payload(url, timezone.utc, now + timedelta(seconds=60)) == (first, True)
     assert len(calls) == 1
     # Past its life it is asked for again; a provider that fails leaves the kept answer in use.
     failing.append(True)
-    assert plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(hours=2)) == first
+    assert plugin._lol_schedule_payload(url, timezone.utc, now + timedelta(hours=2)) == (first, False)
     assert len(calls) == 2
     with pytest.raises(ConnectionError):
         plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(days=2))
+
+
+def test_vct_refreshes_live_schedule_and_does_not_replay_an_outage_as_live(monkeypatch, tmp_path):
+    plugin = _plugin()
+    plugin._sports_dashboard_cache_dir = lambda: tmp_path
+    calls = []
+
+    class FakeSession:
+        def get(self, url, headers=None, timeout=None):
+            calls.append(url)
+            if len(calls) > 1:
+                raise ConnectionError("down")
+            payload = _schedule()
+            payload["data"]["schedule"]["events"][1].update(
+                state="inProgress", startTime=NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
+            return _FakeResponse(payload)
+
+    monkeypatch.setattr(sports_dashboard_module, "get_http_session", lambda: FakeSession())
+
+    def load(seconds):
+        now = NOW + timedelta(seconds=seconds)
+        events = plugin._fetch_lol_esports_events({}, timezone.utc, None, "123", "VCT", now=now, poll_live=False)
+        return SportsDashboard._select_lck_events(events, now)
+
+    assert load(0)["live"] and load(59)["live"]
+    assert len(calls) == 1
+    selected = load(60)
+    assert len(calls) == 2 and not selected["live"]
+    assert all(event["state"] == "completed" for event in selected["recent"])

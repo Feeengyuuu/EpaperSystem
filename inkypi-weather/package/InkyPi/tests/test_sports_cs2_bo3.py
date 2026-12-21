@@ -202,6 +202,17 @@ def test_bo3_steps_in_only_when_pandascore_has_nothing_fresh_to_show(monkeypatch
     assert plugin._cs2_with_bo3_fallback(None, "PANDASCORE NO KEY", {"cs2Bo3Enabled": False}, timezone.utc, NOW)[0] is None
 
 
+def test_a_distant_bo3_announcement_does_not_hide_a_verified_result(monkeypatch):
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    result = dict(state="completed", feed_fresh=True, start=NOW - timedelta(hours=3), wins_a=2, wins_b=1)
+    primary = dict(status="RECENT", main=result)
+    other = dict(status="NEXT", main={"start": NOW + timedelta(days=7)})
+    monkeypatch.setattr(cs2_bo3, "load_bo3_cs2_card", lambda *_args, **_kwargs: (other, "BO3 LIVE"))
+    assert plugin._cs2_with_bo3_fallback(primary, "PANDASCORE LIVE", {}, timezone.utc, NOW)[0] is primary
+    other["main"]["start"] = NOW + timedelta(hours=2)
+    assert plugin._cs2_with_bo3_fallback(primary, "PANDASCORE LIVE", {}, timezone.utc, NOW)[0] is other
+
+
 def test_a_recent_pandascore_result_stays_when_bo3_has_only_results_too(monkeypatch):
     plugin = SportsDashboard({"id": "sports_dashboard"})
     monkeypatch.setattr(cs2_bo3, "load_bo3_cs2_card", lambda *_args, **_kwargs: ({"status": "RECENT"}, "BO3 CACHE"))

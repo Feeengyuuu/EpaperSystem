@@ -57,8 +57,12 @@ def normalized_name(value):
     return "".join(c for c in str(value or "").casefold() if c.isalnum())
 
 
+def configured_teams(settings):
+    return str((settings or {}).get("pandaScoreCs2FollowedTeams") or "").strip()
+
+
 def followed_names(settings):
-    configured = str((settings or {}).get("pandaScoreCs2FollowedTeams") or "").strip()
+    configured = configured_teams(settings)
     names = re.split(r"[,;\n]+", configured)[:64] if configured else FOLLOWED_TEAMS
     return {normalized_name(name[:80]) for name in names if normalized_name(name)}
 
@@ -200,6 +204,7 @@ def _event(item, tz, now, settings):
         "series": "CS",
         "match_id": match_id,
         "start": start.astimezone(tz),
+        "end": end.astimezone(tz) if end else None,
         "state": state,
         "stage": str(_mapping(item.get("tournament")).get("name") or "Main Event")[:80],
         "tournament_id": str(_mapping(item.get("tournament")).get("id") or ""),
@@ -242,17 +247,56 @@ def _set_display_window(card, tz, now):
     return card
 
 
-def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path=""):
-    """Discover a followed-team event, then keep its own matches together."""
-    if not isinstance(payload, list):
-        return None
-    now = utc_datetime(now) or datetime.now(timezone.utc)
-    events_by_id = {}
-    for item in payload:
-        event = _event(item, tz, now, settings or {})
-        if event and event["match_id"] not in events_by_id:
-            events_by_id[event["match_id"]] = event
-    events = list(events_by_id.values())
+def is_recent_result(event, now):
+    """Only completed, scored matches from the last day qualify for the result fallback."""
+    if not event or event.get("state") != "completed" or not event.get("feed_fresh"):
+        return False
+    now = utc_datetime(now)
+    finished = utc_datetime(event.get("end") or event.get("start"))
+    if not now or not finished or not timedelta(0) <= now - finished <= timedelta(days=1):
+        return False
+    a, b = _integer(event.get("wins_a")), _integer(event.get("wins_b"))
+    if a is None or b is None or min(a, b) < 0 or a == b:
+        return False
+    best_of = _integer(event.get("best_of"))
+    return not best_of or max(a, b) == best_of // 2 + 1
+
+
+def _plausible_live(event, item, now):
+    # The running endpoint can keep returning abandoned fixtures even after a fresh fetch.
+    if event["feed"] not in {"", "running"} or event["end"] or item.get("winner_id"):
+        return False
+    wins = max(event["wins_a"] or 0, event["wins_b"] or 0)
+    if event["best_of"] and wins > event["best_of"] // 2:
+        return False
+    return timedelta(0) <= now - event["start"] <= timedelta(hours=6 if wins else 3)
+
+
+def _open_main(events, now):
+    """Prefer a current match, then the closest confirmed fixture, then a scored result."""
+    fresh = [event for event in events if event["feed_fresh"]]
+    live = [event for event in fresh if event["state"] == "inProgress"]
+    if live:
+        return min(live, key=lambda e: (
+            not e["followed_team"], e["tier"] not in {"s", "a"}, -e["start"].timestamp(), e["match_id"],
+        ))
+    horizon = now + timedelta(days=1)
+    upcoming = [event for event in fresh if _is_upcoming(event, now) and event["start"] <= horizon]
+    if upcoming:
+        return min(upcoming, key=lambda e: (e["start"], not e["followed_team"], e["match_id"]))
+    recent = min(
+        (event for event in fresh if is_recent_result(event, now)),
+        key=lambda e: (-(e["end"] or e["start"]).timestamp(), not e["followed_team"], e["match_id"]),
+        default=None,
+    )
+    return recent or min(
+        (event for event in fresh if _is_upcoming(event, now)),
+        key=lambda e: (not e["followed_team"], e["start"], e["match_id"]),
+        default=None,
+    )
+
+
+def _followed_main(events, now):
     candidates = [event for event in events if event["followed_team"]]
     if not candidates:
         return None
@@ -262,7 +306,7 @@ def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path=""):
     # Retain it for polling without letting it hide a later tournament.
     active = [event for event in viable if event["state"] == "inProgress" or _is_upcoming(event, now)]
     phase = {"inProgress": 0, "unstarted": 1, "completed": 2}
-    main = min(
+    return min(
         active or viable,
         key=lambda event: (
             phase[event["state"]],
@@ -270,6 +314,29 @@ def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path=""):
             event["match_id"],
         ),
     )
+
+
+def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path="", allow_open_matches=False):
+    """Discover a CS2 event, then keep its own matches together."""
+    if not isinstance(payload, list):
+        return None
+    now = utc_datetime(now) or datetime.now(timezone.utc)
+    open_matches = allow_open_matches and not configured_teams(settings)
+    events_by_id = {}
+    for item in payload:
+        event = _event(item, tz, now, settings or {})
+        if not event or event["match_id"] in events_by_id:
+            continue
+        if open_matches and event["state"] == "inProgress" and not _plausible_live(event, item, now):
+            continue
+        events_by_id[event["match_id"]] = event
+    events = list(events_by_id.values())
+    main = _open_main(events, now) if open_matches else None
+    # Keep overdue and stale followed matches available to existing polling/retry logic.
+    if not main:
+        main = _followed_main(events, now)
+    if not main:
+        return None
     same_event = [
         event for event in events if event["event_id"] == main["event_id"] and event["feed_fresh"] == main["feed_fresh"]
     ]
@@ -306,8 +373,26 @@ def parse_cs2_card(payload, tz, now, settings=None, *, game_logo_path=""):
         "source_state": "PANDASCORE DATA",
         "order": 0,
         "auto_follow": True,
+        "open_matches": open_matches,
     }
     return _set_display_window(card, tz, now)
+
+
+def display_card(card, now):
+    """Use the same first confirmed start for display and polling when the series feed is ahead."""
+    if not card or not card.get("open_matches") or card["status"] == "LIVE":
+        return card
+    main = card["main"]
+    upcoming = [event for event in card["upcoming"] if event["feed_fresh"]]
+    if not upcoming or not main["feed_fresh"]:
+        return card
+    if card["status"] == "RECENT" and upcoming[0]["start"] > now + timedelta(days=1):
+        return card
+    if card["status"] == "NEXT":
+        if main["start"] <= upcoming[0]["start"]:
+            return card
+        upcoming.append(main)
+    return dict(card, main=upcoming[0], status="NEXT", upcoming=sorted(upcoming[1:], key=lambda e: e["start"]))
 
 
 def apply_event_schedule(card, snapshot, tz, now, ttl):
