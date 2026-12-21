@@ -157,10 +157,88 @@ def test_real_render_keeps_arbitrary_places_timestamps_and_empty_state_readable(
     bounds = page.info["bay_text_bounds"]
     assert any(text == "出口匝道全封闭" for text, _ in bounds)
     assert any(text == "时间未定" for text, _ in bounds)
-    assert sum(text == "示意" for text, _ in bounds) == 2
+    assert not {"示意", "暂无匹配画面", "镜头暂不可用", "同路向 2 km 内"} & dict(bounds).keys()
+    assert "Union St" in dict(bounds) and "电气施工" in dict(bounds)
     assert all(0 <= box[0] <= box[2] <= 800 and 0 <= box[1] <= box[3] <= 480 for _, box in bounds)
     assert page.size == (800, 480)
     page.close()
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_closures_use_real_access_roads_and_schedule_when_there_is_no_frame(mode):
+    rows = [closure(id="in", place="Alamo", kind="Full", facility="On Ramp", begin="Stone Valley Rd",
+                    end_location="Route 680", route="I-680", work="Highway Construction", direction="South"),
+            closure(id="out", place="Menlo Park", kind="Full", facility="Off Ramp", begin="Route 84",
+                    route="SR-84", end_location="Marsh Road", work="Drainage Work", confirmed=False,
+                    start=(NOW + timedelta(minutes=123)).isoformat())]
+    data = {**payload(rows), "nearby_cameras": {"in": {"status": "no_match"}, "out": {"status": "unavailable"}}}
+    with render_page((800, 480), data, {"themeMode": mode}, NOW) as page:
+        texts = dict(page.info["bay_text_bounds"])
+        assert {"Stone Valley Rd", "Marsh Road", "入口匝道全封闭", "出口匝道全封闭", "公路施工", "排水施工"} <= texts.keys()
+        assert {"距计划结束", "6小时30分", "距计划开始", "2小时03分", "明天", "05:00"} <= texts.keys()
+        assert not {"示意", "暂无匹配画面", "镜头暂不可用"} & texts.keys()
+        assert [m["id"] for m in page.info["bay_map_markers"]] == ["in", "out"]
+
+
+def test_actual_still_keeps_capture_information_and_location_but_stale_road_has_no_countdown():
+    data = payload([closure(id="near", begin="Adeline St", end_location="Union St"),
+                    closure(id="old", place="Alamo", route="I-680")])
+    data["roads"]["state"] = "stale_cache"
+    with Image.new("RGB", (320, 200), "#267948") as frame:
+        data["nearby_cameras"] = {"near": {"image": frame, "status": "available", "stale": True,
+                                           "distance_km": .71, "fetched": (NOW - timedelta(hours=2)).isoformat()}}
+        with render_page((800, 480), data, {}, NOW) as page:
+            texts = dict(page.info["bay_text_bounds"])
+            assert any("Adeline St" in text and "Union St" in text for text in texts)
+            assert any("缓存" in text and "0.71 km" in text for text in texts)
+            assert any("09/29 20:30" in text for text in texts)
+            assert "待确认" in texts and not any("距计划" in text for text in texts)
+            index = next(i for i, marker in enumerate(page.info["bay_map_markers"]) if marker["id"] == "near")
+            assert page.getpixel((411, 183 + 113 * index)) == (38, 121, 72)
+
+
+def test_indefinite_bridge_flooding_is_not_construction_and_has_no_fake_reopening_time():
+    data = payload([closure(facility="Toll Bridge", work="Flooding", kind="Full", indefinite=True,
+                            end_location="Frontage Road", confirmed=False)])
+    with render_page((800, 480), data, {}, NOW) as page:
+        texts = dict(page.info["bay_text_bounds"])
+        assert {"收费桥全封闭", "道路积水", "时间未定", "时段内待核实", "至 Frontage Road"} <= texts.keys()
+        assert not {"管制中", "施工中", "距计划结束", "实时发车"} & texts.keys()
+
+
+def test_next_tide_is_first_across_midnight_and_missing_tides_are_last():
+    data = payload()
+    with render_page((800, 480), data, {}, NOW) as page:
+        texts = dict(page.info["bay_text_bounds"])
+        assert texts["下次低潮"][0] < texts["下次高潮"][0]
+        assert texts["今天"][0] < texts["明天"][0]
+    data["tides"]["data"]["extremes"] = [
+        row for row in data["tides"]["data"]["extremes"] if row["type"] == "H"]
+    with render_page((800, 480), data, {}, NOW) as page:
+        texts = dict(page.info["bay_text_bounds"])
+        assert texts["下次高潮"][0] < texts["下次低潮"][0] <= texts["暂无预测"][0]
+
+
+def test_countdown_uses_elapsed_minutes_over_dst_and_does_not_round_near_events_to_zero():
+    from datetime import datetime
+
+    from plugins.bay_commute.road_details import time_to_change
+    from plugins.bay_commute.sources import PACIFIC
+
+    first = datetime(2026, 11, 1, 1, 30, tzinfo=PACIFIC, fold=0)
+    second = first.replace(fold=1)
+    assert time_to_change("planned", second, None, first) == ("距计划开始", "1小时")
+    assert time_to_change("active", NOW, NOW + timedelta(seconds=1), NOW) == ("距计划结束", "1分钟")
+
+
+@pytest.mark.parametrize("state, label", [("unavailable", "数据暂缺"), ("live", "暂无班次")])
+def test_bart_no_data_is_distinct_from_an_empty_departure_board(state, label):
+    data = payload([closure(place="Redwood City", direction="North / South", route="SR-84")])
+    data["bart"] = {"state": state, "data": {"station": "Rockridge", "lines": []}}
+    with render_page((800, 480), data, {}, NOW) as page:
+        texts = dict(page.info["bay_text_bounds"])
+        assert ({"数据暂缺", "暂无班次", "实时发车"} & texts.keys()) == {label}
+        assert "Redwood City" in texts and texts["Redwood City"][2] < texts["NORTH"][0]
 
 
 def test_closure_camera_files_are_kept_beside_the_page_cache_not_inside_it(tmp_path, monkeypatch):

@@ -630,7 +630,8 @@ def test_stale_closures_show_source_time_and_never_claim_live_work(plugin, monke
         x0, y0, x1, y1 = drawn[title]
         assert "09/29 18:30" in title and "4 小时前" in title
         assert 223 <= x0 < x1 <= 483 and 75 <= y0 < y1 <= 103
-        assert "待确认" in drawn and not {"施工中", "计划时段中", "即将开始"} & drawn.keys()
+        assert "待确认" in drawn and not {"管制中", "时段内待核实", "待开始", "距计划结束", "距计划开始"} & drawn.keys()
+        assert not any(text.startswith("确认管制 ") for text in drawn)
         assert any("NOAA 预测" in text for text in drawn)
 
 
@@ -913,6 +914,8 @@ def test_bart_trains_take_the_widest_cars_the_tightest_row_allows(monkeypatch):
     # clear of the next row; its stripe keeps 4 px.
     busy = {"state": "live", "data": {"time": NOW.isoformat(), "advisories": sources.parse_bart_advisories(BSA_DELAY),
                                       "elevators": sources.parse_bart_elevators(ELEVATORS_OUT), "trains": 56}}
+    # An exception keeps the notice in its original, two-line layout.
+    busy["data"]["advisories"][0]["text"] += " Except holidays."
     image, rows = bart_rows_page(monkeypatch, [
         bart_etd("Millbrae", "RED", "#ff0000", (4, 25, 45), 5),
         bart_etd("Antioch", "YELLOW", "#ffff33", (9, 29, 49), 9),
@@ -1101,7 +1104,7 @@ def test_the_header_shows_a_travel_time_sign_and_the_readout_the_measured_water(
     assert {"MILPITAS", "17 MIN", "南向", "实测此刻", "4.6 ft", "+1.1 ft 高于预测"} <= texts
     # The advisory is led by its glyph now, not a lettered chip.
     assert not {"延误", "电梯", "单车"} & texts and "在线 56 列 ·" in texts
-    assert any(text.startswith("Expect 30-min delays") for text in texts)
+    assert "周日–周四 21时起 MLBR/SFO/DALY 预计延误30分" in texts
     plain = render_page((800, 480), {**payload, "sign": None, "water": None, "bart_status": {"state": "unavailable"}},
                         {"_inkypi_theme": {"mode": "night"}}, NOW)
     assert signed.crop(SIGN_BOX).getcolors(4096) and len(signed.crop(SIGN_BOX).getcolors(4096)) > 2

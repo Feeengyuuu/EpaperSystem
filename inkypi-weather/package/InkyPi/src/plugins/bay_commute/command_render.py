@@ -11,9 +11,11 @@ from PIL import Image, ImageColor, ImageDraw, ImageOps
 
 from utils.app_utils import get_base_ui_font
 from utils.fonts import load_font
+from .bart_advisory import compact_delay
 from .map_view import draw_marker, render_map, source_logo
-from .render import ASSETS, DIRECTIONS, FACILITIES, KINDS, draw_water, paste_sticker, source_label, tide_now
-from .direction_plaques import draw_direction
+from .render import ASSETS, DIRECTIONS, draw_water, paste_sticker, source_label, tide_now
+from .direction_plaques import cardinal_directions, draw_direction
+from .road_details import local_date, location, restriction, time_to_change, work_label
 from .sierra import RANK as SIERRA_RANK, in_season
 from .sources import (
     BART_LATE_SECONDS, COMPASS, PACIFIC, coming_trains, local_now, next_tides, parse_time, rank_roads, road_state,
@@ -198,7 +200,7 @@ class Page:
     def shield(self, route, x, y):
         # File names are an explicit list, never provider-controlled paths.
         if route not in {"I-680", "I-880", "SR-84"}:
-            self.text((x, y + 10), route, 12, role="number", width=43)
+            self.text((x, y + 10), route, 12, role="number", width=39, min_size=9)
             return
         with Image.open(ASSETS / f"{route}.png") as source:
             art = ImageOps.contain(source.convert("RGBA"), (36, 40), Image.Resampling.LANCZOS)
@@ -436,59 +438,130 @@ def section_titles(page):
         art.close()
 
 
-def _place_title(page, row, y):
+def _place_title(page, row, y, right):
     title = str(row.get("place") or row.get("begin") or "道路位置未报")
     mark = PLACE_MARKS.get(title.casefold())
-    reserved = 41 if mark and mark[1] == 31 else 27 if mark else 0
-    width = page.text((276, y + 1), title, 18, role="road", width=184 - reserved, min_size=13)
+    if mark and page.draw.textlength(title, font=font(14, "road")) + mark[1] + 6 > right - 269:
+        mark = None
+    reserved = mark[1] + 6 if mark else 0
+    room = right - 269 - reserved
+    # Two direction plaques leave little space. Try the compact Latin face
+    # before cutting the city name off (e.g. Redwood City).
+    compact = page.draw.textlength(title, font=font(12, "road")) > room
+    width = page.text((269, y + (3 if compact else 1)), title, 15 if compact else 17,
+                      role="number" if compact else "road", width=room, min_size=12)
     if mark:
         filename, max_width, county = mark
         with Image.open(ASSETS / "places" / filename) as source:
             art = source.convert("RGBA")
             if art.getbbox():
                 art = art.crop(art.getbbox())
-            art = ImageOps.contain(art, (max_width, 18), Image.Resampling.LANCZOS)
-        x = round(276 + width + 7)
-        page.image.paste(art, (x, y + 2), art)
-        if county:
-            page.text((x + art.width + 4, y + 8), county, 8, "muted", role="number", bold=False,
-                      width=max(0, 460 - x - art.width - 4))
+            art = ImageOps.contain(art, (max_width, 17), Image.Resampling.LANCZOS)
+        x = round(269 + width + 6)
+        page.image.paste(art, (x, y + 1), art)
+        if county and page.draw.textlength(county, font=font(8, "number", False)) <= right - x - art.width - 4:
+            page.text((x + art.width + 4, y + 6), county, 8, "muted", role="number", bold=False)
         art.close()
 
 
-def _camera(page, index, row, entries):
-    entry = entries.get(row["id"]) or {}
-    image = entry.get("image")
-    x, y, w, h = 370, 155 + index * 112, 112, 54
-    if image is not None:
-        # Caltrans' bottom caption is replaced by an explicit acquisition timestamp.
-        cropped = image.crop((0, 0, image.width, round(image.height * (1 - 20 / 260))))
-        art = ImageOps.fit(cropped, (w, h), Image.Resampling.LANCZOS)
-        cropped.close()
-        page.image.paste(art, (x, y))
-        art.close()
-        distance = entry.get("distance_km", 0)
+# The same space holds either a nearby still or the next planned change.
+DETAIL_LEFT, DETAIL_RIGHT = 373, 485
+
+
+def _camera(page, entry, top):
+    image = entry["image"]
+    x, w, h = DETAIL_LEFT, DETAIL_RIGHT - DETAIL_LEFT, 46
+    # The provider's caption can refer to the camera, not the closure.
+    with image.crop((0, 0, image.width, round(image.height * (1 - 20 / 260)))) as crop:
+        with ImageOps.fit(crop, (w, h), Image.Resampling.LANCZOS) as art:
+            page.image.paste(art, (x, top))
+    distance = entry.get("distance_km")
+    tag = "附近实景"
+    if distance is not None:
         tag = f"附近 {distance * 1000:.0f} m" if distance < .1 else f"附近 {distance:.2f} km"
-        if entry.get("stale"):
-            tag = "缓存 · " + tag
-        tw = page.draw.textlength(tag, font=font(8, bold=False))
-        page.draw.rectangle((x + 1, y + 1, min(x + w - 2, x + tw + 7), y + 12), fill="#152839")
-        page.text((x + 4, y + 2), tag, 8, "#ffffff", bold=False, width=w - 8)
-        stamp = parse_time(entry.get("fetched"))
-        label = "取 " + stamp.astimezone(PACIFIC).strftime("%m/%d %H:%M") if stamp else "获取时间未报"
+    if entry.get("stale"):
+        tag = "缓存 · " + tag
+    tw = page.draw.textlength(tag, font=font(9))
+    page.draw.rectangle((x, top, min(x + w - 1, x + tw + 7), top + 13), fill="#152839")
+    page.text((x + 4, top + 2), tag, 9, "#ffffff", width=w - 8)
+    stamp = parse_time(entry.get("fetched"))
+    label = "获取 " + stamp.astimezone(PACIFIC).strftime("%m/%d %H:%M") if stamp else "获取时间未报"
+    page.text((x + w / 2, top + h + 3), label, 10, "muted", align="center", width=w)
+
+
+def _schedule_detail(page, row, top, state, start, end, now):
+    left, right = DETAIL_LEFT, DETAIL_RIGHT
+    middle = (left + right) / 2
+    colour = "orange" if state == "active" else "blue" if state == "planned" else "muted"
+    tint = page.palette["soft" if state == "active" else "pale"]
+    page.draw.rectangle((left, top, right - 1, top + 60), fill=tint)
+    page.rule((left, top, left, top + 60), colour, 3)
+    change = time_to_change(state, start, end, now)
+    if change:
+        label, value = change
+        page.text((middle, top + 4), label, 11, "muted", align="center")
+        page.text((middle, top + 19), value, 18, colour, width=104, min_size=14, align="center")
+        page.text((middle, top + 43), work_label(row), 12, align="center", width=104, min_size=10)
     else:
-        with Image.open(ASSETS / "details/camera-unavailable-illustration.png") as source:
-            art = ImageOps.fit(source.convert("RGB"), (w, h), Image.Resampling.LANCZOS)
-        page.image.paste(art, (x, y))
-        art.close()
-        page.draw.rectangle((x + 1, y + 1, x + 26, y + 13), fill="#152839")
-        page.text((x + 4, y + 2), "示意", 9, "#ffffff", bold=False)
-        page.draw.rectangle((x + 1, y + h - 17, x + w - 2, y + h - 2), fill="#152839")
-        page.text((x + w / 2, y + h - 14), "镜头暂不可用" if entry.get("status") == "unavailable" else "暂无匹配画面",
-                  10, "#ffffff", align="center")
-        label = "同路向 2 km 内"
-    page.draw.rectangle((x, y, x + w - 1, y + h - 1), outline=page.palette["rule"])
-    page.text((x + w, y + 57), label, 9, "muted", align="right", bold=False, width=w)
+        # A cache hit cannot confirm an active restriction. Nor is an
+        # indefinite closure a promise to reopen at the provider's sentinel.
+        page.text((middle, top + 10), work_label(row), 15, colour, width=104, min_size=10, align="center")
+        suffix = "原计划 · 待核实" if state == "unverified" else "未公布结束时间"
+        if state != "unverified" and row.get("end_location") and " – " in location(row):
+            suffix = "至 " + str(row["end_location"])
+        page.text((middle, top + 35), suffix, 11, "muted", align="center", width=103, min_size=10)
+
+
+def _road_card(page, row, index, state, entry, now):
+    y = 111 + index * 113
+    page.shield(row["route"], 226, y)
+    directions = cardinal_directions(row.get("direction"))
+    space = 92 if len(directions) == 2 else 44 if directions else 48
+    _place_title(page, row, y, 456 - space)
+    draw_direction(page, row.get("direction"), right=462, top=y + 1,
+                   interstate=str(row.get("route") or "").startswith("I-"))
+    draw_marker(page.draw, 476, y + 10, index + 1, 9, font(12, "number"))
+    active = state == "active"
+    color = "orange" if active else "blue" if state == "planned" else "muted"
+    label = {"active": "管制中", "scheduled_now": "时段内待核实", "planned": "待开始",
+             "unverified": "待确认"}[state]
+    edge = 485 - round(page.draw.textlength(label, font=font(11))) - 23
+    page.draw.rectangle((edge, y + 23, 484, y + 40), fill=page.palette["soft" if active else "pale"])
+    with draw_icon("active" if active else "scheduled", 14, page.mode) as icon:
+        page.image.paste(icon, (edge + 2, y + 25), icon)
+    page.text((480, y + 26), label, 11, color, align="right")
+    street = location(row)
+    separate_end = row.get("indefinite") and state in {"active", "scheduled_now"} and entry.get("image") is None
+    if separate_end or page.draw.textlength(street, font=font(10)) > edge - 273:
+        street = street.split(" – ")[0]
+    if page.draw.textlength(street, font=font(10)) > edge - 273:
+        street = street.replace(" / ", "/").replace(" County Line", " 县界").replace(" Overcrossing", " 跨线桥")
+        if page.draw.textlength(street, font=font(10)) > edge - 273 and "/" in street:
+            street = street.split("/", 1)[0].strip() or street
+    page.text((269, y + 25), street, 13, "muted", width=edge - 273, min_size=10)
+    symbol = ("entrance_closed" if row.get("facility") == "On Ramp" else
+              "exit_closed" if row.get("facility") == "Off Ramp" else
+              "alternating_traffic" if row.get("kind") == "One-Way Traffic" else
+              "barricade" if row.get("kind") == "Full" else "cone")
+    with draw_icon(symbol, 18, page.mode) as icon:
+        page.image.paste(icon, (226, y + 46), icon)
+    page.text((247, y + 47), restriction(row), 15, width=120, min_size=12)
+    start = parse_time(row.get("start"))
+    end = None if row.get("indefinite") else parse_time(row.get("end"))
+    stale = state == "unverified"
+    for offset, title, stamp in ((69, "原定" if stale else "开始", start), (89, "至" if stale else "预计至", end)):
+        page.text((227, y + offset + 1), title, 11, "muted")
+        if stamp:
+            page.text((284, y + offset + 1), local_date(stamp, now), 11, "muted", align="center")
+            page.text((362, y + offset), stamp.astimezone(PACIFIC).strftime("%H:%M"), 16,
+                      color if (active and offset == 89) or (state == "planned" and offset == 69) else "ink",
+                      role="number", align="right")
+        else:
+            page.text((362, y + offset), "时间未定" if offset == 89 else "未报", 13, align="right")
+    if entry.get("image") is not None:
+        _camera(page, entry, y + 45)
+    else:
+        _schedule_detail(page, row, y + 45, state, start, end, now)
 
 
 def construction_strip(page, box):
@@ -544,7 +617,9 @@ def roads(page, payload, now):
     if stale:
         page.text((16, 437), "仅供参考，请核实最新路况", 12, "ink")
     elif rows:
-        page.text((16, 438), "编号对应右侧道路条目", 10, "muted", bold=False)
+        confirmed = sum(road_state(row, now) == "active" for row in ranked)
+        page.text((16, 437), f"确认管制 {confirmed} 项", 11, "orange" if confirmed else "muted")
+        page.text((216, 437), f"计划 {len(ranked) - confirmed} 项", 11, "blue", align="right")
     if not rows:
         text = ("道路数据暂不可用" if source.get("state") == "unavailable" else
                 "旧记录已隐藏" if source.get("rows_expired") else
@@ -552,48 +627,13 @@ def roads(page, payload, now):
         page.text((232, 144), text, 17, width=250)
         page.text((232, 184), " / ".join(payload["routes"]), 13, "muted", width=250)
         page.text((232, 216), f"关注未来 {payload.get('window_days', 7)} 天", 13, "muted", width=250)
-    labels = {"active": "施工中", "scheduled_now": "计划时段中", "planned": "即将开始"}
+    cameras = payload.get("nearby_cameras") or {}
     for index, row in enumerate(rows):
-        y = 111 + index * 112
-        page.shield(row["route"], 230, y)
-        _place_title(page, row, y)
-        draw_marker(page.draw, 474, y + 11, index + 1, 8, font(11, "number"))
         state = "unverified" if stale else road_state(row, now)
-        color = "orange" if state == "active" else "planned"
-        label = "待确认" if stale else labels[state]
-        width = round(page.draw.textlength(label, font=font(11))) + 30
-        page.draw.rectangle((276, y + 27, 276 + width, y + 46),
-                            fill=page.palette["soft" if state == "active" else "pale"],
-                            outline=page.palette[color])
-        icon = draw_icon("active" if state == "active" else "scheduled", 14, page.mode)
-        page.image.paste(icon, (281, y + 30), icon)
-        icon.close()
-        page.text((299, y + 31), label, 11, color)
-        draw_direction(page, row.get("direction"), right=482, top=y + 25,
-                       interstate=str(row.get("route") or "").startswith("I-"))
-        kind = KINDS.get(row.get("kind"), row.get("kind") or "施工")
-        facility = FACILITIES.get(row.get("facility"), "")
-        if row.get("kind") == "Full" and "匝道" in facility:
-            kind = facility + "全封闭"
-        symbol = ("entrance_closed" if row.get("facility") == "On Ramp" else
-                  "exit_closed" if row.get("facility") == "Off Ramp" else
-                  "alternating_traffic" if row.get("kind") == "One-Way Traffic" else
-                  "barricade" if row.get("kind") == "Full" else "cone")
-        icon = draw_icon(symbol, 16, page.mode)
-        page.image.paste(icon, (232, y + 53), icon)
-        icon.close()
-        page.text((253, y + 54), kind, 13, width=111)
-        start, end = parse_time(row.get("start")), parse_time(row.get("end"))
-        start_label = start.astimezone(PACIFIC).strftime("%m/%d %H:%M") if start else "未报"
-        end_label = "时间未定" if row.get("indefinite") or not end else end.astimezone(PACIFIC).strftime("%m/%d %H:%M")
-        for offset, label, value in ((77, "原定" if stale else "开始", start_label),
-                                     (96, "至" if stale else "结束", end_label)):
-            page.text((232, y + offset), label, 9, "muted", bold=False)
-            page.text((263, y + offset - 1), value, 11, "orange" if label == "结束" and state == "active" else "ink",
-                      role="number", bold=False, width=102)
-        _camera(page, index, row, payload.get("nearby_cameras") or {})
+        _road_card(page, row, index, state, cameras.get(row["id"]) or {}, now)
         if index < len(rows) - 1:
-            page.rule((230, y + 109, 482, y + 109))
+            y = 220 + index * 113
+            page.rule((225, y, 485, y))
 
 
 def _overlaps(box, others):
@@ -728,14 +768,17 @@ def tides(page, payload, settings, now):
     page.text((512, 112), name.upper() + " · " + station, 10, "muted", role="number", bold=False, width=272)
     data = payload["tides"].get("data", {})
     upcoming = next_tides(data, now)
-    for key, x, title in (("H", 512, "下一次高潮"), ("L", 652, "下一次低潮")):
-        page.text((x, NEXT_TITLE_Y), title, 12, "muted")
+    # Keep the next event on the left even when the other one falls tomorrow.
+    order = sorted(("H", "L"), key=lambda key: parse_time(upcoming[key]["time"]).timestamp()
+                   if upcoming[key] else math.inf)
+    for key, x in zip(order, (512, 652)):
+        title = "下次高潮" if key == "H" else "下次低潮"
+        page.text((x, NEXT_TITLE_Y), title, 12, "ink")
         row = upcoming[key]
-        right = x + (124 if key == "H" else 132)
+        right = x + 126
         if row:
             stamp = parse_time(row["time"]).astimezone(PACIFIC)
-            page.text((right, NEXT_TITLE_Y + 2), stamp.strftime("%m/%d"), 10, "muted", role="number", align="right",
-                      bold=False)
+            page.text((right, NEXT_TITLE_Y + 1), local_date(stamp, now), 11, "muted", align="right")
             # The time, and its height beside it on the same baseline.
             width = page.text((x, NEXT_VALUE_Y), stamp.strftime("%H:%M"), 27, "blue", role="display", width=86,
                               min_size=23)
@@ -834,8 +877,10 @@ def bart_notes(page, payload):
         if advisories:
             first = advisories[0]
             label = ADVISORY_KINDS.get(first.get("type"), "公告") + (f" {len(advisories)}" if len(advisories) > 1 else "")
-            notes.append((label, "crimson", wrap_latin(page, compact_advisory(first["text"]), 10,
-                                                       784 - _note_x(page, label), 1 if bikes else ADVISORY_LINES)))
+            summary = compact_delay(first["text"]) if first.get("type") == "DELAY" else None
+            lines = [summary] if summary else wrap_latin(page, compact_advisory(first["text"]), 10,
+                                                         784 - _note_x(page, label), 1 if bikes else ADVISORY_LINES)
+            notes.append((label, "crimson", lines))
         elevators = data.get("elevators") or {}
         if elevators.get("out"):
             stations = ", ".join(elevators.get("stations") or [])
@@ -866,7 +911,7 @@ def draw_bart_notes(page, notes, top):
         else:
             page.draw.ellipse((514, y + 3, 520, y + 9), fill=page.palette[colour])
         for line in lines:
-            page.text((x, y), line, 10, role="bart", bold=False, width=784 - x)
+            page.text((x, y), line, 10, role="bart", bold=False, width=784 - x, min_size=9)
             y += NOTE_STEP
     return y
 
@@ -877,14 +922,15 @@ def bart(page, payload, now):
     times; trains in service at the right of the station and BART's service notes (advisories,
     elevators) under the trains."""
     source = payload.get("bart") or {}
-    data = source.get("data") or {}
+    data = {} if source.get("state") == "unavailable" else source.get("data") or {}
     page.rule((512, BART_Y - 6, 784, BART_Y - 6))
     page.logo("bart", 512, BART_Y - 1, 14)
     lines = coming_trains(data, now)[:BART_ROWS]
     # How many of the shown trains run late, in red, in place of 实时发车 (缓存 for a kept reading);
     # before it, how many trains BART has in service.
     late = sum(delay >= BART_LATE_SECONDS for line in lines for delay in (line.get("delays") or [])[:3])
-    note = "缓存" if source.get("state") == "stale_cache" else f"{late} 班晚点" if late else "实时发车"
+    note = ("数据暂缺" if not data else "缓存" if source.get("state") == "stale_cache" else "暂无班次" if not lines else
+            f"{late} 班晚点" if late else "实时发车")
     note_w = page.text((784, BART_Y + 1), note, 10, "red" if late and note != "缓存" else "muted", align="right",
                        bold=False)
     trains = ((payload.get("bart_status") or {}).get("data") or {}).get("trains")
