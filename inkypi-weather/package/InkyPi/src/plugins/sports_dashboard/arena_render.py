@@ -92,8 +92,8 @@ def _court(draw, key, cx, cy):
             draw.rectangle((cx - 9, top + 2, cx + 9, bottom - 2), fill=fill, outline=white)
             for y in (top + 5, bottom - 5):
                 draw.line((left + 2, y, right - 2, y), fill=white)
-        draw.line((cx, top - 1, cx, bottom + 1), fill=(10, 26, 44), width=3)
-        draw.line((cx, top - 1, cx, bottom + 1), fill=white)
+        draw.line((cx, top - 1, cx, bottom), fill=(10, 26, 44), width=3)
+        draw.line((cx, top - 1, cx, bottom), fill=white)
         if key == "wtt":
             draw.ellipse((cx + 12, cy - 10, cx + 16, cy - 6), fill=(255, 193, 32))
 
@@ -110,12 +110,14 @@ def _header(plugin, canvas, match, height, now, fetched, night):
     # Centre the sport between the actual painted labels, including on panels without a date.
     left, right = round(title_end) + 8, round(date_start) - 8
     middle = (left + right) // 2
-    box = (max(left, middle - 256), 2, min(right, middle + 256), height - 2)
-    if right - left >= 65 and height >= 33:
-        if not paste_local_wordmark(canvas.image, ARENA_ART_DIR / f"{key}.png", box) and height >= 36:
-            _court(canvas.draw, key, middle, mid)
-    plugin._draw_status_pill(canvas.draw, width - 88, mid - 12, STATUS[match["bucket"]], match["bucket"] == "live")
     canvas.rule((12, height, width - 14, height), "ink")
+    # Keep the same art height, with the last painted row on the divider (exclusive box bottom).
+    box = (max(left, middle - 256), 5, min(right, middle + 256), height + 1)
+    if right - left >= 65 and height >= 33:
+        drawn = paste_local_wordmark(canvas.image, ARENA_ART_DIR / f"{key}.png", box, pin_bottom=True)
+        if not drawn and height >= 36:
+            _court(canvas.draw, key, middle, height - 16)
+    plugin._draw_status_pill(canvas.draw, width - 88, mid - 12, STATUS[match["bucket"]], match["bucket"] == "live")
 
 
 def _ink(match, side):
@@ -166,17 +168,99 @@ def _feature_score(canvas, match, now, center, y, room, compact):
         canvas.rule((center - 4, y, center + 4, y), "ink", width=3)
 
 
-def _quarter_strip(canvas, quarters, left, right, y):
-    count = len(quarters[0])
-    for index, (home, away) in enumerate(zip(*quarters)):
-        x = round(left + (index + 0.5) * (right - left) / count)
-        label = f"Q{index + 1}" if index < 4 else f"OT{index - 3}"
-        text = f"{label} {home}-{away}"
-        size = _fit(canvas, text, 11, (right - left) // count - 3, minimum=8)
-        canvas.text((x, y), text, size, anchor="mm")
+def _round_history(canvas, rows, left, right, top, bottom):
+    """Mirror the two paths around the round label. Each score puts the featured player first."""
+    center = (left + right) // 2
+    canvas.rule((left, top, right, top))
+    pitch = (bottom - top) / len(rows)
+    for index, row in enumerate(rows):
+        y = round(top + (index + 0.5) * pitch)
+        canvas.text((center, y), row["round"], 12, "accent", anchor="mm", width=64)
+        for side, sign in (("home", -1), ("away", 1)):
+            result = row.get(side)
+            if not result:
+                continue
+            x = center + sign * 80
+            canvas.text((x, y), result["score"], 14, "up" if result["won"] else "down", anchor="mm", width=50)
+            name = result["opponent"]
+            room = (right - left) // 2 - 115
+            canvas.text((x + sign * 32, y), name, _fit(canvas, name, 13, room), width=room,
+                        anchor="rm" if sign < 0 else "lm")
+
+
+def _player_label(match, side):
+    home, away = match.get("home_score"), match.get("away_score")
+    if (match["bucket"] == "result" and match.get("round_label") == "决赛" and home != away
+            and home is not None and away is not None and min(home, away) >= 0):
+        return ("冠军", "up") if (home > away) == (side == "home") else ("亚军", "ink")
+    results = [row[side] for row in match["rounds"] if side in row]
+    if not results:
+        return "", "ink"
+    wins = sum(r["won"] for r in results)
+    return f"近{len(results)}场 {wins}胜{len(results) - wins}负", "ink"
+
+
+def _individual_feature(canvas, match, model, images, now, box):
+    """One full-width table has space beside the portraits and below the score."""
+    left, top, right, bottom = box
+    center = (left + right) // 2
+    available = bottom - top - 51
+    rounds = match["rounds"][-min(3, max(1, available // 18)):]
+    rule = bottom - min(22 * len(rounds), available)
+    y = (top + rule) // 2
+    size = min(60, rule - top)
+    home, away = match.get("home_score"), match.get("away_score")
+    finished = match["bucket"] == "result"
+    played = (finished or match["bucket"] == "live") and home is not None and away is not None
+    _feature_score(canvas, match, now, center, y - 7 if played else y, 100, False)
+    if played:
+        label = "共" if finished else "已赛"
+        canvas.text((center, y + 16), f"{label} {home + away} 局", 12, anchor="mm")
+    for side, sign in (("home", -1), ("away", 1)):
+        art, portrait = render.side_art(match, side, model, images, canvas.color("rule"), size=size,
+                                        max_width=(right - left) // 5)
+        edge = left if side == "home" else right
+        inset = max(4, (right - left - 380) // 5)
+        if side == "away":
+            art.reverse()
+        used = render.place_art(canvas, art, edge - sign * inset, y, right=side == "away")
+        room = (right - left) // 2 - 60 - (used + inset + 3 if art else 0)
+        x = center + sign * (54 + room // 2)
+        badge = images.get(match.get(side + "_badge")) if portrait else None
+        name = match[side]
+        note, ink = _player_label(match, side)
+        canvas.text((x, y - 9 if note or badge else y), name, _fit(canvas, name, 19, room), width=room, anchor="mm")
+        offset = 12 if badge else 0
+        font = _fit(canvas, note, 13, room - offset * 2, minimum=9)
+        if badge:
+            flag = render.flag(badge, (21, 14), canvas.color("rule"))
+            render.place_art(canvas, [flag], x - canvas.width(note, font) // 2 - 2, y + 13, centered=True)
+        if note:
+            canvas.text((x + offset, y + 13), note, font, ink, width=room - offset * 2, anchor="mm")
+    _round_history(canvas, rounds, left, right, rule, bottom)
+
+
+def _previous_match(canvas, match, left, right, y):
+    """Use the full width for long doubles names. The flags stay beside the player labels."""
+    center = (left + right) // 2
+    canvas.rule((left, y - 11, right, y - 11))
+    canvas.text((center, y), "上场", 10, "accent", anchor="mm")
+    for side, sign in (("home", -1), ("away", 1)):
+        last = match.get(f"{side}_last")
+        if not last:
+            continue
+        score, name = last["score"], last["opponent"]
+        x = center + sign * 16
+        anchor = "rm" if sign < 0 else "lm"
+        width = canvas.text((x, y), score, 12, "up" if last["won"] else "down", anchor=anchor)
+        room = (right - left) // 2 - 19 - width
+        canvas.text((x + sign * (width + 3), y), name, _fit(canvas, name, 11, room, minimum=9),
+                    width=room, anchor=anchor)
 
 
 def _faceoff(canvas, box, match, model, images, now):
+    from . import arena_basketball
+
     x1, y1, x2, y2 = box
     detail = model["details"].get(match.get("id")) or {}
     live = match["bucket"] == "live"
@@ -198,10 +282,23 @@ def _faceoff(canvas, box, match, model, images, now):
     title_w = width - clock_w - 6
     canvas.text((left, title_y), title, _fit(canvas, title, 13, title_w), width=title_w, anchor="lm")
 
+    if width >= 380 and not compact:
+        body = left, title_y + 10, right, y2 - 5
+        if match["competition"] == "cba":
+            if arena_basketball.draw_basketball(canvas, match, model, images, now, body):
+                return
+        elif match.get("rounds"):
+            _individual_feature(canvas, match, model, images, now, body)
+            return
+
+    history = match.get("rounds") and width >= 216 and not compact
     quarters = None if scheduled or compact else _quarters(detail, match, width)
+    periods = arena_basketball.periods_for_display(quarters, match["bucket"])
     meeting = detail.get("meetings") if scheduled and not compact else None
-    if quarters:
-        _quarter_strip(canvas, quarters, left, right, y2 - 21)
+    if history:
+        _previous_match(canvas, match, left, right, y2 - 16)
+    elif periods:
+        arena_basketball.draw_periods(canvas, periods, left, right, y2 - 21)
     elif meeting:
         canvas.text((center, y2 - 21), f"近{sum(meeting)}次交锋   {meeting[0]} - {meeting[1]}",
                     11, anchor="mm", width=width)
@@ -209,7 +306,7 @@ def _faceoff(canvas, box, match, model, images, now):
     # Logos, flags or portraits face one another across the score. Each name and
     # its own form or scoring leader sit directly underneath that side's picture.
     top = title_y + 10
-    bottom = y2 - (34 if quarters or meeting else (y2 - y1) // 5)
+    bottom = y2 - (34 if periods or meeting or history else (y2 - y1) // 5)
     has_notes = (match.get("home_last") or match.get("away_last") or detail.get("scorers")
                  or detail.get("form") or detail.get("ranks")
                  or any(name in model.get("heads", {}) for name in sources.head_requests([match])))
@@ -238,6 +335,11 @@ def _faceoff(canvas, box, match, model, images, now):
         canvas.text((name_x, name_y), match[side], size, width=room, anchor="mm")
         if notes_h:
             notes = render.side_notes(match, side, model, images, portraits, canvas.color("rule"))
+            if history:
+                note, ink = _player_label(match, side)
+                notes = [n for n in notes if n[0] == "art"]
+                if note:
+                    notes.append(("text", note, ink, True))
             if notes:
                 x = left if side == "home" else right
                 render.draw_notes(canvas, notes, x, name_y + 18, room, right=side == "away", center=name_x)
@@ -289,9 +391,8 @@ def panel_layout(dimensions, matches):
     # A missing schedule gets a short message and gives its rows to the other section.
     room = bottom - top + 1
     header_h = min(20, max(13, room // len(groups) - 25))
-    empty_h = 17
     populated = sum(bool(rows) for _, rows in groups)
-    fixed = len(groups) * (header_h + 1) + (len(groups) - populated) * empty_h
+    fixed = len(groups) * (header_h + 1)
     available = room - fixed - (len(groups) - 1) * 2
     slots = min(len(others), sources.MATCH_ROWS, max(populated, available // 27))
     counts = [0] * len(groups)
@@ -299,13 +400,13 @@ def panel_layout(dimensions, matches):
         # Fill one row per section, then repeat in display order.
         index = min((i for i, (_, rows) in enumerate(groups) if counts[i] < len(rows)), key=counts.__getitem__)
         counts[index] += 1
-    row_h = min(40, available // slots)
+    row_h = min(60 if slots == 1 else 42, available // slots)
     gap = (room - fixed - slots * row_h) // max(1, len(groups) - 1)
     sections = []
     y = top
     for (title, rows), count in zip(groups, counts):
         sections.append(Section(title, rows[:count], y, header_h, row_h))
-        y += header_h + 1 + (count * row_h if count else empty_h) + gap
+        y += header_h + 1 + count * row_h + gap
     return PanelLayout(main, header, top, bottom, split, tuple(sections))
 
 
@@ -424,7 +525,7 @@ def _schedule(plugin, canvas, layout, model, images, now):
         y = section.top + section.header_h + 1
         if not section.rows:
             text = "暂无后续赛程" if section.title == "UPCOMING" else "暂无近期赛果"
-            canvas.text((left + 10, y + 8), text, 10, "muted", anchor="lm")
+            canvas.text((right - 3, section.top + section.header_h // 2 - 1), text, 11, "ink", anchor="rm")
         for row in section.rows:
             _fixture(canvas, row, (left, y, right, y + section.row_h - 1), model, images, now)
             y += section.row_h

@@ -337,7 +337,49 @@ def _beijing(value):
         return None
 
 
-def normalize_matches(payload, now):
+_EVENT_STAGE = re.compile(r"(.+?)(第\d+轮|1/\d+决赛|小组赛|半决赛|决赛)$")
+
+
+def _event_stage(desc):
+    # 总决赛 is a competition name. The discipline (e.g. 女双) must stay with the event.
+    stage = _EVENT_STAGE.fullmatch(desc)
+    if stage and not desc.endswith("总决赛"):
+        return stage[1], stage[2]
+    return desc, ""
+
+
+def _previous_rounds(match, played):
+    """Join prior rounds by event, discipline and player or pair, even across midnight."""
+    event, current = _event_stage(match["desc"])
+    if not event:
+        return "", []
+    rounds = {}
+    for row in played:  # newest first
+        if row["start"] >= match["start"] or min(row["home_score"], row["away_score"]) < 0:
+            continue
+        if not {row["home"], row["away"]}.intersection((match["home"], match["away"])):
+            continue
+        other_event, stage = _event_stage(row["desc"])
+        repeated = stage in ("小组赛", "")
+        if other_event != event or (not repeated and stage == current):
+            continue
+        date = parse_time(row["start"]).astimezone(BEIJING).date() if repeated else None
+        label = stage or date.strftime("%m/%d")
+        for side in ("home", "away"):
+            name = match[side]
+            if name not in (row["home"], row["away"]):
+                continue
+            then = "home" if name == row["home"] else "away"
+            player, earlier = match["_players"][side], row["_players"][then]
+            if player and earlier and player != earlier:
+                continue
+            entry = rounds.setdefault((stage, date), {"round": label})
+            entry.setdefault(side, last_result(row, name))
+    recent = list(rounds.values())[:3]
+    return current, recent[::-1]
+
+
+def normalize_matches(payload, now, *, individual=False):
     """Tencent's day-grouped list as {"matches": [...]}: what is being played, the next matches and
     the latest results. Keep the window page's favourites and the dashboard's nearest starts
     and newest results in the same bounded cache. ValueError for an answer that is no match list."""
@@ -374,6 +416,8 @@ def normalize_matches(payload, now):
                 "period": "" if period in ("未开始", "比赛待定", "进行中") else period,
                 "clock": "" if clock in ("00:00", "0:00") else clock,
             })
+            if individual:
+                matches[-1]["_players"] = {"home": _int(row.get("leftId")), "away": _int(row.get("rightId"))}
 
     def favour(match):
         return (-int(match["china"]), -match["stage"])
@@ -391,11 +435,11 @@ def normalize_matches(payload, now):
     played = sorted((m for m in matches if m["state"] == "finished" and m["home_score"] is not None
                      and m["away_score"] is not None and m["home_score"] != m["away_score"]),
                     key=lambda m: m["start"], reverse=True)
-    for match in matches:
-        for side in ("home", "away"):
-            match[f"{side}_last"] = next((last_result(earlier, match[side]) for earlier in played
-                                          if earlier["start"] < match["start"]
-                                          and match[side] in (earlier["home"], earlier["away"])), None)
+    if individual:
+        # Older fixtures supply history only. They must not revive an abandoned live listing.
+        today = now.astimezone(BEIJING).replace(hour=0, minute=0, second=0, microsecond=0)
+        cutoff = _iso(today - timedelta(days=2))
+        matches = [match for match in matches if match["start"] >= cutoff]
 
     live = sorted((m for m in matches if m["state"] == "live"), key=lambda m: (favour(m), m["start"]))
     grace_edge = _iso(now - timedelta(seconds=STARTED_GRACE))
@@ -408,6 +452,19 @@ def normalize_matches(payload, now):
     finished = sorted((m for m in matches if m["state"] == "finished" and m["start"] >= result_edge),
                       key=lambda m: (favour(m), [-ord(char) for char in m["start"]]))
     kept = keep(live, True) + keep(soon, False) + later[:MATCH_ROWS + 1] + keep(finished, True)
+    for match in kept:
+        if individual:
+            match["round_label"], match["rounds"] = _previous_rounds(match, played)
+            for side in ("home", "away"):
+                match[f"{side}_last"] = next((r[side] for r in reversed(match["rounds"]) if side in r), None)
+            continue
+        for side in ("home", "away"):
+            match[f"{side}_last"] = next((last_result(earlier, match[side]) for earlier in played
+                                          if earlier["start"] < match["start"]
+                                          and match[side] in (earlier["home"], earlier["away"])), None)
+    if individual:
+        for match in kept:
+            del match["_players"]
     return {"matches": kept}
 
 
@@ -421,17 +478,35 @@ def last_result(match, name):
 def fetch_matches(column, now, context):
     """Include the previous round for individual sports even after midnight in Beijing."""
     today = now.astimezone(BEIJING).date()
-    lookback = 2 if COMPETITIONS[column][0] in SPORT_WORDS else 1
+    sport = COMPETITIONS[column][0]
+    lookback = {"snooker": 9, "wtt": 5, "bwf": 5}.get(sport, 1)
     params = {"today": today.isoformat(), "startTime": (today - timedelta(days=lookback)).isoformat(),
               "endTime": (today + timedelta(days=3)).isoformat(), "columnId": column, "index": 3, "isInit": "true"}
-    return normalize_matches(_get(MATCHES, context, params=params, max_bytes=MATCH_MAX_BYTES), now)
+    payload = _get(MATCHES, context, params=params, max_bytes=MATCH_MAX_BYTES)
+    return normalize_matches(payload, now, individual=sport in SPORT_WORDS)
+
+
+def _valid_rounds(rows):
+    if not isinstance(rows, list) or len(rows) > 3:
+        return False
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("round"), str):
+            return False
+        for side in ("home", "away"):
+            if side not in row:
+                continue
+            result = row[side]
+            if not (isinstance(result, dict) and isinstance(result.get("won"), bool)
+                    and isinstance(result.get("score"), str) and isinstance(result.get("opponent"), str)):
+                return False
+    return True
 
 
 def valid_matches(data):
     return (isinstance(data, dict) and isinstance(data.get("matches"), list)
             and all(isinstance(row, dict) and isinstance(row.get("home"), str) and isinstance(row.get("away"), str)
                     and isinstance(row.get("id", ""), str) and isinstance(row.get("stage", 1), int)
-                    and isinstance(row.get("start"), str)
+                    and isinstance(row.get("start"), str) and _valid_rounds(row.get("rounds", []))
                     and all(row.get(field) is None or isinstance(row[field], int) for field in ("home_score", "away_score"))
                     for row in data["matches"]))
 
@@ -561,6 +636,16 @@ def normalize_match_stat(payload):
         raise ValueError("Tencent returned no match statistics")
     names = {"home": str(info["leftName"]), "away": str(info["rightName"])}
     detail = {}
+    # Keep the score with the counters so an older cached box score cannot describe a new lead.
+    stats = {}
+    for item in data.get("teamStats") if isinstance(data.get("teamStats"), list) else []:
+        if not isinstance(item, dict) or item.get("text") not in ("得分", "篮板", "助攻", "抢断", "盖帽"):
+            continue
+        pair = [_int(item.get(key)) for key in ("leftVal", "rightVal")]
+        if all(n is not None and 0 <= n <= 250 for n in pair):
+            stats[item["text"]] = pair
+    if "得分" in stats and len(stats) > 1:
+        detail["team_stats"] = stats
     # The last column repeats the final score, the first is a team placeholder.
     periods = data.get("periodGoals")
     rows = periods.get("rows") if isinstance(periods, dict) else None

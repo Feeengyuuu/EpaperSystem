@@ -368,19 +368,23 @@ def test_header_uses_the_bundled_official_mark_in_each_theme_and_keeps_the_feed_
 
 @pytest.mark.parametrize("size", [SIZE, (450, 170), (360, 140)])
 @pytest.mark.parametrize("palette", [DAY_COLORS, DEEP_NIGHT_COLORS], ids=["day", "night"])
-def test_illustrations_fill_only_the_gap_between_attribution_and_date(plugin, monkeypatch, size, palette):
+def test_illustrations_between_attribution_and_date_rest_on_the_divider(plugin, monkeypatch, size, palette):
     original = arena_render.paste_local_wordmark
     placed = []
 
-    def record(image, path, box):
+    def record(image, path, box, **kwargs):
         with image.crop(box) as before:
-            bounds = original(image, path, box)
+            bounds = original(image, path, box, **kwargs)
             assert bounds
             with image.crop(box) as after, ImageChops.difference(before, after) as delta:
                 changed = delta.getbbox()
                 assert changed and changed[2] - changed[0] > (bounds[2] - bounds[0]) * 0.9
-            # Only the two-colour halftone pattern belongs under the art.
-            assert before.getcolors(2) is not None
+                assert changed[3] == before.height
+            # The last visible row of the sport sits directly on the unbroken divider.
+            with before.crop((0, before.height - 1, before.width, before.height)) as line:
+                assert line.getcolors(1) == [(before.width, palette["text"])]
+            with before.crop((0, 0, before.width, before.height - 1)) as background:
+                assert background.getcolors(2) is not None
             placed.append((path.stem, bounds))
         return bounds
 
@@ -394,9 +398,25 @@ def test_illustrations_fill_only_the_gap_between_attribution_and_date(plugin, mo
                 sport, (left, top, right, bottom) = placed.pop()
                 assert sport == key
                 assert right - left >= (185 if size == SIZE else 90)
-                assert 0 < top < bottom < header
+                assert 0 < top < bottom == header + 1
     finally:
         _ACTIVE_COLORS.reset(token)
+
+
+def test_snooker_divider_touches_opaque_art_even_with_soft_padding(plugin, tmp_path, monkeypatch):
+    monkeypatch.setattr(arena_render, "ARENA_ART_DIR", tmp_path)
+    green = (4, 122, 61)
+    with Image.new("RGBA", (80, 21)) as cue:
+        cue.paste((*green, 255), (0, 2, 80, 10))
+        cue.paste((*green, 24), (0, 10, 80, 12))
+        cue.save(tmp_path / "snooker.png")
+    model = _model("snooker")
+    divider = arena_render.panel_layout(SIZE, model["matches"]).header
+    with arena_render.render_panel(plugin, SIZE, model, NOW, {}, NOW) as page:
+        with page.crop((160, divider, 375, divider + 1)) as line:
+            assert (80, green) in line.getcolors()
+        with page.crop((160, divider + 1, 375, divider + 2)) as gap:
+            assert gap.getcolors(2) is not None
 
 
 def test_missing_illustration_keeps_the_matching_court(plugin, tmp_path, monkeypatch):

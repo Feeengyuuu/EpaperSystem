@@ -15,6 +15,7 @@ on bands, figures and the danger scale's own chip. A block with nothing to show 
 
 from __future__ import annotations
 
+import hashlib
 import math
 from functools import lru_cache
 from pathlib import Path
@@ -317,6 +318,20 @@ def _round_mask(side):
     return mask.resize((side, side), Image.Resampling.LANCZOS)
 
 
+def _masked_headshot(picture, side):
+    """The BWF thumbnails are already tight headshots. Only apply a matte for these exact pixels."""
+    key = hashlib.sha256(picture.tobytes()).hexdigest()
+    try:
+        with Image.open(ASSETS / "portrait_masks" / f"{key}.png") as matte:
+            if matte.mode != "L" or matte.size != picture.size:
+                return None
+            with picture.copy() as art:
+                art.putalpha(matte)
+                return art.resize((side, side), Image.Resampling.LANCZOS)
+    except (OSError, ValueError):
+        return None
+
+
 def portrait(picture, side):
     """A person's picture cut square about the face (the upper middle of a portrait) with soft corners."""
     if picture.mode == "RGBA" and picture.getextrema()[3][0] < 16:
@@ -330,6 +345,10 @@ def portrait(picture, side):
         tile = picture.resize((side, side), Image.Resampling.LANCZOS, box=(left, top, left + span, top + span))
         tile.putalpha(ImageChops.multiply(tile.getchannel("A"), _round_mask(side)))
         return tile
+    if picture.mode == "RGBA" and picture.size == (160, 160):
+        head = _masked_headshot(picture, side)
+        if head is not None:
+            return head
     tile = ImageOps.fit(picture.convert("RGB"), (side, side), Image.Resampling.LANCZOS, centering=(0.5, 0.2))
     tile.putalpha(_round_mask(side))
     return tile

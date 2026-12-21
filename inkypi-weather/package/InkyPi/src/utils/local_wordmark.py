@@ -17,7 +17,7 @@ _MAX_TARGET = (512, 128)
 
 
 @lru_cache(maxsize=8)
-def _load_fitted_wordmark(path, modified_ns, byte_size, width, height):
+def _load_fitted_wordmark(path, modified_ns, byte_size, width, height, pin_bottom=False):
     # The stat fields invalidate an edited asset. Only the small fitted image is
     # retained; the decoded source, alpha channel and transparent padding close here.
     with safe_open_image(path, limits=_LIMITS) as source, source.convert("RGBA") as rgba:
@@ -32,15 +32,23 @@ def _load_fitted_wordmark(path, modified_ns, byte_size, width, height):
                   min(rgba.width, right + 2), min(rgba.height, bottom + 2))
         fitted = rgba.crop(bounds)
         fitted.thumbnail((width, height), Image.Resampling.LANCZOS)
+        if pin_bottom:
+            # Resampling can leave a nearly transparent fringe below the actual baseline.
+            with fitted.getchannel("A") as alpha, alpha.point([0] * 128 + [255] * 128) as solid:
+                body = solid.getbbox()
+            if body and body[3] < fitted.height:
+                with fitted:
+                    return fitted.crop((0, 0, fitted.width, body[3]))
         return fitted
 
 
-def paste_local_wordmark(image, path, box, *, align="center"):
+def paste_local_wordmark(image, path, box, *, align="center", pin_bottom=False):
     """Paste original-color artwork inside box; return its pasted box, or False for text fallback.
 
     Near-transparent outer dust is excluded from layout and content is only shrunk.
-    It is centered vertically, and horizontally unless ``align="left"`` pins it to the
-    box's left edge. At most eight small RGBA images (one page's worth) remain cached.
+    Artwork is centered unless ``align="left"`` pins its left edge or ``pin_bottom``
+    aligns its last solid row with the box's last pixel. At most eight small RGBA
+    images (one page's worth) remain cached.
     """
     left, top, right, bottom = box
     width, height = right - left, bottom - top
@@ -52,11 +60,11 @@ def paste_local_wordmark(image, path, box, *, align="center"):
     try:
         asset = Path(path)
         info = asset.stat()
-        fitted = _load_fitted_wordmark(str(asset), info.st_mtime_ns, info.st_size, width, height)
+        fitted = _load_fitted_wordmark(str(asset), info.st_mtime_ns, info.st_size, width, height, pin_bottom)
         if fitted is None:
             return False
         x = left if align == "left" else left + (width - fitted.width) // 2
-        y = top + (height - fitted.height) // 2
+        y = bottom - fitted.height if pin_bottom else top + (height - fitted.height) // 2
         image.paste(fitted, (x, y), fitted)
         return (x, y, x + fitted.width, y + fitted.height)
     except (OSError, ValueError, SyntaxError):

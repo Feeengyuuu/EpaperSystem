@@ -360,7 +360,8 @@ class OutsideNow(BasePlugin):
             scorers = [scorer.get("icon") for detail in model.get("details", {}).values()
                        for scorer in (detail.get("scorers") or {}).values()]
             images.update(load_thumbnails([url for url in scorers if url], art, size=BADGE_PIXELS, budget=ART_BUDGET,
-                                          safe_url=sources.safe_match_image, max_bytes=256 * 1024, **options))
+                                          keep_alpha=True, safe_url=sources.safe_match_image, max_bytes=256 * 1024,
+                                          **options))
             if model.get("heads"):
                 from . import player_photos
 

@@ -165,11 +165,17 @@ def _card_backdrop_mask(size, radius, faceoff):
         # Leave the floor and outermost stands vivid. Fade the scene gradually
         # towards the two players so even long names can sit directly on it.
         gradient = Image.new("L", (1, 10))
-        gradient.putdata([128, 68, 105, 145, 125, 90, 68, 46, 65, 255])
+        gradient.putdata([128, 68, 105, 145, 125, 90, 68, 46, 54, 255])
         edges = Image.new("L", (max(3, size[0] // 6), 1), 0)
         edges.putpixel((0, 0), 255)
         edges.putpixel((edges.width - 1, 0), 255)
         mask = ImageChops.darker(mask, ImageChops.lighter(gradient.resize(size), edges.resize(size)))
+        # Results and prior opponents reach both edges. Keep the floor vivid below the text.
+        start = max(0, size[1] - 30)
+        band = Image.new("L", (1, 5))
+        band.putdata([255, 70, 40, 40, 255])
+        bottom = mask.crop((0, start, *size))
+        mask.paste(ImageChops.darker(bottom, band.resize(bottom.size)), (0, start))
     return mask
 
 

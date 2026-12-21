@@ -458,7 +458,7 @@ def test_the_individual_sports_include_the_previous_round_across_beijing_midnigh
 
     monkeypatch.setattr(sources, "_get", fetch)
     data = sources.fetch_matches("100979", NOW, _context())
-    assert params["startTime"] == "2026-12-09"
+    assert params["startTime"] == "2026-12-06"
     assert {row["id"] for row in data["matches"]} == {"2", "3"}
     final = next(row for row in data["matches"] if row["id"] == "2")
     assert final["home_last"] == {"opponent": "乙", "score": "4-1", "won": True}
