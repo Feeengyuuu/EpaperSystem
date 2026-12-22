@@ -154,6 +154,14 @@ def test_one_failing_category_or_event_leaves_the_others(monkeypatch):
     assert sorted(tile["id"] for tile in tiles) == ["3", "6"]
 
 
+def test_a_category_that_fails_leaves_its_tile_to_the_next_busiest(monkeypatch):
+    monkeypatch.setattr(sources, "_get", _gamma(broken={"geopolitics"}))
+    events = sources.fetch_polymarket(object())["events"]
+    _lead, tiles = sources.lead_and_categories(events)
+
+    assert len(events) == 5 and len(tiles) == 4 and "地缘" not in {tile["category"] for tile in tiles}
+
+
 def test_cancellation_still_ends_the_polymarket_walk(monkeypatch):
     from runtime.refresh_contracts import TaskCancelled
 
@@ -213,6 +221,10 @@ def test_events_kept_from_before_the_page_left_money_to_the_money_page_are_passe
               event("d", "经济", "Hormuz traffic", 7e4), event("e", "科技", "Best AI model", 1e5)]
     lead, tiles = sources.lead_and_categories(events)
     assert lead["id"] == "a" and [tile["id"] for tile in tiles] == ["b", "e"]
+    # A category without a question of its own leaves its tile to the next busiest, up to four.
+    more = [event(name, "政治", f"Race {name}", volume) for name, volume in (("x", 3e5), ("y", 4e5), ("z", 2e5))]
+    _lead, tiles = sources.lead_and_categories(events + more)
+    assert [tile["id"] for tile in tiles] == ["b", "e", "y", "x"]
     assert sources.lead_and_categories(events[:2]) == (None, [])
 
 
