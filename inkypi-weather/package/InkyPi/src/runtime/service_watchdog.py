@@ -24,6 +24,8 @@ logger = logging.getLogger(__name__)
 # long; page renders, panel writes and card stalls all release the interpreter lock.
 WATCHDOG_TIMEOUT_SECONDS = 600.0
 BEAT_INTERVAL_SECONDS = 30.0
+# A beat that could not be sent is repeated soon, but not at every poll with a warning each.
+FAILED_BEAT_RETRY_SECONDS = 5.0
 
 
 class ServiceWatchdog:
@@ -62,8 +64,8 @@ class ServiceWatchdog:
                 self._address = None
             return
         if now >= self._next_beat:
-            if self._notify("WATCHDOG=1"):
-                self._next_beat = now + BEAT_INTERVAL_SECONDS
+            sent = self._notify("WATCHDOG=1")
+            self._next_beat = now + (BEAT_INTERVAL_SECONDS if sent else FAILED_BEAT_RETRY_SECONDS)
 
     def disarm(self) -> None:
         """The service is stopping on purpose; its own shutdown limits apply from here."""

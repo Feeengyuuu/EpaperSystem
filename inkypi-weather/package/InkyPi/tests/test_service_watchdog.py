@@ -4,7 +4,12 @@ from types import SimpleNamespace
 import pytest
 
 from runtime import service_watchdog
-from runtime.service_watchdog import BEAT_INTERVAL_SECONDS, WATCHDOG_TIMEOUT_SECONDS, ServiceWatchdog
+from runtime.service_watchdog import (
+    BEAT_INTERVAL_SECONDS,
+    FAILED_BEAT_RETRY_SECONDS,
+    WATCHDOG_TIMEOUT_SECONDS,
+    ServiceWatchdog,
+)
 
 ARM = f"WATCHDOG=1\nWATCHDOG_USEC={int(WATCHDOG_TIMEOUT_SECONDS) * 1_000_000}".encode()
 
@@ -36,14 +41,17 @@ def test_first_beat_arms_and_later_beats_are_spaced():
     assert sent[2:] == [b"WATCHDOG_USEC=0"]
 
 
-def test_a_lost_beat_is_repeated_at_the_next_poll():
+def test_a_lost_beat_is_repeated_soon_without_a_warning_at_every_poll(caplog):
     watchdog, sent, clock, failure = _watchdog()
     watchdog.beat()
     failure[0] = TimeoutError()
     clock[0] = BEAT_INTERVAL_SECONDS
-    watchdog.beat()
+    for _poll in range(4):
+        watchdog.beat()
+        clock[0] += 0.25
+    assert sum("not sent" in record.getMessage() for record in caplog.records) == 1
     failure[0] = None
-    clock[0] += 0.25
+    clock[0] = BEAT_INTERVAL_SECONDS + FAILED_BEAT_RETRY_SECONDS
     watchdog.beat()
     assert sent == [ARM, b"WATCHDOG=1"]
 
