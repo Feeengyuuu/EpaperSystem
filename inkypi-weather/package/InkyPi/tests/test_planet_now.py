@@ -1221,3 +1221,35 @@ def test_a_crew_member_without_any_portrait_is_a_grey_figure_and_the_spare_one_i
     assert bare.get(palette["rule"], 0) > 4 * 60 and bare.get(palette["panel"], 0) > 4 * 60
     with_spare = colours({"https://thumb.wikimedia.org/spare.jpg": Image.new("RGB", (120, 160), (200, 30, 200))})
     assert with_spare.get((200, 30, 200), 0) > 200 and (200, 30, 200) not in bare
+
+
+@pytest.mark.parametrize("now_at, supply, peak_at", [("07:45", 27555, "18:15"), ("16:55", 29600, "18:00"),
+                                                     ("17:55", 24000, "18:15")])
+def test_the_evening_peaks_tag_never_covers_the_reading_for_now(monkeypatch, now_at, supply, peak_at):
+    original, boxes = render._chart_tag, []
+
+    def tag(canvas, xy, text, fill, color, box, anchor="mm"):
+        width = canvas.width(text, 9) + 8
+        left = min(max(xy[0] - width / 2, box[0]), box[2] - width)
+        boxes.append((left, xy[1] - 7, left + width, xy[1] + 7))
+        return original(canvas, xy, text, fill, color, box, anchor)
+
+    monkeypatch.setattr(render, "_chart_tag", tag)
+    grid = {"series": [{"time": "00:00", "gas": 20000}, {"time": now_at, "gas": supply}], "demand": [{"mw": supply}],
+            "forecast": [{"time": time, "mw": mw} for time, mw in ((now_at, supply), (peak_at, 29621), ("23:55", 22000))],
+            "peak": {"time": peak_at, "mw": 29621}}
+    canvas = render.PageCanvas(render._palette({}))
+    render._supply_chart(canvas, grid, (610, 96, 778, 242))
+
+    now, peak = boxes
+    assert now[1] >= 96 and peak[1] >= now[3]
+
+
+def test_search_titles_take_their_capitals_past_commas_hyphens_and_apostrophes():
+    assert [render._search_title(text) for text in (
+        "william, prince of wales", "jerry o'connell", "aikman espn crew exchange", "spider-man", "women's world cup",
+        "nfl, nba scores", "iPhone 17", "49ers vs rams", "49ers vs. rams", "nba's u.s. open, j.d. vance",
+        "at&t outage")] == [
+        "William, Prince of Wales", "Jerry O'Connell", "Aikman ESPN Crew Exchange", "Spider-Man", "Women's World Cup",
+        "NFL, NBA Scores", "iPhone 17", "49ers vs Rams", "49ers vs. Rams", "NBA's U.S. Open, J.D. Vance",
+        "AT&T Outage"]

@@ -237,3 +237,96 @@ def test_printed_card_lookup_is_complete_and_keeps_unknown_moves_intact():
     unknown = {"name": "Brave Wing", "effect": "A different printing."}
     assert localized_move("other-199", unknown) == ("Brave Wing", unknown["effect"])
     assert localized_move("sv03.5-199", {"name": "New", "effect": "Other"}) == ("New", "Other")
+
+
+class CardDesk:
+    """The plugin over fake providers, at a clock the test sets."""
+
+    def __init__(self, tmp_path, monkeypatch, start):
+        self.now, self.calls, self.online = start, [], True
+        monkeypatch.setenv("DAILY_TRADING_CARD_CACHE_DIR", str(tmp_path))
+        monkeypatch.setattr(feed, "datetime", SimpleNamespace(now=lambda _tz: self.now))
+        monkeypatch.setattr(feed, "_get", self.get)
+        client = SimpleNamespace(request_bytes=self.picture)
+        monkeypatch.setattr(feed, "get_http_client", lambda: client)
+        monkeypatch.setattr(artists, "get_http_client", lambda: client)
+        self.shown = []
+        from plugins.daily_trading_card import render as page
+
+        def draw(card, *args, **kwargs):
+            self.shown.append(card["localId"])
+            return render(card, *args, **kwargs)
+
+        monkeypatch.setattr(page, "render", draw)
+        self.plugin = feed.DailyTradingCard({"id": "daily_trading_card"})
+        monkeypatch.setattr(self.plugin, "get_dimensions", lambda _: (800, 480))
+
+    def get(self, url, ctx):
+        self.calls.append(url)
+        if not self.online:
+            raise OSError("offline")
+        if "frankfurter" in url:
+            return dict(fx(), date=self.now.date().isoformat())
+        if "pokemon-species" in url:
+            return {"id": 6}
+        return {**sample(url.rsplit("-", 1)[1]), "illustrator": "Miki Kudo"}
+
+    def picture(self, method, url, **kwargs):
+        self.calls.append(url)
+        if not self.online:
+            raise OSError("offline")
+        out = BytesIO()
+        Image.new("RGB", (200, 280), "lime").save(out, "PNG")
+        return SimpleNamespace(data=out.getvalue())
+
+    def draw(self, **settings):
+        self.calls.clear()
+        with self.plugin.generate_image({"_inkypi_theme": {"mode": "day"}, **settings}, None) as image:
+            return self.shown[-1], read_source_provenance(image)
+
+
+def test_the_card_changes_at_midnight_without_waiting_for_the_next_refresh(tmp_path, monkeypatch):
+    zone = ZoneInfo("America/Los_Angeles")
+    desk = CardDesk(tmp_path, monkeypatch, datetime(2026, 12, 21, 14, 17, tzinfo=zone))
+    number = [f"{feed.card_number(date(2026, 12, day), 'featured'):03}" for day in (21, 22, 23)]
+
+    assert desk.draw() == (number[0], "live")
+    assert any(f"-{number[1]}" in url for url in desk.calls)
+    # The refresh of the same day finds both cards and asks for neither again.
+    assert desk.draw() == (number[0], "fresh_cache") and not desk.calls
+
+    desk.now = datetime(2026, 12, 22, 1, 12, tzinfo=zone)
+    assert desk.draw(_theme_render_only=True) == (number[1], "fresh_cache")
+    assert not desk.calls
+    # Offline at the next refresh: the right card, but the refresh is still one to try again.
+    desk.now = datetime(2026, 12, 22, 14, 17, tzinfo=zone)
+    desk.online = False
+    assert desk.draw() == (number[1], "stale_cache")
+    # Still offline a day later: the page does not turn back to the card before it.
+    desk.now = datetime(2026, 12, 23, 1, 12, tzinfo=zone)
+    assert desk.draw(_theme_render_only=True) == (number[1], "stale_cache")
+    desk.now = datetime(2026, 12, 22, 14, 17, tzinfo=zone)
+    desk.online = True
+    assert desk.draw() == (number[1], "live")
+    desk.now = datetime(2026, 12, 23, 0, 30, tzinfo=zone)
+    assert desk.draw(_cached_render_only=True) == (number[2], "fresh_cache")
+
+
+def test_a_failed_card_for_tomorrow_leaves_todays_page_as_it_is(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import TaskCancelled
+
+    zone = ZoneInfo("America/Los_Angeles")
+    desk = CardDesk(tmp_path, monkeypatch, datetime(2026, 12, 21, 14, 17, tzinfo=zone))
+    today, tomorrow = (f"{feed.card_number(date(2026, 12, day), 'featured'):03}" for day in (21, 22))
+    get, failure = desk.get, [OSError("down")]
+
+    def failing(url, ctx):
+        if url.endswith(f"-{tomorrow}"):
+            raise failure[0]
+        return get(url, ctx)
+
+    monkeypatch.setattr(feed, "_get", failing)
+    assert desk.draw() == (today, "live")
+    failure[0] = TaskCancelled("stopped")
+    with pytest.raises(TaskCancelled):
+        desk.draw()

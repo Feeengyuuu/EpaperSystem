@@ -6820,6 +6820,18 @@ class RefreshTask:
             else None
         )
         if presentation == "media" and theme_mode in {"day", "night"}:
+            kept_picture = getattr(plugin, "kept_theme_picture", None)
+            image = kept_picture(settings, self.device_config, theme_mode) if callable(kept_picture) else None
+            if image is not None:
+                if theme_mode == "night":
+                    image = apply_media_theme_chrome(
+                        image,
+                        instance.plugin_id,
+                        thaw_payload(resolved_theme_context),
+                        resolve_dimensions(self.device_config),
+                    )
+                image.info["inkypi_theme_mode"] = theme_mode
+                return image
             for source_path in self._theme_cache_reuse_paths(instance, theme_mode):
                 if not os.path.exists(source_path):
                     continue

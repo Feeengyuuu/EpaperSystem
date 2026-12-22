@@ -548,7 +548,8 @@ def _supply_chart(canvas, grid, box):
     series = grid.get("series") or []
     forecast = grid.get("forecast") or []
     totals = [sum(point.get(name, 0) for name in FUEL_ORDER) for point in series]
-    ceiling = max([*totals, *(item["mw"] for item in forecast), 1]) * 1.22
+    # The highest point stays low enough for a tag over it to clear the row of "此刻" at the top.
+    ceiling = max([*totals, *(item["mw"] for item in forecast), 1]) * (y1 - y0) / (y1 - y0 - 36)
 
     def px(minutes):
         return x0 + (x1 - x0) * minutes / 1440
@@ -610,7 +611,10 @@ def _traffic(value):
 
 SMALL_WORDS = {"a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs"}
 ACRONYMS = {"nfl", "nba", "mlb", "nhl", "mls", "epl", "ufc", "wwe", "ncaa", "fc", "cf", "sc", "afc", "nfc", "usa", "us",
-            "uk", "ai", "f1", "tv", "fbi", "doj", "cia", "gop", "nasa", "ceo", "ipo", "psg", "ucl", "wnba"}
+            "uk", "ai", "f1", "tv", "fbi", "doj", "cia", "gop", "nasa", "ceo", "ipo", "psg", "ucl", "wnba", "espn", "at&t"}
+# Where a name takes a capital: its start, after a hyphen, after O' and D' ("jerry o'connell").
+NAME_STARTS = re.compile(r"(^\W*(?:[od]['’])?|-)([^\W\d_])")
+INITIALS = re.compile(r"\W*(?:[a-z]\.){2,}\W*")  # "u.s.", "j.d."
 
 
 def _search_title(text):
@@ -618,10 +622,15 @@ def _search_title(text):
     anything already cased or with digits left alone."""
     words = []
     for index, word in enumerate(str(text or "").split()):
-        if word in ACRONYMS:
+        bare = word.strip(",.:;!?'\"()")
+        acronym = re.sub(r"['’]s$", "", bare)
+        if acronym in ACRONYMS:
+            word = word.replace(acronym, acronym.upper(), 1)
+        elif INITIALS.fullmatch(word):
             word = word.upper()
-        elif word.islower() and word.isalpha() and (index == 0 or word not in SMALL_WORDS):
-            word = word[:1].upper() + word[1:]
+        elif (word.islower() and not any(char.isdigit() for char in word)
+              and (index == 0 or bare not in SMALL_WORDS)):
+            word = NAME_STARTS.sub(lambda start: start.group(1).upper() + start.group(2).upper(), word)
         words.append(word)
     return " ".join(words)
 

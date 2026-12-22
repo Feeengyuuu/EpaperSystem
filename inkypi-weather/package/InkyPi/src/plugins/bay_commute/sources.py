@@ -175,7 +175,11 @@ def rank_roads(rows, now):
 
 
 def select_roads(rows, now, limit=3):
-    """Keep the highest-impact closure per route visible before extra rows."""
+    """Keep the highest-impact closure per route visible before extra rows, and another night of a
+    shown closure (its own row in the feed) behind every other one."""
+    def closure(row):
+        return tuple(row.get(key) for key in ("route", "direction", "place", "begin", "facility", "kind"))
+
     ranked = rank_roads(rows, now)
     selected, seen = [], set()
     for row in ranked:
@@ -184,8 +188,14 @@ def select_roads(rows, now, limit=3):
             seen.add(row["route"])
             if len(selected) >= limit:
                 return selected
-    selected.extend(row for row in ranked if row not in selected)
-    return selected[:limit]
+    shown = {closure(row) for row in selected}
+    repeats = []
+    for row in ranked:
+        if row in selected:
+            continue
+        (repeats if closure(row) in shown else selected).append(row)
+        shown.add(closure(row))
+    return [*selected, *repeats][:limit]
 
 
 def parse_roads_csv(text, routes, now, *, window_days=7):
@@ -513,7 +523,9 @@ def parse_bart_advisories(payload):
 
 def parse_bart_elevators(payload):
     """{out, stations} from BART's elevator notice: how many elevators are out of service and at
-    which stations (0 when all are in service, None when the notice cannot be read)."""
+    which stations (0 when all are in service, None when the notice cannot be read). A notice names
+    them by code before what each elevator serves ("16TH: Station; MCAR: Station - Richmond/Bay
+    Point"), as it did by name before ("Civic Center Elevator, Lake Merritt Elevator")."""
     text = " ".join(_cdata(row.get("description")) for row in _bsa_rows(payload)).strip()
     if not text:
         raise ValueError("BART returned no elevator notice")
@@ -522,8 +534,11 @@ def parse_bart_elevators(payload):
     count = re.search(r"\b(\d+|" + "|".join(NUMBER_WORDS) + r")\s+elevators?\b", text, re.IGNORECASE)
     clause = re.search(r"out of service[^:]*:\s*(.+?)(?:\.\s*Thank|\.?\s*$)", text, re.IGNORECASE)
     stations = []
-    if clause:
-        for part in re.split(r",|\band\b", clause.group(1)):
+    codes = re.findall(r"(?:^|[;,]|\band\b)\s*([A-Z0-9]{3,4})\s*:", clause.group(1)) if clause else []
+    if codes:
+        stations = list(dict.fromkeys(codes))
+    elif clause:
+        for part in re.split(r"[,;]|\band\b", clause.group(1)):
             name = re.sub(r"\s*elevators?\b.*$", "", part.strip(" ."), flags=re.IGNORECASE).strip()
             if name and name not in stations:
                 stations.append(name[:40])

@@ -399,13 +399,17 @@ def valid_message(message):
             and all(isinstance(message.get(key), str) for key in ("label", "route", "kind")))
 
 
-def board_notes(message, wall=5):
+def board_notes(message, wall=5, now=None):
     """The note beside the board, fullest wording first: when the sign put the message up, the
     camera on screen that looks at its road (the main view, a numbered one of the ``wall``
-    cameras, or one of the patrol strip's after them) and how many more messages wait. A narrow
-    header takes the first wording that fits, so the camera outlasts the hour and the count."""
+    cameras, or one of the patrol strip's after them) and how many more messages wait. A message put
+    up before today says its day. A narrow header takes the first wording that fits, so the camera
+    outlasts the hour and the count."""
     try:
-        posted = f"{datetime.fromisoformat(str(message.get('posted'))):%H:%M}"
+        at = datetime.fromisoformat(str(message.get("posted")))
+        at = at.astimezone(now.tzinfo) if now is not None and now.tzinfo and at.tzinfo else at
+        days = (now.date() - at.date()).days if now is not None else 0
+        posted = ("昨天 " if days == 1 else f"{at:%m/%d} " if days else "") + f"{at:%H:%M}"
     except (TypeError, ValueError):
         posted = ""
     tied = message.get("camera")
@@ -418,7 +422,7 @@ def board_notes(message, wall=5):
     return list(dict.fromkeys(note for note in notes if note))
 
 
-def _message_board(canvas, message, left, right, wall=5):
+def _message_board(canvas, message, left, right, wall=5, now=None):
     """Draw the message board from ``left`` in the header and return its face's box; None (and
     nothing drawn) when the face does not fit before ``right``.
 
@@ -449,7 +453,7 @@ def _message_board(canvas, message, left, right, wall=5):
         light = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2] > 160
         canvas.text((x + label_w / 2, 14), message["label"], 11, BLACK if light else WHITE, anchor="mm")
         room = right - x - label_w - 6
-        note = next((note for note in board_notes(message, wall) if canvas.width(note, 10, bold=False) <= room), "")
+        note = next((note for note in board_notes(message, wall, now) if canvas.width(note, 10, bold=False) <= room), "")
         if note:
             canvas.text((x + label_w + 6, 14), note, 10, "ink", anchor="lm", bold=False)
     if x + 24 <= right:
@@ -497,7 +501,7 @@ def _cards(canvas, payload, now):
         x += caltrans.width + 12
     # A message one of Caltrans' signs shows that matters takes the note's place, as a board.
     message = payload.get("sign") if valid_message(payload.get("sign")) else None
-    board = _message_board(canvas, message, x, date_left - 12, len(cameras)) if message else None
+    board = _message_board(canvas, message, x, date_left - 12, len(cameras), now) if message else None
     if board is None:
         note = "实时监控" if caltrans is not None else "Caltrans 实时监控"
         if roving:

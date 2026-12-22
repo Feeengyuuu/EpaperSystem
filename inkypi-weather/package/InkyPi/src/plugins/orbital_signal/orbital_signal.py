@@ -157,7 +157,11 @@ LEAGUE_SHORT_NAMES = {
     "UEFA EUROPA LEAGUE": "UEL", "MAJOR LEAGUE BASEBALL": "MLB", "MAJOR LEAGUE SOCCER": "MLS",
     "FORMULA 1": "F1", "FORMULA ONE": "F1", "NATIONAL HOCKEY LEAGUE": "NHL",
     "NATIONAL FOOTBALL LEAGUE": "NFL", "NATIONAL BASKETBALL ASSOCIATION": "NBA",
+    "DOTA 2": "DOTA", "COUNTER-STRIKE": "CS2", "VALORANT": "VAL", "LEAGUE OF LEGENDS": "LOL",
 }
+# A market that closes further off than this says the year of its end instead of the day: a day and
+# month alone read as the next such date.
+MARKET_END_DAYS = 330
 CATEGORY_COLORS = {"ECONOMY": "blue", "SPORT": "orange", "MATCH": "orange", "POLITICS": "red",
                    "CRYPTO": "orange", "TECH": "green"}
 # Fact-grid art: two-tone icons (black shapes take the ink, orange accents the page orange),
@@ -1036,7 +1040,7 @@ class OrbitalSignal(BasePlugin):
             palette,
             family,
         )
-        self._draw_markets(draw, boxes["markets"], payload.get("markets") or [], palette, family, image=image)
+        self._draw_markets(draw, boxes["markets"], payload.get("markets") or [], palette, family, image=image, now=now)
         self._draw_footer(image, boxes["footer"], palette, family, payload.get("news") or [])
         return image
 
@@ -1825,7 +1829,7 @@ class OrbitalSignal(BasePlugin):
         """``amount`` of ``color`` over ``paper``."""
         return tuple(round(paper[index] + (color[index] - paper[index]) * amount) for index in range(3))
 
-    def _draw_markets(self, draw, box, markets, palette, family, image=None):
+    def _draw_markets(self, draw, box, markets, palette, family, image=None, now=None):
         """MARKET HEAT: three gauge columns reaching down the whole panel."""
         left, top, right, bottom = box
         palette = market_palette(palette)
@@ -1870,7 +1874,7 @@ class OrbitalSignal(BasePlugin):
             art_span = (round(left + 1 + index * art_w) + (1 if index else 0), round(left + 1 + (index + 1) * art_w))
             self._column_marks = {}
             try:
-                self._draw_market_column(draw, market, col_left, column_w, top, palette, family, image, art_span)
+                self._draw_market_column(draw, market, col_left, column_w, top, palette, family, image, art_span, now)
             finally:
                 self._column_marks = None
         # A hairline between neighbours, in the pixel the two pictures leave between them.
@@ -1878,7 +1882,8 @@ class OrbitalSignal(BasePlugin):
             x = round(left + 1 + index * art_w)
             draw.line((x, top + ART_TOP, x, columns_bottom + 4), fill=palette["rule"], width=1)
 
-    def _draw_market_column(self, draw, market, col_left, column_w, top, palette, family, image=None, art_span=None):
+    def _draw_market_column(self, draw, market, col_left, column_w, top, palette, family, image=None, art_span=None,
+                            now=None):
         """One market: its event's art across the top fading into the paper (the matchup's two logos
         on it), the question under it, the league tag and the day's move, the gauge, the leading
         option with its picture, its probability, then a facts table of volume, heat and end."""
@@ -1929,7 +1934,10 @@ class OrbitalSignal(BasePlugin):
         if market.get("final"):
             facts.append(("final", "RESULT", "FINAL"))
         elif ends is not None:
-            facts.append(("ends", "ENDS", f"{ends:%d %b}".upper()))
+            now = now or datetime.now(timezone.utc)
+            ends = ends.astimezone(now.tzinfo) if now.tzinfo else ends
+            far = (ends.date() - now.date()).days > MARKET_END_DAYS
+            facts.append(("ends", "ENDS", f"{ends:%b %Y}".upper() if far else f"{ends:%d %b}".upper()))
         self._draw_market_facts(draw, facts, col_left + 6, col_left + column_w - 6, top + FACTS_TOP, palette, family,
                                 image)
 
@@ -2059,7 +2067,7 @@ class OrbitalSignal(BasePlugin):
         icon_w = 18 if league_icon is not None else 0
         # The tag keeps to its column: a long league name steps down a size or gives way to its
         # short form; failing that the row tightens (a smaller move, slimmer padding), and at
-        # last the name ends in "...".
+        # last the league's icon stands for it alone (without one the name ends in "...").
         candidates = tuple(dict.fromkeys((label, LEAGUE_SHORT_NAMES.get(label, label))))
         fitted = None
         for change_size, pad, gap in ((13, 7, 6), (11, 5, 4)):
@@ -2073,17 +2081,22 @@ class OrbitalSignal(BasePlugin):
                     break
             if fitted:
                 break
-        label = fitted or self._fit_text(draw, candidates[0], label_font, label_room)
-        label_w = draw.textbbox((0, 0), label, font=label_font)[2] + 2 * pad
+        if fitted or league_icon is None:
+            label = fitted or self._fit_text(draw, candidates[0], label_font, label_room)
+            label_w = draw.textbbox((0, 0), label, font=label_font)[2] + 2 * pad
+        else:
+            label, label_w = "", 0
         x = round(cx - (icon_w + label_w + gap + change_w) / 2)
         if league_icon is not None:
             # Original coloured provider marks need a light backing in both themes.
             draw.rectangle((x, tag_top, x + 18, tag_top + 18), fill=LEAGUE_ICON_PAPER, outline=tag_color)
             image.paste(league_icon, (x + 9 - league_icon.width // 2, tag_top + 9 - league_icon.height // 2), league_icon)
             x += icon_w
-        draw.rectangle((x, tag_top, x + label_w, tag_top + 18), fill=tag_color)
-        label_h = draw.textbbox((0, 0), label, font=label_font)
-        draw.text((x + pad, tag_top + 9 - (label_h[1] + label_h[3]) / 2), label, font=label_font, fill=palette["white"])
+        if label:
+            draw.rectangle((x, tag_top, x + label_w, tag_top + 18), fill=tag_color)
+            label_h = draw.textbbox((0, 0), label, font=label_font)
+            draw.text((x + pad, tag_top + 9 - (label_h[1] + label_h[3]) / 2), label, font=label_font,
+                      fill=palette["white"])
         change_h = draw.textbbox((0, 0), change_text, font=change_font)
         draw.text((x + label_w + gap, tag_top + 9 - (change_h[1] + change_h[3]) / 2), change_text, font=change_font,
                   fill=palette["green"] if change >= 0 else palette["red"])

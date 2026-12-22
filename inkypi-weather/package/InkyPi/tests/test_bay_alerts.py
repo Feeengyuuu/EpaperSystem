@@ -972,3 +972,12 @@ def test_packaged_map_files_are_parsed_once_and_drawing_leaves_them_unchanged(mo
         map_view.read_overlay("no-such-overlay")
     with pytest.raises(OSError):
         map_view.read_overlay("no-such-overlay")
+
+
+@pytest.mark.parametrize("event, name, kind", [
+    ("Cold Weather Advisory", "寒冷天气提示", "snow"), ("Extreme Cold Warning", "极端严寒警告", "snow"),
+    ("Extreme Cold Watch", "极端严寒监视", "snow"), ("Blizzard Warning", "暴风雪警告", "snow"),
+    ("Snow Squall Warning", "雪飑警告", "snow"), ("Coastal Flood Watch", "沿海洪水监视", "flood"),
+    ("High Surf Watch", "大浪监视", "flood"), ("Freezing Fog Advisory", "冻雾提示", "haze")])
+def test_winter_products_have_their_chinese_name_and_their_hazards_icon(event, name, kind):
+    assert (sources.event_name(event), sources.hazard_kind(event)) == (name, kind)

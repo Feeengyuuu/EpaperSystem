@@ -110,6 +110,13 @@ class BasePlugin:
         """
         raise NotImplementedError("local cached display redraw is not supported")
 
+    def kept_theme_picture(self, settings, device_config, theme_mode):
+        """A media page's own picture for ``theme_mode``, from local files only, or None.
+
+        Without one a theme change reuses the picture drawn for the other theme.
+        """
+        return None
+
     def generate_image(self, settings, device_config):
         raise NotImplementedError("generate_image must be implemented by subclasses")
 

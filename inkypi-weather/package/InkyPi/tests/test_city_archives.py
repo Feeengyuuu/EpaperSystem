@@ -87,14 +87,15 @@ def test_stereo_with_verified_pair_and_missing_modern_photo(tmp_path, monkeypatc
         assert unpaired.getpixel((600, 240)) == (0, 255, 0)
     with plugin.generate_image(dict(settings, _theme_render_only=True), None) as offline:
         assert offline.getpixel((600, 240)) == (0, 255, 0)
-    assert calls == [entry.url, modern]
+    following = PRINTS[(index + 1) % len(PRINTS)].url  # tomorrow's print, kept beforehand
+    assert calls == [entry.url, modern, following]
     with plugin.generate_image(settings, None) as paired:
         assert paired.getpixel((200, 240)) == (0, 255, 0)
         assert paired.getpixel((600, 240))[2] >= 250
         pixels = paired.tobytes()
     with plugin.generate_image(dict(settings, _cached_render_only=True), None) as cached:
         assert cached.tobytes() == pixels
-    assert calls == [entry.url, modern, modern]
+    assert calls == [entry.url, modern, following, modern]
 
 
 def test_missing_large_scan_uses_same_record_small_scan_and_offline_copy(tmp_path, monkeypatch):
@@ -123,10 +124,10 @@ def test_missing_large_scan_uses_same_record_small_scan_and_offline_copy(tmp_pat
     with plugin.generate_image(dict(settings, _cached_render_only=True), None) as cached:
         assert cached.tobytes() == pixels
     assert entry.url.endswith("v.jpg") and entry.small_url.endswith("r.jpg")
-    assert calls == [entry.url, entry.small_url]
+    assert calls[:2] == [entry.url, entry.small_url] and calls.count(entry.url) == 1
 
 
-def test_refresh_reuses_intact_recent_print_with_its_own_provenance(tmp_path, monkeypatch):
+def test_the_print_changes_at_midnight_without_waiting_for_the_next_refresh(tmp_path, monkeypatch):
     monkeypatch.setenv("CITY_ARCHIVES_CACHE_DIR", str(tmp_path))
     plugin = archive.CityArchives({"id": "city_archives"})
     monkeypatch.setattr(plugin, "get_dimensions", lambda _: (800, 480))
@@ -140,7 +141,7 @@ def test_refresh_reuses_intact_recent_print_with_its_own_provenance(tmp_path, mo
 
     settings = {"_inkypi_theme": {"mode": "day"}}
     monkeypatch.setattr(archive, "get_http_client", lambda: SimpleNamespace(request_bytes=get))
-    start = archive.datetime(2026, 12, 21, 12)
+    start = archive.datetime(2026, 12, 25, 12)
     monkeypatch.setattr(archive, "datetime", SimpleNamespace(now=lambda _: start))
     with pytest.raises(RuntimeError, match="馆藏"):
         plugin.generate_image(dict(settings, _theme_render_only=True), None)
@@ -150,8 +151,55 @@ def test_refresh_reuses_intact_recent_print_with_its_own_provenance(tmp_path, mo
         expected = live.tobytes()
     with plugin.generate_image(dict(settings, _theme_render_only=True), None) as cached:
         assert read_source_provenance(cached) == "fresh_cache"
-    monkeypatch.setattr(archive, "datetime", SimpleNamespace(now=lambda _: start + archive.timedelta(days=1)))
+    first = start.date().toordinal()
+    kept = [PRINTS[day % len(PRINTS)].url for day in (first, first + 1)]
+    assert calls == kept
+    monkeypatch.setattr(archive, "datetime", SimpleNamespace(now=lambda _: start + archive.timedelta(hours=13)))
+    with plugin.generate_image(dict(settings, _cached_render_only=True), None) as following:
+        assert read_source_provenance(following) == "fresh_cache"
+        assert following.tobytes() != expected
+        newest = following.tobytes()
+    # Two days on without a refresh: the last print that was kept, marked as an old one.
+    monkeypatch.setattr(archive, "datetime", SimpleNamespace(now=lambda _: start + archive.timedelta(days=2)))
     with plugin.generate_image(dict(settings, _cached_render_only=True), None) as previous:
         assert read_source_provenance(previous) == "stale_cache"
-        assert previous.tobytes() == expected
-    assert calls == [PRINTS[start.date().toordinal() % len(PRINTS)].url]
+        assert previous.tobytes() == newest
+    assert calls == kept
+
+
+def test_tomorrows_pair_is_kept_with_its_modern_view(tmp_path, monkeypatch):
+    monkeypatch.setenv("CITY_ARCHIVES_CACHE_DIR", str(tmp_path))
+    plugin = archive.CityArchives({"id": "city_archives"})
+    monkeypatch.setattr(plugin, "get_dimensions", lambda _: (800, 480))
+    pair = next(index for index, entry in enumerate(PRINTS) if entry.record in COMPARISONS)
+    now = archive.datetime(2026, 12, 21, 12)
+    now += archive.timedelta(days=(pair - 1 - now.date().toordinal()) % len(PRINTS))
+    monkeypatch.setattr(archive, "datetime", SimpleNamespace(now=lambda _: now))
+
+    def get(method, url, **kwargs):
+        if url == PRINTS[pair].url:
+            raise OSError("missing v.jpg")
+        out = BytesIO()
+        Image.new("RGB", (640, 334), "blue" if url == COMPARISONS[PRINTS[pair].record].url else "lime").save(out, "PNG")
+        return SimpleNamespace(data=out.getvalue())
+
+    monkeypatch.setattr(archive, "get_http_client", lambda: SimpleNamespace(request_bytes=get))
+    settings = {"_inkypi_theme": {"mode": "day"}}
+    plugin.generate_image(settings, None).close()
+    now += archive.timedelta(hours=13)
+    with plugin.generate_image(dict(settings, _theme_render_only=True), None) as page:
+        assert read_source_provenance(page) == "fresh_cache"
+        assert page.getpixel((200, 240)) == (0, 255, 0) and page.getpixel((600, 240)) == (0, 0, 255)
+
+
+def test_the_palest_scan_is_stretched_over_the_whole_scale():
+    faint = next(entry for entry in PRINTS if entry.record == "2018704895")
+    other = next(entry for entry in PRINTS if entry.record == "2018705128")
+    scan = Image.linear_gradient("L").resize((231, 420)).point(lambda level: 161 + level * 39 // 255).convert("RGB")
+    with scan:
+        def greys(entry):
+            with render(entry, scan, date(2026, 12, 29), 12, 24) as page:
+                return page.crop((20, 0, 240, 480)).convert("L").getextrema()
+
+        assert greys(faint)[0] < 20 and greys(faint)[1] > 235
+        assert greys(other)[0] >= 160 and greys(other)[1] <= 201

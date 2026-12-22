@@ -1260,6 +1260,68 @@ def test_alert_watch_reads_forecast_header_dates_without_day_labels():
     assert alert["display_until"] == "2026-07-24T23:59:59Z"
 
 
+def test_alert_watch_reads_the_levels_by_day_noaa_writes_since_2026():
+    row = {
+        "product_id": "A20F",
+        "issue_datetime": "2026-12-22 05:38:54.130",
+        "message": (
+            "Space Weather Message Code: WATA20\r\nSerial Number: 1146\r\nIssue Time: 2026 Dec 22 0538 UTC\r\n\r\n"
+            "WATCH: Geomagnetic Storm Category G1 Predicted \r\nHighest Storm Level Predicted by Day:\r\n"
+            "Dec 23:  None (Below G1)   Dec 24:  G1 (Minor)   Dec 25:  None (Below G1)   \r\n"
+            "THIS SUPERSEDES ANY/ALL PRIOR WATCHES IN EFFECT\r\n"
+        ),
+    }
+
+    state, alert = fold_alerts([row], now_utc=datetime(2026, 12, 22, 16, tzinfo=timezone.utc))
+
+    assert state == "active"
+    assert (alert["kind"], alert["severity"]) == ("WATCH", "G1")
+    # The last day with a storm level, not the calm one after it.
+    assert alert["display_until"] == "2026-12-24T23:59:59Z"
+    assert fold_alerts([row], now_utc=datetime(2026, 12, 25, 1, tzinfo=timezone.utc)) == ("confirmed_empty", None)
+
+    # Around New Year the day belongs to the next year.
+    turn = {**row, "issue_datetime": "2026-12-31 05:38:54.130",
+            "message": row["message"].replace("Dec 23:", "Dec 31:").replace("Dec 24:", "Jan 01:").replace("Dec 25:", "Jan 02:")}
+    _state, alert = fold_alerts([turn], now_utc=datetime(2026, 12, 31, 16, tzinfo=timezone.utc))
+    assert alert["display_until"] == "2027-01-01T23:59:59Z"
+    # Two storm days on both sides of the turn are not read as "31 January" as well.
+    both = {**turn, "message": turn["message"].replace("Dec 31:  None (Below G1)", "Dec 31:  G1 (Minor)")}
+    _state, alert = fold_alerts([both], now_utc=datetime(2026, 12, 31, 16, tzinfo=timezone.utc))
+    assert alert["display_until"] == "2027-01-01T23:59:59Z"
+
+    # A later watch for a smaller storm takes the place of the one before it.
+    greater = {"product_id": "A30F", "issue_datetime": "2026-12-21 05:38:54.130",
+               "message": row["message"].replace("1146", "210").replace("G1", "G2")}
+    _state, alert = fold_alerts([row, greater], now_utc=datetime(2026, 12, 22, 16, tzinfo=timezone.utc))
+    assert (alert["serial"], alert["severity"]) == ("1146", "G1")
+
+
+def test_continued_alert_is_an_alert_that_replaces_the_one_it_continues():
+    first = {"product_id": "EF3A", "issue_datetime": "2026-12-11T08:00:00Z",
+             "message": "Serial Number: 3788\nALERT: Electron 2MeV Integral Flux exceeded 1,000pfu"}
+    continued = {"product_id": "EF3A", "issue_datetime": "2026-12-11T09:48:23Z",
+                 "message": ("Serial Number: 3789\nCONTINUED ALERT: Electron 2MeV Integral Flux exceeded 1,000pfu\n"
+                             "Continuation of Serial Number: 3788\nBegin Time: 2026 Dec 06 0705 UTC")}
+
+    state, alert = fold_alerts([continued, first], now_utc=datetime(2026, 12, 11, 10, 30, tzinfo=timezone.utc))
+
+    assert (state, alert["serial"], alert["kind"]) == ("active", "3789", "ALERT")
+    assert alert["headline"] == "Electron 2MeV Integral Flux exceeded 1,000pfu"
+    assert alert["display_until"] == "2026-12-11T12:48:23Z"
+
+
+def test_a_cme_row_tells_when_it_arrives():
+    page = _apod_page_module()
+    event = select_donki_event(flr=[], cme=_fixture("donki_cme.json"), now_utc=NOW_UTC)
+
+    def copy(donki_event):
+        return page._alert_copy(SimpleNamespace(alert=None, donki_event=donki_event, alert_state="confirmed_empty"))[0]
+
+    assert copy(event) == "NASA DONKI | CME 预计 07-22 12:50Z"
+    assert copy({**event, "predicted_arrival_utc": None}) == f"NASA DONKI | CME {event['event_id']}"
+
+
 def test_alert_summary_uses_twenty_four_hours_and_warning_requires_validity():
     summary_state, summary = fold_alerts(_alerts("SUMX01"), now_utc=NOW_UTC)
     warning_state, warning = fold_alerts(_alerts("WARK50"), now_utc=NOW_UTC)

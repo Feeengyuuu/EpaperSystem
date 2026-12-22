@@ -13,12 +13,17 @@ from plugins.box_office_top_movies.box_office_top_movies import (
     BoxOfficeMovie, IMAGE_HEADERS, REQUEST_HEADERS, TMDB_MOVIE_URL, TMDB_SEARCH_URL,
 )
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
-from utils.safe_image import ImageLimits, safe_open_image_response
+from utils.safe_image import ImageLimits, read_limited_response_bytes, safe_open_image
 
 logger = logging.getLogger(__name__)
 # The publisher's full-size posters reach 1350x2000 PNGs of about 3 MB (foreign releases).
 POSTER_LIMITS = ImageLimits(max_bytes=4 * 1024 * 1024, max_width=1600,
                            max_height=2400, max_pixels=3_000_000)
+# Its JPEGs come far larger (2764x4096, or 4.7 MB); they are decoded at the reduced scale nearest
+# above what the poster store keeps, so their size costs no memory.
+JPEG_POSTER_LIMITS = ImageLimits(max_bytes=6 * 1024 * 1024, max_width=5000, max_height=5000,
+                                 max_pixels=12_000_000, allowed_formats=frozenset({"JPEG"}))
+SAVED_POSTER_SIZE = (600, 900)
 # A foreign release's slug names its country after the year: Godzilla-Minus-Zero-(2026-Japan).
 _SLUG_IDENTITY = re.compile(r"(.+)-\(((?:19|20)\d{2})(?:-[A-Za-z][A-Za-z-]*)?\)")
 # Its heading and poster alt text add the original-language title in parentheses.
@@ -299,7 +304,9 @@ def _download_official_poster(plugin, movie, budget, identity, poster):
     with closing(response):
         if response.status_code != 200 or not official_poster_url(response.url, identity[0]):
             return
-        with safe_open_image_response(response, limits=POSTER_LIMITS) as image:
+        data = read_limited_response_bytes(response, max_bytes=JPEG_POSTER_LIMITS.max_bytes)
+        limits = JPEG_POSTER_LIMITS if data.startswith(b"\xff\xd8") else POSTER_LIMITS
+        with safe_open_image(data, limits=limits, draft_size=SAVED_POSTER_SIZE) as image:
             width, height = image.size
             if width < 120 or height < 180 or not 0.45 <= width / height <= 0.85:
                 return

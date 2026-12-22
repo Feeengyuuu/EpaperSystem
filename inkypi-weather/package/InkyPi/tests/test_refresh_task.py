@@ -5516,6 +5516,30 @@ def test_media_theme_redraw_reuses_opposite_or_legacy_cache_without_provider(
     assert not Path(task._staging_cache_path(instance, "night")).exists()
 
 
+def test_media_theme_redraw_prefers_the_plugins_own_picture_for_the_theme(monkeypatch):
+    task, device_config, playlist, configs = _theme_transition_runtime("theme-transition-media-kept")
+    current_dt = datetime(2026, 7, 11, 22, 0, tzinfo=timezone.utc)
+    instance = playlist.plugins[0].snapshot()
+    configs["displayed"]["_manifest"] = _theme_manifest("displayed", presentation="media")
+    device_config.get_resolution = lambda: (40, 24)
+    source_path = Path(task._snapshot_cache_path(instance, "day"))
+    source_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (40, 24), (180, 20, 30)).save(source_path)
+    plugin = ThemeOnlyRecordingPlugin(configs["displayed"], color="white")
+    asked = []
+    plugin.kept_theme_picture = lambda _settings, _device, mode: (
+        asked.append(mode) or Image.new("RGB", (40, 24), (20, 30, 180)))
+    monkeypatch.setattr("refresh_task.get_plugin_instance", lambda _config: plugin)
+    monkeypatch.setattr(task, "_get_current_datetime", lambda: current_dt)
+
+    result = task._execute_command(task._select_scheduled_command(current_dt))
+
+    assert asked == ["night"] and plugin.calls == []
+    assert result.getpixel((20, 12)) == (20, 30, 180)
+    assert result.getpixel((6, 12)) != (20, 30, 180)  # the night frame, as a refresh draws it
+    assert result.info["inkypi_theme_mode"] == "night"
+
+
 def test_opposite_theme_cache_is_not_background_missing_until_data_is_due(
     monkeypatch,
 ):
