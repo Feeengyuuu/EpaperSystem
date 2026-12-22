@@ -115,12 +115,14 @@ F1_GRAND_PRIX_ZH = (
     ("mexico", "墨西哥城"),
     ("miami", "迈阿密"),
     ("monaco", "摩纳哥"),
+    ("portuguese", "葡萄牙"),
     ("qatar", "卡塔尔"),
     ("saudi", "沙特阿拉伯"),
     ("singapore", "新加坡"),
     ("spanish", "西班牙"),
     ("são paulo", "圣保罗"),
     ("sao paulo", "圣保罗"),
+    ("turkish", "土耳其"),
     ("united states", "美国"),
 )
 # Each circuit (Jolpica's circuitId): its Chinese name, the city it is reached from, the lap's
@@ -134,6 +136,7 @@ F1_CIRCUITS = {
     "hungaroring": ("亨格罗宁赛道", "布达佩斯", 4.381, 70),
     "imola": ("伊莫拉赛道", "伊莫拉", 4.909, 63),
     "interlagos": ("英特拉格斯赛道", "圣保罗", 4.309, 71),
+    "istanbul": ("伊斯坦布尔公园赛道", "伊斯坦布尔", 5.338, 58),
     "jeddah": ("吉达滨海赛道", "吉达", 6.174, 50),
     "losail": ("卢赛尔国际赛道", "卢赛尔", 5.419, 57),
     "madring": ("马德林赛道", "马德里", 5.474, None),
@@ -141,6 +144,7 @@ F1_CIRCUITS = {
     "miami": ("迈阿密国际赛道", "迈阿密", 5.412, 57),
     "monaco": ("摩纳哥赛道", "蒙特卡洛", 3.337, 78),
     "monza": ("蒙扎赛道", "蒙扎", 5.793, 53),
+    "portimao": ("阿尔加维国际赛道", "波尔蒂芒", 4.653, 66),
     "red_bull_ring": ("红牛环赛道", "斯皮尔伯格", 4.318, 71),
     "rodriguez": ("罗德里格斯兄弟赛道", "墨西哥城", 4.304, 71),
     "sepang": ("雪邦国际赛道", "吉隆坡", 5.543, 56),
@@ -191,7 +195,11 @@ class F1RenderMixin:
         lower = timeline_y + F1_TIMELINE_HEIGHT + 4
         middle = (left + right) // 2
         self._draw_vertical_split(draw, middle + 4, lower + 2, bottom)
-        self._draw_f1_standings(image, draw, (left, lower, middle - 6, bottom), selected.get("driver_standings") or [], spec)
+        standings = selected.get("driver_standings") or []
+        # Until a season's first race the table is still the last one's: it says so.
+        season = str((standings[0] if standings else {}).get("season") or "")
+        heading = f"DRIVERS {season}" if season and race.get("season") and season != race["season"] else "DRIVERS"
+        self._draw_f1_standings(image, draw, (left, lower, middle - 6, bottom), standings, spec, heading)
         leaderboard = selected.get("leaderboard") or []
         if live and leaderboard:
             session = (selected.get("live_session") or {}).get("label") or "LIVE"
@@ -391,9 +399,9 @@ class F1RenderMixin:
         else:
             draw.ellipse(box, fill=COLORS["panel"], outline=COLORS["border"], width=1)
 
-    def _draw_f1_standings(self, image, draw, box, standings, spec):
+    def _draw_f1_standings(self, image, draw, box, standings, spec, heading="DRIVERS"):
         x1, y1, x2, y2 = [int(value) for value in box]
-        y = self._draw_kit_column_header(draw, x1, y1, x2, spec, "DRIVERS")
+        y = self._draw_kit_column_header(draw, x1, y1, x2, spec, heading)
         if not standings:
             self._draw_text_in_box(draw, (x1 + 4, y, x2, y + 14), "积分榜更新中", self._font(9, True), COLORS["muted"])
             return

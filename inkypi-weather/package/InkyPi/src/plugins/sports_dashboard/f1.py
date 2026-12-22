@@ -28,6 +28,8 @@ SportsDashboard = None
 # keyless callers) the summaries wait this long between tries; the newest this many are kept.
 F1_DIGEST_SESSIONS_TTL = timedelta(hours=6)
 F1_DIGEST_BLOCKED_WAIT = timedelta(minutes=15)
+# A finished session OpenF1 has no (or not all) data of, yet or ever, is asked for again after this.
+F1_DIGEST_EMPTY_WAIT = timedelta(hours=1)
 F1_DIGEST_KEEP = 16
 
 # The season's results for the drivers' bars: Grand Prix then sprint pages, one per render.
@@ -43,6 +45,8 @@ class F1Mixin:
             parsed = self._parse_f1_jolpica_bundle(payload, timezone_info)
             self._attach_f1_season_form(parsed, settings, f1_domain.standings_through((payload or {}).get("driver_standings")))
             return parsed, source_state
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("F1 Jolpica fetch failed: %s", exc)
         return self._fallback_f1_data(timezone_info), "F1 FALLBACK"
@@ -76,10 +80,15 @@ class F1Mixin:
 
         try:
             payload = self._fetch_f1_jolpica_bundle(settings, cache_key, now_utc)
-        except Exception:
+        except TaskCancelled:
+            raise
+        except Exception as exc:
             if has_compatible_cache:
+                logger.warning("F1 Jolpica refresh failed, the last reading stays: %s", exc)
                 return cache, "JOLPICA STALE", cache.get("fetched_at")
             raise
+        if has_compatible_cache:
+            payload = f1_domain.keep_last_season(payload, cache)
 
         try:
             self._write_json_file(cache_path, payload)
@@ -104,6 +113,10 @@ class F1Mixin:
                     headers={"Accept": "application/json", "User-Agent": "InkyPi/1.0"},
                     timeout=20,
                 )
+                if key == "results" and response.status_code == 404:
+                    # No race run yet: "current" is the new season from 1 January.
+                    payloads[key] = {}
+                    continue
                 response.raise_for_status()
                 payloads[key] = response.json()
         finally:
@@ -158,8 +171,10 @@ class F1Mixin:
         if source is not None:
             if self._f1_jolpica_calls_left(settings, now_utc) <= 0:
                 return form
+            # The standings' own season: "current" is already the new one while the last table stands.
+            suffix = source.replace("current", through.split("/")[0])
             try:
-                total, races = self._fetch_f1_season_page(settings, source, offsets.get(source, 0))
+                total, races = self._fetch_f1_season_page(settings, suffix, offsets.get(source, 0))
             except TaskCancelled:
                 raise
             except Exception as exc:
@@ -367,7 +382,9 @@ class F1Mixin:
     def _load_f1_session_digests(self, selected, settings, now):
         """(digests by session key, OpenF1's sessions for the targets' years). Between sessions it
         fetches the year's sessions now and then and at most one missing digest per render; while
-        a session runs OpenF1 refuses keyless callers, so it waits a while and serves what it has."""
+        a session runs OpenF1 refuses keyless callers, so it waits a while and serves what it has.
+        A session without results yet, or one that failed, waits by itself: the next render goes on
+        with the others."""
         path = self._f1_digest_cache_path()
         cache = self._read_json_file(path)
         if cache.get("version") != f1_digest.DIGEST_VERSION:
@@ -385,38 +402,56 @@ class F1Mixin:
                 return digests, sessions
             fetched = []
             for year in years:
-                rows = self._f1_openf1_get(settings, "sessions", {"year": year})
+                try:
+                    rows = self._f1_openf1_get(settings, "sessions", {"year": year})
+                except TaskCancelled:
+                    raise
+                except Exception as exc:
+                    logger.warning("F1 list of sessions unavailable: %s", exc)
+                    rows = None
                 if rows is None:
                     cache["blocked_until"] = (now + F1_DIGEST_BLOCKED_WAIT).isoformat()
                     self._write_f1_digest_cache(path, cache)
                     return digests, sessions
                 fetched.extend(rows)
-            sessions = cache["sessions"] = fetched
+            sessions = cache["sessions"] = fetched or sessions
             cache.update(years=years, sessions_fetched_at=now.isoformat())
             changed = True
+        waits = {key: until for key, until in (cache.get("retry_after") or {}).items()
+                 if now < (f1_digest.parse_time(until) or now)}
         for target in targets:
             match = f1_digest.match_session(sessions, target.get("start"))
             key = str((match or {}).get("session_key") or "")
-            if not key or key in digests or not f1_digest.historical(match, now):
+            if not key or key in digests or key in waits or not f1_digest.historical(match, now):
                 continue
             if self._f1_openf1_calls_left(settings, now) < (4 if f1_digest.is_race(match) else 2):
                 break
-            digest = self._fetch_f1_session_digest(settings, match)
-            if digest is None:
-                cache["blocked_until"] = (now + F1_DIGEST_BLOCKED_WAIT).isoformat()
-            elif digest.get("top"):
-                digests[key] = digest
+            try:
+                digest = self._fetch_f1_session_digest(settings, match)
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                logger.warning("F1 session summary failed: %s", exc)
+                waits[key] = (now + F1_DIGEST_BLOCKED_WAIT).isoformat()
+            else:
+                if digest is None:
+                    cache["blocked_until"] = (now + F1_DIGEST_BLOCKED_WAIT).isoformat()
+                elif digest.get("top"):
+                    digests[key] = digest
+                else:
+                    waits[key] = (now + F1_DIGEST_EMPTY_WAIT).isoformat()
             changed = True
             break
         if changed:
             # The newest sessions' summaries are the ones shown; older ones go.
             kept = sorted(digests.items(), key=lambda item: str(item[1].get("date_end") or ""))[-F1_DIGEST_KEEP:]
-            cache["digests"] = dict(kept)
+            cache.update(digests=dict(kept), retry_after=waits)
             self._write_f1_digest_cache(path, cache)
         return cache["digests"], sessions
 
     def _fetch_f1_session_digest(self, settings, session):
-        """A finished session's summary, or None when OpenF1 refused (a session is running)."""
+        """A finished session's summary, {} while OpenF1 lacks a part of it (a summary is kept for
+        good), or None when it refused (a session is running)."""
         params = {"session_key": session.get("session_key")}
         parts = {"results": "session_result", "drivers": "drivers"}
         if f1_digest.is_race(session):
@@ -426,12 +461,14 @@ class F1Mixin:
             rows = self._f1_openf1_get(settings, endpoint, params)
             if rows is None:
                 return None
+            if not rows:
+                return {}
             data[name] = rows
         return f1_digest.session_digest(session, **data)
 
     def _f1_openf1_get(self, settings, endpoint, params):
-        """One OpenF1 request, counted against the day's budget: its rows, or None when OpenF1
-        refuses keyless callers (a session is running)."""
+        """One OpenF1 request, counted against the day's budget: its rows (none is a 404), or None
+        when OpenF1 refuses keyless callers (a session is running)."""
         try:
             response = get_http_session().get(
                 f"{self._f1_openf1_base_url(settings)}/{endpoint}",
@@ -443,6 +480,8 @@ class F1Mixin:
             self._record_f1_openf1_call(settings, datetime.now(timezone.utc))
         if response.status_code in (401, 403):
             return None
+        if response.status_code == 404:
+            return []
         response.raise_for_status()
         data = response.json()
         return data if isinstance(data, list) else []
