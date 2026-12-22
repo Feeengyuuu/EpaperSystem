@@ -167,9 +167,11 @@ class SourceBook:
 
     def _resting(self, source, cached, now):
         """Whether a source that failed lately is left alone in this refresh. One without a kept
-        reading, or whose reading an earlier release wrote, is always asked."""
+        reading that can still be shown, or whose reading an earlier release wrote, is always asked."""
         failure = self._failure(cached)
         if failure is None or cached.get("schema") != self.schema or manual_refresh():
+            return False
+        if not -CLOCK_SKEW_SECONDS <= self._age(cached, now) <= source.usable_seconds:
             return False
         failed_at = parse_utc(failure.get("at"))
         if failed_at is None:

@@ -543,6 +543,24 @@ def test_only_a_kept_reading_of_this_release_lets_a_source_rest(tmp_path):
                         context=_context())["state"] == LIVE
 
 
+def test_a_source_whose_kept_reading_can_no_longer_be_shown_does_not_rest(tmp_path):
+    """An expired reading leaves an empty place on the page: waiting then only keeps it empty longer."""
+    def daily(fetch):
+        return Source("flu", {}, fetch, fresh_seconds=12 * 3600, usable_seconds=86400)
+
+    book, calls = _book(tmp_path), []
+    book.load(daily(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    for hours in (21.5, 22.5, 23.5):  # the third failure in a row asks for an hour's rest
+        book.load(daily(_failing(calls)), NOW + timedelta(hours=hours), allow_network=True, context=_context())
+    assert book.load(daily(_failing(calls)), NOW + timedelta(hours=23.75), allow_network=True,
+                     context=_context())["error"] == "backoff"
+    gone = book.load(daily(_failing(calls)), NOW + timedelta(hours=24.25), allow_network=True, context=_context())
+    assert (gone["state"], gone["error"], len(calls)) == (UNAVAILABLE, "RuntimeError", 4)
+    back = book.load(daily(lambda _ctx: {"value": 2}), NOW + timedelta(hours=25), allow_network=True,
+                     context=_context())
+    assert (back["state"], back["data"]) == (LIVE, {"value": 2})
+
+
 def test_a_failure_that_cannot_be_noted_changes_nothing_else(tmp_path, monkeypatch):
     book = _book(tmp_path)
     book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
