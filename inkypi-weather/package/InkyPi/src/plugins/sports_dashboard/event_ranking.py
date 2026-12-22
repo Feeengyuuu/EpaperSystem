@@ -160,6 +160,12 @@ def team_sport_tier(sport, event):
         if all(value <= 25 for value in ranks) or min(ranks) <= 5:
             return "B"
         return "C"
+    if sport == "NHL":
+        # ESPN's notes: "East 1st Round - Game 4", "West Final - Game 1", "Stanley Cup Final - Game 2".
+        text = _text(event, "headline", "note")
+        if "STANLEY CUP FINAL" in text:
+            return "S"
+        return "A" if event.get("postseason") or _has(r"\bROUND\b|\bFINALS?\b|PLAYOFF", text) else "C"
     if sport == "PGA":
         name = _text(event, "name_en", "name")
         if _has(r"MASTERS|PGA CHAMPIONSHIP|U\.?S\.? OPEN|OPEN CHAMPIONSHIP|THE OPEN\b", name):

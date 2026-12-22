@@ -1,5 +1,6 @@
 from .common import *
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
+from .espn_status import called_off
 from .football_espn import fetch_scoreboard
 from security.ssrf import validate_browser_target
 
@@ -1618,7 +1619,7 @@ class WorldCupMixin:
             if not start_time:
                 continue
             away, home = SportsDashboard._nba_competitors_by_side(competition.get("competitors") or [])
-            if not away or not home:
+            if not away or not home or called_off(competition.get("status") or event.get("status")):
                 continue
             state = SportsDashboard._worldcup_espn_event_state(event, competition)
             show_score = SportsDashboard._worldcup_state_has_score(state)
@@ -1950,14 +1951,14 @@ class WorldCupMixin:
         description = str(status_type.get("description") or "").strip().upper()
         detail = str(status_type.get("detail") or status_type.get("shortDetail") or "").strip().upper()
         combined = " ".join(part for part in (name, description, detail) if part)
+        if called_off(status):
+            return "POSTPONED"
         if status_type.get("completed") is True or state == "post" or "FULL_TIME" in combined or combined in {"FT", "FINAL"}:
             if "PEN" in combined:
                 return "PEN"
             if "AET" in combined or "EXTRA" in combined:
                 return "AET"
             return "FT"
-        if "POSTPONED" in combined:
-            return "POSTPONED"
         # Scheduled games expose their kickoff as a human-readable date in ``detail`` (e.g.
         # "Sun, June 21st at 12:00 PM EDT"). The ordinal day suffixes ("1st"/"21st" -> "1ST",
         # "2nd"/"22nd" -> "2ND") would otherwise be misread as first/second half below, marking
