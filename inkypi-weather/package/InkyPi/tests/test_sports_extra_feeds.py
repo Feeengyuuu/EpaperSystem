@@ -467,6 +467,13 @@ def test_motogp_reads_the_weekend_its_sessions_the_last_race_and_the_standings()
         "23e50438-a657-4fb0-a190-3262b5472f29", 7, 8, 10)
 
 
+def test_every_grand_prix_name_of_the_feed_has_its_chinese_name():
+    assert motogp.grand_prix_zh("GRAND PRIX OF THE UNITED STATES") == "美国大奖赛"
+    assert motogp.grand_prix_zh("GRAND PRIX DE FRANCE") == "法国大奖赛"
+    assert motogp.grand_prix_zh("GRAND PRIX OF THE AMERICAS") == "美洲大奖赛"
+    assert motogp.grand_prix_zh("GRAND PRIX OF NOWHERE") == ""
+
+
 # Two rows of the 2026 table as /v2/results/world-standings answers it (trimmed to the fields read).
 WORLD_STANDINGS = {"classification": {"rider": [
     {"position": 2, "rider": {"full_name": "Marco Bezzecchi", "country": {"iso": "IT", "name": "Italy"}, "number": 72,

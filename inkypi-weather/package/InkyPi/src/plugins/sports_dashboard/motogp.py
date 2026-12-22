@@ -40,7 +40,7 @@ PLACES_ZH = {"QATAR": "卡塔尔", "MALAYSIA": "马来西亚", "AUSTRALIA": "澳
              "CZECHIA": "捷克", "CZECH REPUBLIC": "捷克", "JAPAN": "日本", "INDONESIA": "印度尼西亚",
              "THAILAND": "泰国", "ARGENTINA": "阿根廷", "THE AMERICAS": "美洲", "AMERICAS": "美洲", "INDIA": "印度",
              "KAZAKHSTAN": "哈萨克斯坦", "BRAZIL": "巴西", "EMILIA-ROMAGNA": "艾米利亚-罗马涅",
-             "SOLIDARITY": "团结", "USA": "美国"}
+             "SOLIDARITY": "团结", "USA": "美国", "THE UNITED STATES": "美国"}
 
 
 def _when(value):
@@ -59,7 +59,7 @@ def _day(value):
 
 
 def grand_prix_zh(name):
-    match = re.search(r"GRAND PRIX OF (.+)$", str(name or "").upper().strip())
+    match = re.search(r"GRAND PRIX (?:OF|DE) (.+)$", str(name or "").upper().strip())
     place = PLACES_ZH.get(match.group(1).strip()) if match else None
     return f"{place}大奖赛" if place else ""
 
