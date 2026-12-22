@@ -2102,6 +2102,9 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                     raise
                 logger.warning("China holiday API unavailable, reading the saved Google feed | error_type=%s",
                                type(exc).__name__)
+                # The refresh's other month does not wait for it again.
+                if getattr(self, "_calendar_source_downloads", None) is not None:
+                    self._calendar_source_downloads[("cn_holidays", selected_date.year)] = {}
         cal = self._shared_for_refresh(
             ("parsed", str(source["url"] or "").strip()),
             lambda: icalendar.Calendar.from_ical(self._read_calendar_source(source["url"])),
@@ -2455,8 +2458,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
         time_label = self._time_label_from_value(occurrence_start, tz) if source.get("kind") == "personal" else ""
         starts_at = self._datetime_from_value(occurrence_start, tz) if source.get("kind") == "personal" else None
-        # A day is also what an event without an end is given: its end is not known.
-        ends_at = starts_at + duration if starts_at and duration != timedelta(days=1) else None
+        ends_at = starts_at + duration if starts_at else None
         events = []
         current = max(start_date, month_start)
         last = min(end_date, month_end)
@@ -2481,16 +2483,14 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         start = self._component_value(component, "dtstart", tz)
         if not start:
             return None, timedelta(days=1)
+        # Without an end an all-day event lasts its day and a timed one no time at all (RFC 5545).
+        shortest = timedelta(0) if isinstance(start, datetime) else timedelta(days=1)
         end = self._component_value(component, "dtend", tz)
-        if not end:
-            end = start + timedelta(days=1)
         try:
-            duration = end - start
-        except TypeError:
-            duration = timedelta(days=1)
-        if duration <= timedelta(0):
-            duration = timedelta(days=1)
-        return start, duration
+            duration = end - start if end else component.decoded("duration")
+        except (KeyError, TypeError, ValueError):
+            duration = shortest
+        return start, max(duration, shortest) if isinstance(duration, timedelta) else shortest
 
     def _component_value(self, component, key, tz):
         try:
@@ -2678,7 +2678,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             return False
         if event_date.year != selected_date.year or event_date.month != selected_date.month:
             return False
-        # Over once it has ended, or has started when its end is not known.
+        # Over once it has ended, or has started when its end is not known (a broadcast).
         over_at = event.get("ends_at") or event.get("starts_at")
         if over_at and reference_dt and over_at < reference_dt:
             return False

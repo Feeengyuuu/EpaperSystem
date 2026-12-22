@@ -488,6 +488,7 @@ def test_smoke_is_called_smoke_and_bad_air_is_said_before_poor_sight():
     assert view(4, 741)["mascot"]["line"] == "空气不好，少开窗"
     assert (view(0, 741)["condition"], view(0, 741)["mascot"]["line"]) == ("雾", "雾大，开车慢一点")
     assert view(0, 721)["condition"] == "霾" and "雾" not in view(0, 721)["mascot"]["line"]
+    assert view(0, 781)["condition"] == "龙卷风" and "雾" not in view(0, 781)["mascot"]["line"]
     # Open-Meteo's fog comes without an id.
     assert view(0, None)["condition"] == "雾"
 

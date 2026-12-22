@@ -190,9 +190,11 @@ def choose_scene(events, today, now, weather_slug=None):
     next_plan = (f"{clock_text(upcoming_today[0]['starts_at'])} {plan_kind(upcoming_today[0])}"
                  if upcoming_today else None)
 
+    own_days = _own_days(events)
     for event in todays:
         festival = festival_of(event)
-        if festival:
+        # A day off before the festival itself is not greeted as it: the countdown goes on.
+        if festival and own_days.get(festival[0], today) <= today:
             key, _name, greeting, host = festival
             return Scene(host, "wave", EVES.get(key, key), _lines(greeting, next_plan), part, f"festival:{key}")
     if any(_BIRTHDAY.search(_title(event)) for event in todays):
@@ -240,6 +242,12 @@ def _lines(first, second=None):
     return (first, second) if second and second != first else (first,)
 
 
+def _own_days(events):
+    """{festival key: its own day}, where the source tells it. Days off can start before the festival
+    (清明节 on their second or third), so for these only that day counts."""
+    return {festival_of(event)[0]: event["date"] for event in events if event.get("festival_day") and festival_of(event)}
+
+
 def _next_notable(events, today):
     """The nearest notable day within COUNTDOWN_DAYS, as one bubble line."""
     tomorrow = today + timedelta(days=1)
@@ -248,16 +256,14 @@ def _next_notable(events, today):
         key=lambda event: event["starts_at"],
     )
     candidates = []
-    # Days off can start before the festival (清明节 on its second or third): where the source tells
-    # the festival's own day, only that one counts.
-    dated = {festival_of(event)[0] for event in events if event.get("festival_day") and festival_of(event)}
+    own_days = _own_days(events)
     for event in events:
         days = (event["date"] - today).days
         if not 1 <= days <= COUNTDOWN_DAYS:
             continue
         festival = festival_of(event)
         if festival:
-            if festival[0] in EVES or festival[0] in dated and not event.get("festival_day"):
+            if festival[0] in EVES or festival[0] in own_days and not event.get("festival_day"):
                 continue
             candidates.append((days, 0, days_text(days, festival[1])))
         elif _BIRTHDAY.search(_title(event)):

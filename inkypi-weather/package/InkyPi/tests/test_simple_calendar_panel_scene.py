@@ -189,6 +189,14 @@ def test_days_off_that_start_early_do_not_bring_the_festival_forward():
             for day in (3, 4, 5)]
     thursday = date(2027, 4, 1)
     assert choose_scene(days, thursday, at(thursday, 13)).lines[0] == "清明节还有 4 天"
+    # Nor is the first day off greeted as the festival: that waits for the day itself.
+    assert choose_scene(days, date(2027, 4, 3), at(date(2027, 4, 3), 13)).lines[0] == "后天就是清明节"
+    assert choose_scene(days, date(2027, 4, 5), at(date(2027, 4, 5), 13)).lines[0] == "清明安康"
+    eve = date(2026, 2, 16)
+    spring = [{**holiday(date(2026, 2, day), "春节 休9天", "CN"), "day_off": "off", **({"festival_day": True} if day == 17 else {})}
+              for day in range(15, 24)] + [holiday(eve, "除夕", "CN")]
+    lines = [choose_scene(spring, date(2026, 2, day), at(date(2026, 2, day), 13)).lines[0] for day in (15, 16, 17, 20)]
+    assert lines == ["后天就是春节", "过年好！", "过年好！", "过年好！"]
     # A snapshot from before the festival's own day was kept still counts to the first one.
     old = [{key: value for key, value in day.items() if key != "festival_day"} for day in days]
     assert choose_scene(old, thursday, at(thursday, 13)).lines[0] == "后天就是清明节"

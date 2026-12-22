@@ -24,8 +24,8 @@ CONDITIONS = {
     "53": ("小雨", "rain"), "56": ("冻毛毛雨", "rain"), "57": ("冻雨", "rain"), "71": ("小雪", "snow"),
     "73": ("中雪", "snow"), "77": ("雪粒", "snow"),
 }
-# OpenWeather's smoke, haze, dust and ash, which come with the fog's icon.
-MURKY_AIR = {711: "烟", 721: "霾", 731: "沙尘", 751: "沙尘", 761: "沙尘", 762: "火山灰"}
+# OpenWeather's smoke, haze, dust, ash, squalls and tornado, which come with the fog's icon.
+MURKY_AIR = {711: "烟", 721: "霾", 731: "沙尘", 751: "沙尘", 761: "沙尘", 762: "火山灰", 771: "飑", 781: "龙卷风"}
 # Scenes that differ by day and night; the others read the same at any hour.
 SCENES_WITH_NIGHT = {"clear", "cloudy"}
 # The hero's illustration for each condition (art/hero/, generated as one set): "<name>-day"
