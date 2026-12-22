@@ -16,7 +16,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -49,8 +49,9 @@ from . import news_art, news_pictures
 from . import news_common as common
 from .news_brief import DEFAULT_MODEL, NEWS_TAG_MAX_CHARS, NewsBriefMixin, summary_model  # noqa: F401
 from .news_common import MAINLAND_NEWS_MAX, WORLD_NEWS_MAX
+from .news_blocks import photo_first, story_blocks
 from .news_layout import NewsPage, date_text as news_date_text
-from .news_market import MARKET_GROUPS, MARKET_LOGOS, MARKET_SHORT_NAMES, NewsMarketMixin
+from .news_market import MARKET_GROUPS, MARKET_SHORT_NAMES, NewsMarketMixin
 from .news_sources import NewsSourcesMixin, lead_image_url
 
 logger = logging.getLogger(__name__)
@@ -58,34 +59,27 @@ logger = logging.getLogger(__name__)
 DEFAULT_TITLE = "整点新闻"
 DEFAULT_FONT = "Microsoft YaHei"
 PLUGIN_DIR = Path(__file__).resolve().parent
-# The header strip between the wordmark and the date: a generated TV newsroom (its source record
-# beside it).
-TITLE_BACKGROUND_IMAGE = "title_bg_newsroom.png"
-TITLE_BACKGROUND_SIZE = (922, 96)
 TITLE_WORDMARK_IMAGE = "title_wordmark.png"
 TITLE_WORDMARK_SIZE = (220, 58)
-MARKET_LOGO_DIR = PLUGIN_DIR / "market_logos"
 SUMMARY_SCHEMA_VERSION = "mainland-world-lead-tags-v20"
-# The page's accents are refined modern tones, not the panel's six pure inks: a crimson
-# for the 头条 seal and mainland news, a cobalt for world news, and an emerald that
-# pairs with the crimson for market moves (each board in its own convention, see
-# news_layout). Night lifts each tone so it reads on black.
-PAGE_DAY_COLOURS = {"lead": (200, 30, 50), "red": (200, 30, 50), "blue": (37, 84, 199), "green": (5, 150, 105)}
-PAGE_NIGHT_COLOURS = {"lead": (220, 48, 66), "red": (255, 99, 112), "blue": (122, 162, 255),
-                      "green": (52, 211, 153), "panel": (0, 0, 0)}
+# The page's accents are refined modern tones, not the panel's six pure inks: crimson for mainland
+# news, cobalt for world news, and one tone to each family of subjects (news_layout.TAG_ACCENTS).
+# Emerald pairs with the crimson for market moves. Night lifts each tone so it reads on black.
+PAGE_DAY_COLOURS = {"red": (200, 30, 50), "blue": (37, 84, 199), "green": (5, 140, 98), "amber": (196, 98, 0),
+                    "violet": (108, 62, 190), "teal": (10, 122, 142)}
+PAGE_NIGHT_COLOURS = {"red": (255, 99, 112), "blue": (122, 162, 255), "green": (52, 211, 153),
+                      "amber": (255, 168, 64), "violet": (184, 150, 255), "teal": (72, 204, 220), "panel": (0, 0, 0)}
 # The page is laid out for the 800x480 panel; other displays get it scaled to fit.
 PAGE_SIZE = (800, 480)
 # The lead story's picture (its RSS item's, see news_sources.LEAD_IMAGE_HOSTS): fetched on a data
 # refresh into its own cache, at most this large, within this many seconds; a redraw reads the cache.
 LEAD_PHOTO_PIXELS = (360, 240)
 LEAD_PHOTO_SECONDS = 12
-# The first STORY_PHOTOS stories of each column show their article's picture where the topic badge
-# stood: at most STORY_NEW_PAGES article pages are read for them a refresh (the rest wait for the
-# next one), within STORY_PHOTO_SECONDS, each picture kept this small.
-STORY_PHOTOS = 4
-STORY_NEW_PAGES = 6
-STORY_PHOTO_SECONDS = 20
-STORY_PHOTO_PIXELS = (152, 120)
+# One story of each block of stories (news_blocks) lends it its article's picture: at most
+# STORY_NEW_PAGES article pages are read for them a refresh, within STORY_PHOTO_SECONDS.
+STORY_NEW_PAGES = 12
+STORY_PHOTO_SECONDS = 30
+STORY_PHOTO_PIXELS = (480, 360)
 LEAD_PHOTO_USER_AGENT = "InkyPi Daily AI News/1.0"
 # The lead's headline is set in a newspaper's serif banner face (Noto Serif SC at its heaviest,
 # kept to GB 2312, tools/build_news_headline_font.py); a headline it cannot set whole keeps the
@@ -105,6 +99,11 @@ SOURCE_LOGO_NAMES = (
     ("France 24", "france24"), ("德国之声", "dw"), ("PBS", "pbs_newshour"), ("ABC", "abc_news"), ("香港电台", "rthk"),
     ("RTHK", "rthk"),
 )
+
+# What an outlet is called on the page; another goes by its feed's name.
+OUTLET_NAMES = {"chinanews": "中新网", "bbc_news": "BBC", "npr": "NPR", "nyt": "纽约时报", "guardian": "卫报",
+                "al_jazeera": "半岛电视台", "france24": "法国24", "dw": "德国之声", "pbs_newshour": "PBS", "abc_news": "ABC",
+                "rthk": "香港电台"}
 
 
 class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin):
@@ -374,17 +373,14 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             photo = self._lead_picture(lead, settings) if lead else None
             if photo is not None:
                 lead["photo"] = photo
-            story_photos = self._story_pictures((mainland, world), settings)
-            for item in mainland + world:
-                if story_photos.get(item.get("photo_url")) is not None:
-                    item["photo"] = story_photos[item["photo_url"]]
+            columns = [story_blocks(mainland), story_blocks(world)]
+            story_photos = self._story_pictures(columns, settings)
             NewsPage(self, img, palette, DEFAULT_FONT).render(
                 title=title,
                 lead=lead,
-                mainland=mainland,
-                world=world,
+                columns=list(zip(("国内", "国际"), columns)),
                 quotes=self._page_quotes(payload),
-                meta=self._page_meta(payload, now),
+                meta=self._page_meta(payload, now, lead, mainland, world),
             )
             result = img if tuple(dimensions) == PAGE_SIZE else self._fit_page(img, dimensions, palette["background"])
             return result
@@ -411,11 +407,6 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         palette.update(PAGE_NIGHT_COLOURS if night else PAGE_DAY_COLOURS)
         return palette
 
-    @staticmethod
-    def _contrast_ink(colour, palette) -> tuple[int, int, int]:
-        red, green, blue = [int(value) for value in tuple(colour)[:3]]
-        return (0, 0, 0) if 0.299 * red + 0.587 * green + 0.114 * blue > 150 else (255, 255, 255)
-
     def _page_news(self, brief: dict[str, Any], payload: dict[str, Any]):
         """The lead story and the two columns, the lead never repeated in a column."""
         mainland = [self._page_item(item) for item in self._render_news_section_items(brief, payload, "mainland")]
@@ -433,54 +424,94 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         elif world:
             lead, section = world.pop(0), "world"
         if lead:
-            lead["section_label"] = "国际" if section == "world" else "国内"
-            lead["source_note"] = self._lead_source_note(lead["title"], payload)
+            lead["section"] = "world" if section == "world" else "mainland"
             # The lead's outlet: as the brief recorded it, else the RSS item its title matches.
-            origin = raw_lead if raw_lead and (raw_lead.get("source") or raw_lead.get("link")) else \
-                self._lead_item(lead["title"], payload) or {}
-            lead["source_logo"] = self._source_logo_key(origin.get("source"), origin.get("link"))
-            lead["image_url"] = self._lead_image_url(origin, payload)
-            lead["article_link"] = str(origin.get("link") or "")
+            origin = raw_lead if raw_lead and (raw_lead.get("source") or raw_lead.get("link")) else {}
+            self._add_origin(lead, payload, origin)
         for item in mainland + world:
-            # A story the brief kept no link for is found again by its title (the Chinese desks).
-            if not item.get("link"):
-                item["link"] = str((self._lead_item(item["title"], payload) or {}).get("link") or "")
-            item["image_url"] = self._lead_image_url({"link": item["link"]}, payload) if item["link"] else ""
+            self._add_origin(item, payload)
         return lead, mainland, world
 
+    def _add_origin(self, story: dict[str, Any], payload: dict[str, Any], origin: dict[str, Any] | None = None) -> None:
+        """Where and when the story was published, from the RSS item its link names (one the brief kept
+        no link for is found again by its title): its link, outlet, hour and the item's picture."""
+        link = str(story.get("link") or (origin or {}).get("link") or "")
+        items = [item for item in payload.get("items") or [] if isinstance(item, dict)]
+        item = next((item for item in items if link and str(item.get("link") or "") == link), None)
+        if item is None and not link:
+            item = self._lead_item(story["title"], payload)
+        origin = {**(item or {}), **{key: value for key, value in (origin or {}).items() if value}}
+        story["link"] = str(link or origin.get("link") or "")
+        source = str(origin.get("source") or "").strip()
+        story["source_logo"] = self._source_logo_key(source, story["link"])
+        story["source_name"] = OUTLET_NAMES.get(story["source_logo"], source[:6])
+        story["time"] = self._story_time(origin.get("published"), payload)
+        story["image_url"] = self._lead_image_url({"image": origin.get("image"), "link": story["link"]}, payload)
+
+    def _story_time(self, published: Any, payload: dict[str, Any]) -> str:
+        """The hour a story was published, in the brief's own time zone; its day when that is over a
+        day before the brief."""
+        moment = self._parse_published(str(published or ""))
+        if moment is None:
+            return ""
+        try:
+            generated = datetime.fromisoformat(str(payload.get("generated_at") or ""))
+        except ValueError:
+            generated = None
+        if generated is None or generated.tzinfo is None:
+            return f"{moment:%H:%M}"
+        moment = moment.astimezone(generated.tzinfo)
+        return f"{moment:%H:%M}" if generated - moment < timedelta(hours=24) else f"{moment.month}/{moment.day}"
+
     def _story_pictures(self, columns, settings) -> dict[str, Image.Image]:
-        """{picture URL: thumbnail} for the first STORY_PHOTOS stories of each column, each story's
-        "photo_url" set to its own: its article page's picture, else its RSS item's. Pages already
-        read answer from what is kept; at most STORY_NEW_PAGES new ones are read a refresh."""
+        """{picture URL: photo}, one for each block of stories in ``columns``: that of the first of its
+        stories to have one, which then opens the block. A story's is its RSS item's, else the one its
+        article page names. Every block's first story is tried before any block's second; pages already
+        read answer from what is kept, and at most STORY_NEW_PAGES new ones are read a refresh."""
         cached_only = self._cache_only(settings)
         directory = self._cache_dir(create=not cached_only) / "lead_photos"
         kept, context, budget = directory / "articles.json", task_context_or_default(STORY_PHOTO_SECONDS), STORY_NEW_PAGES
-        for item in [story for column in columns for story in column[:STORY_PHOTOS]]:
-            link, url = item.get("link") or "", ""
-            known = news_pictures.article_known(link, kept)
-            if link and (known or cached_only or budget > 0):
-                budget -= 0 if known or cached_only else 1
-                try:
-                    url = news_pictures.article_picture(link, kept, http=get_http_client(), context=context,
-                                                        cached_only=cached_only)
-                except TaskCancelled:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - the story keeps its topic badge.
-                    logger.warning("Daily AI news story picture skipped: %s", type(exc).__name__)
-            item["photo_url"] = url or item.get("image_url") or ""
-        urls = list(dict.fromkeys(item["photo_url"] for column in columns for item in column[:STORY_PHOTOS]
-                                  if item.get("photo_url")))
-        if not urls:
+        places = [(blocks, index) for blocks in columns for index in range(len(blocks))]
+        chosen = {}
+        for depth in range(max((len(blocks[index]) for blocks, index in places), default=0)):
+            for number, (blocks, index) in enumerate(places):
+                if number in chosen or depth >= len(blocks[index]):
+                    continue
+                story = blocks[index][depth]
+                link, url = story.get("link") or "", story.get("image_url") or ""
+                if link and not url:
+                    known = news_pictures.article_known(link, kept)
+                    if not known and not cached_only:
+                        if budget <= 0:
+                            continue
+                        budget -= 1
+                    try:
+                        url = news_pictures.article_picture(link, kept, http=get_http_client(), context=context,
+                                                            cached_only=cached_only)
+                    except TaskCancelled:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - the block's next story may have one.
+                        logger.warning("Daily AI news story picture skipped: %s", type(exc).__name__)
+                if url and url not in [other["photo_url"] for other in chosen.values()]:
+                    chosen[number] = story
+                    story["photo_url"] = url
+        if not chosen:
             return {}
         try:
-            return load_thumbnails(urls, directory / "stories", http=get_http_client(), context=context,
-                                   cached_only=cached_only, safe_url=lead_image_url,
-                                   user_agent=LEAD_PHOTO_USER_AGENT, size=STORY_PHOTO_PIXELS)
+            photos = load_thumbnails([story["photo_url"] for story in chosen.values()], directory / "blocks",
+                                     http=get_http_client(), context=context, cached_only=cached_only,
+                                     safe_url=lead_image_url, user_agent=LEAD_PHOTO_USER_AGENT, size=STORY_PHOTO_PIXELS)
         except TaskCancelled:
             raise
-        except Exception as exc:  # noqa: BLE001 - the stories keep their topic badges.
+        except Exception as exc:  # noqa: BLE001 - the blocks stand on the bare page.
             logger.warning("Daily AI news story photos skipped: %s", type(exc).__name__)
             return {}
+        for number, story in chosen.items():
+            if photos.get(story["photo_url"]) is not None:
+                blocks, index = places[number]
+                story["photo"] = photos[story["photo_url"]]
+                blocks[index] = photo_first(blocks[index], story)
+        return photos
 
     @staticmethod
     def _lead_image_url(origin: dict[str, Any], payload: dict[str, Any]) -> str:
@@ -500,7 +531,7 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         photo = None
         try:
             url = news_pictures.article_picture(
-                lead.get("article_link"), self._cache_dir(create=not cached_only) / "lead_photos" / "articles.json",
+                lead.get("link"), self._cache_dir(create=not cached_only) / "lead_photos" / "articles.json",
                 http=get_http_client(), context=task_context_or_default(LEAD_PHOTO_SECONDS), cached_only=cached_only)
         except TaskCancelled:
             raise
@@ -540,27 +571,11 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
         return key or next((key for word, key in SOURCE_LOGO_NAMES if word.lower() in name.lower()), "")
 
     def _lead_item(self, title: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        return next(
-            (item for item in payload.get("items") or []
-             if isinstance(item, dict) and self._similar_news_title(title, str(item.get("title") or ""))),
-            None,
-        )
-
-    def _lead_source_note(self, title: str, payload: dict[str, Any]) -> str:
-        """Where and when the lead's RSS item was published, e.g. "中新网要闻 · 10:52 发布"."""
-        item = self._lead_item(title, payload)
-        if item is None:
-            return ""
-        source = str(item.get("source") or "").strip().replace("中国新闻网", "中新网")
-        published = self._parse_published(str(item.get("published") or ""))
-        if published is not None:
-            try:
-                zone = datetime.fromisoformat(str(payload.get("generated_at") or "")).tzinfo
-            except ValueError:
-                zone = None
-            published = published.astimezone(zone) if zone else published
-        when = f"{published:%H:%M} 发布" if published is not None else ""
-        return " · ".join(part for part in (source, when) if part)
+        """The RSS item a title comes from: the one that opens with the same words, else one much like it."""
+        items = [(item, str(item.get("title") or "").strip()) for item in payload.get("items") or []
+                 if isinstance(item, dict) and str(item.get("title") or "").strip()]
+        whole = next((item for item, words in items if words.startswith(title) or title.startswith(words)), None)
+        return whole or next((item for item, words in items if self._similar_news_title(title, words)), None)
 
     def _page_item(self, item) -> dict[str, str] | None:
         title, why = self._news_text(item)
@@ -581,51 +596,36 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             quotes[key] = [
                 {
                     "label": MARKET_SHORT_NAMES.get(str(row.get("name") or ""), str(row.get("name") or row.get("symbol") or "")),
-                    "logo": MARKET_LOGOS.get(str(row.get("name") or "")),
                     "price": row.get("price"),
                     "change_pct": row.get("change_pct"),
-                    "closes": row.get("closes") or [],
-                    "as_of_label": self._month_day(row.get("as_of")),
                 }
                 for row in rows[:3]
                 if isinstance(row, dict)
             ]
         return quotes
 
-    @staticmethod
-    def _month_day(value: Any) -> str:
-        match = re.match(r"\d{4}-(\d{2})-(\d{2})", str(value or ""))
-        return f"{match.group(1)}/{match.group(2)}" if match else ""
-
-    def _page_meta(self, payload: dict[str, Any], now: datetime) -> dict[str, Any]:
+    def _page_meta(self, payload: dict[str, Any], now: datetime, lead, mainland, world) -> dict[str, Any]:
+        """The header's words and what each column's heading says of its outlets."""
         try:
             generated = datetime.fromisoformat(str(payload.get("generated_at") or ""))
         except ValueError:
             generated = now
-        sources = {"mainland": [], "world": []}
-        logos = []
-        for item in payload.get("items") or []:
-            if not isinstance(item, dict):
-                continue
-            source = str(item.get("source") or "").strip().replace("中国新闻网", "中新网")
-            names = sources[self._item_section(item)]
-            if source and source not in names:
-                names.append(source)
-            logo = self._source_logo_key(item.get("source"), item.get("link"))
-            if logo and logo not in logos:
-                logos.append(logo)
-        count = len(sources["mainland"]) + len(sources["world"])
-        detail = f"{generated:%H:%M} 更新" + (f" · {count} 个信源" if count else "")
-        if payload.get("from_cache"):
-            detail += " · 缓存"
-        warning = str(payload.get("warning") or "").strip()
+
+        def outlets(stories):
+            return list(dict.fromkeys(story["source_name"] for story in stories if story.get("source_name")))
+
+        stories = [story for story in (lead, *mainland, *world) if story]
+        count = len(outlets(stories))
+        home, abroad = outlets(mainland), outlets(world)
         return {
             "date_text": news_date_text(generated),
-            "detail": warning or detail,
-            "warning": bool(warning),
-            "mainland_sources": sources["mainland"],
-            "world_sources": sources["world"],
-            "source_logos": logos,
+            "detail": f"{generated:%H:%M} 更新" + (" · 缓存" if payload.get("from_cache") else ""),
+            "note": f"今日 {len(stories)} 条" + (f" · {count} 家媒体" if count else ""),
+            "warning": str(payload.get("warning") or "").strip(),
+            "section_notes": {
+                "国内": "chinanews" if home == [OUTLET_NAMES["chinanews"]] else f"{len(home)} 家媒体" if home else "",
+                "国际": f"{len(abroad)} 家外媒" if abroad else "",
+            },
         }
 
     @staticmethod
@@ -712,30 +712,6 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             logger.warning("Daily AI News title wordmark unavailable: %s", exc)
             return None
 
-    def _draw_title_background(self, image: Image.Image, box, align="middle") -> bool:
-        left, top, right, bottom = [int(round(value)) for value in box]
-        target_w = max(0, right - left)
-        target_h = max(0, bottom - top)
-        if target_w < 80 or target_h < 24:
-            return False
-
-        source = self._load_title_background()
-        if source is None:
-            return False
-
-        try:
-            resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
-            art = ImageOps.contain(source.copy(), (target_w, target_h), method=resample)
-            layer = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
-            paste_x = int((target_w - art.width) / 2)
-            paste_y = target_h - art.height if align == "bottom" else int((target_h - art.height) / 2)
-            layer.alpha_composite(art, (paste_x, paste_y))
-            image.paste(layer.convert("RGB"), (left, top), layer.getchannel("A"))
-            return True
-        except Exception as exc:
-            logger.warning("Daily AI News title background unavailable: %s", exc)
-            return False
-
     @staticmethod
     def _prepare_title_wordmark(source: Image.Image, ink):
         wordmark = source.convert("RGBA")
@@ -764,31 +740,6 @@ class DailyAINews(NewsSourcesMixin, NewsMarketMixin, NewsBriefMixin, BasePlugin)
             return Image.open(path).convert("RGBA")
         except Exception as exc:
             logger.warning("Could not load Daily AI News title wordmark %s: %s", path, exc)
-            return None
-
-    @staticmethod
-    @lru_cache(maxsize=8)
-    def _load_market_logo(key):
-        """An index mark from market_logos/ in its original colours, or None."""
-        path = MARKET_LOGO_DIR / f"{key}.png"
-        if not key or not path.is_file():
-            return None
-        try:
-            return Image.open(path).convert("RGBA")
-        except (OSError, ValueError) as exc:
-            logger.warning("Could not load Daily AI News market logo %s: %s", path, exc)
-            return None
-
-    @staticmethod
-    @lru_cache(maxsize=1)
-    def _load_title_background():
-        path = PLUGIN_DIR / TITLE_BACKGROUND_IMAGE
-        if not path.is_file():
-            return None
-        try:
-            return Image.open(path).convert("RGBA")
-        except Exception as exc:
-            logger.warning("Could not load Daily AI News title background %s: %s", path, exc)
             return None
 
     @lru_cache(maxsize=128)

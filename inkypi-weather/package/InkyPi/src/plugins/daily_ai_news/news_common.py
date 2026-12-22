@@ -13,9 +13,9 @@ from typing import Any
 from utils.app_utils import bounded_int
 from utils.plugin_cache import read_json, write_json
 
-# Stories each column shows.
-MAINLAND_NEWS_MAX = 7
-WORLD_NEWS_MAX = 7
+# Stories each column shows: a row needs 29 px to carry its headline and its fact.
+MAINLAND_NEWS_MAX = 11
+WORLD_NEWS_MAX = 11
 
 
 def _enabled(value: Any) -> bool:

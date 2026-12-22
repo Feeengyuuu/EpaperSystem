@@ -55,6 +55,8 @@ EVENT_MAX_BYTES = 1024 * 1024
 # The busiest events tried for the lead, and each category's tried for its tile, when one fails.
 LEAD_TRIES = 2
 TILE_TRIES = 3
+# The page's tiles: a category without an open question gives its tile to the next busiest of any.
+TILES = 4
 EVENT_ID = re.compile(r"\d{1,12}")
 MAX_OUTCOMES = 5
 # An outcome this likely has settled in all but name.
@@ -286,6 +288,10 @@ def fetch_polymarket(context):
         for row in candidates[:TILE_TRIES]:
             if read(category, row):
                 break
+    for category, row in [pair for pair in listed if str(pair[1]["id"]) not in tried][:TILE_TRIES]:
+        if not events or len(events) > TILES:
+            break
+        read(category, row)
     if not events:
         raise ValueError("Polymarket returned no open events")
     return {"events": events}
@@ -328,7 +334,8 @@ def valid_polymarket(data):
 
 
 def lead_and_categories(events):
-    """The busiest event of all, then each category's busiest other one. A reading kept from before
+    """The busiest event of all, then each category's busiest other one and, where a category has
+    none, the next busiest of any. A reading kept from before
     the page left money to 资金雷达 still holds its events: they are passed over."""
     events = sorted((event for event in events or [] if event["category"] in CATEGORIES.values()
                      and not OTHER_PAGES.search(event["title"]) and not IDLE.search(event["title"])),
@@ -340,6 +347,8 @@ def lead_and_categories(events):
         pick = next((event for event in events[1:] if event["category"] == category and event["id"] != lead["id"]), None)
         if pick is not None:
             tiles.append(pick)
+    shown = {event["id"] for event in [lead, *tiles]}
+    tiles += [event for event in events if event["id"] not in shown][:TILES - len(tiles)]
     return lead, tiles
 
 

@@ -46,7 +46,7 @@ LEGACY_GROQ_MODELS = ("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
 GROQ_MAX_ITEMS, GROQ_MAX_COMPLETION_TOKENS = 12, 2000
 # The models reason before answering.
 DEFAULT_AI_TIMEOUT_SECONDS = 90
-AI_MAX_OUTPUT_TOKENS = 6000
+AI_MAX_OUTPUT_TOKENS = 9000
 # Each story is a short concrete title, a one-sentence fact and a 2-4 character tag.
 NEWS_TITLE_MAX_CHARS = 30
 NEWS_FACT_MAX_CHARS = 44
@@ -70,6 +70,7 @@ NEWS_TAG_DEFINITIONS = (
     ("航空", "民航、机场、飞机与航班"),
     ("能源", "石油、天然气、电力、煤炭、新能源"),
     ("体育", "赛事与运动员"),
+    ("文化", "影视、音乐、文艺、文物、节庆与名人"),
     ("环境", "气候、生态、污染、碳排放"),
 )
 NEWS_TAGS = tuple(tag for tag, _meaning in NEWS_TAG_DEFINITIONS)
@@ -90,6 +91,7 @@ TAG_TITLE_KEYWORDS = (
     ("环境", ("气候", "环境", "生态", "污染", "排放", "碳")),
     ("经济", ("经济", "消费", "投资", "贸易", "外贸", "出口", "进口", "物价", "价格", "批发价", "就业", "口岸", "GDP")),
     ("体育", ("体育", "比赛", "奥运", "足球", "篮球", "冠军", "联赛")),
+    ("文化", ("文化", "音乐", "歌手", "乐队", "电影", "导演", "作家", "博物馆", "文物", "考古", "非遗", "艺术")),
     ("社会", ("社会", "乡村", "教育", "民生", "养老", "医保", "学校")),
     ("时政", ("国务院", "中央", "政府", "政策", "人大", "政协", "选举", "总统", "首相", "议会")),
 )
@@ -158,8 +160,8 @@ NEWS_RULES = {
         "lead 选重大硬新闻（重大政策、冲突、灾害、关键经济数据、外交），不要选人物表彰、企业宣传、活动启幕、纪念活动这类软新闻",
         "section=mainland 的素材里如果是外国新闻（例如乌克兰、美国、中东的事件），不要放进 mainland；mainland 只写中国大陆的事件",
         "表彰、荣誉、先进个人评选和企业宣传不进 mainland，除非没有其他素材",
-        "mainland 给 5 到 7 条，只能选择 section=mainland 的 RSS 条目，优先大陆时政、经济、社会、公共安全和重大政策更新",
-        "world 按重要性给 6 到 8 条（页面显示通过核对的前 7 条），只能选择 section=world 的 RSS 条目，优先国际冲突、外交、政策、事故、市场、法律和重大科技治理",
+        "mainland 只能选择 section=mainland 的 RSS 条目，页面放得下 11 条：把其中每一条具体的新闻都写出来，按重要性排列，大陆时政、经济、社会、公共安全和重大政策更新在前",
+        "world 只能选择 section=world 的 RSS 条目，页面显示通过核对的前 11 条：把其中每一条具体的新闻都写出来（最多 13 条），按重要性排列，国际冲突、外交、政策、事故、市场、法律和重大科技治理在前",
         "同一事件只能出现一次，不要用不同标题重复同一军事行动、谈判或事故",
         "优先避开 recent_titles 中的近几天已展示标题，除非该分区没有足够新素材",
         "不要把人生、心理健康、生活方式、科普解释稿、旧背景稿放进新闻列表，除非它们是当天重大政策或公共事件",
@@ -420,7 +422,7 @@ class NewsBriefMixin:
                 chat_kwargs["response_format"] = {"type": "json_object"}
                 if "gpt-oss" in model:
                     chat_kwargs["reasoning_effort"] = "low"
-            limit = GROQ_MAX_COMPLETION_TOKENS if provider == "groq" else 3000
+            limit = GROQ_MAX_COMPLETION_TOKENS if provider == "groq" else 5000
             try:
                 response = client.chat.completions.create(max_completion_tokens=limit, **chat_kwargs)
             except TypeError:
@@ -553,6 +555,7 @@ class NewsBriefMixin:
             mainland, world = self._split_legacy_top_sections(payload.get("top"))
 
         world = self._grounded_world_stories(world, items)
+        mainland = [self._linked_story(story, items) for story in mainland]
         mainland = self._dedupe_top_items(
             mainland,
             mainland_sources,
@@ -665,6 +668,12 @@ class NewsBriefMixin:
             grounded.append({**story, "link": link} if link else story)
         return grounded
 
+    def _linked_story(self, story: Any, items: list[dict[str, str]]) -> Any:
+        """A mainland story with the link of the RSS item its ref names, for its outlet, hour and picture."""
+        source = self._referenced_item(self._story_ref(story), items)
+        link = str((source or {}).get("link") or "")[:220]
+        return {**story, "link": link} if link and self._item_section(source) == "mainland" else story
+
     @staticmethod
     def _story_ref(story: Any) -> str:
         return NewsBriefMixin._field_text(story.get("ref")) if isinstance(story, dict) else ""
@@ -746,7 +755,21 @@ class NewsBriefMixin:
         text = re.sub(r"^\S{0,24}?\d{1,2}月\d{1,2}日电\s*(?:[（(][^）)]{0,24}[）)])?\s*", "", text)
         text = re.sub(r"^(?:\d{1,2}月)?\d{1,2}日[，,]\s*", "", text)
         text = re.sub(r"^据[^，,。]{0,24}消息[，,]\s*", "", text)
-        return re.split(r"[。！？]", text, maxsplit=1)[0].strip()[:36]
+        return NewsBriefMixin._whole_clauses(re.split(r"[。！？]", text, maxsplit=1)[0].strip())
+
+    @staticmethod
+    def _whole_clauses(text: str, limit: int = NEWS_FACT_MAX_CHARS) -> str:
+        """``text`` within ``limit``, ended at a clause so no sentence stops in its middle; one whose
+        first clause is already longer is cut and says so."""
+        if len(text) <= limit:
+            return text
+        end = max(text.rfind(mark, 0, limit + 1) for mark in "，；,;")
+        return text[:end].rstrip() if end >= 8 else text[:limit - 1].rstrip() + "…"
+
+    def _rss_card(self, item: dict[str, str], why: str) -> dict[str, str]:
+        """An RSS item as a story in its own words, with the link the page finds its outlet by."""
+        return {"title": str(item.get("title") or "").strip()[:NEWS_TITLE_MAX_CHARS + 6], "why": why,
+                "tag": self._source_tag(item.get("source")), "link": str(item.get("link") or "")[:220]}
 
     def _source_tag(self, source: Any) -> str:
         """An RSS-only card's tag: its chinanews desk, else a generic 要闻."""
@@ -873,7 +896,7 @@ class NewsBriefMixin:
             if item.get("script") == "traditional" and self._traditional_residue(f"{title} {summary}"):
                 continue
             why = self._summary_fact(summary) or source[:36] or "来自 RSS 源。"
-            card = {"title": title[:32], "why": why, "tag": self._source_tag(source)}
+            card = self._rss_card(item, why)
             if self._matches_recent_news_title(title, recent_titles):
                 delayed_recent.append(card)
                 continue
@@ -969,7 +992,7 @@ class NewsBriefMixin:
             if not title or not self._is_chinese_title(title):
                 continue
             summary = self._summary_fact(source.get("summary")) or str(source.get("source") or "").strip()[:36]
-            card = {"title": title[:32], "why": summary, "tag": self._source_tag(source.get("source"))}
+            card = self._rss_card(source, summary)
             append_candidate(card, title)
             if len(result) >= limit:
                 break

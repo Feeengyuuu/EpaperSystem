@@ -49,8 +49,8 @@ STORES = (("Amazon", "amazon"), ("Best Buy", r"best ?buy"), ("B&H", r"b&h|bhphot
           ("Target", r"target\.com"), ("Adorama", "adorama"), ("Dell", r"dell\.com"), ("Micro Center", "microcenter"))
 MONEY = re.compile(r"\$\d+(?:,\d{3})*(?:\.\d{1,2})?(?!\d|[.,]\d)")
 CONDITIONS = (("开箱", r"open[- ]box"), ("翻新", r"refurb|renewed"), ("起价", r"from \$|starting at"),
-              ("限门店", r"select stores|in.store only"), ("限账号", r"select accounts"),
-              ("需会员", r"members? only|prime members?|membership required"),
+              ("限门店", r"select (?:[\w&']+ ){0,3}stores|in.store only"), ("限账号", r"select accounts"),
+              ("需会员", r"members? only|^\w+ members:|prime members?|membership required"),
               ("需用券", r"coupon|promo code|w/ code"), ("自提", r"pickup|pick.up"),
               ("包邮", r"free (?:s&h|shipping|delivery)"))
 
@@ -188,9 +188,9 @@ class TechDeals(BasePlugin):
             book.log_summary("tech_deals", context)
         rows = choose([row for res in results.values() for row in res["data"].get("items", [])],
                       settings.get("watchTerms"), now)
-        pictures = load_thumbnails([r.get("image") for r in rows[:9]], root / "pictures", http=get_http_client(),
+        pictures = load_thumbnails([r.get("image") for r in rows[:9]], root / "products", http=get_http_client(),
                                    context=context, cached_only=offline, safe_url=safe_image, user_agent=UA,
-                                   size=(240, 190), keep_alpha=True, render_reserve_seconds=3)
+                                   size=(300, 300), keep_alpha=True, render_reserve_seconds=3)
         try:
             image = render_page(rows, pictures, now, settings, results)
         finally:

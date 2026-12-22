@@ -12,8 +12,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import plugins.daily_ai_news.daily_ai_news as daily_ai_news_module
-from plugins.daily_ai_news.daily_ai_news import DailyAINews, TITLE_BACKGROUND_IMAGE, TITLE_BACKGROUND_SIZE, TITLE_WORDMARK_IMAGE, TITLE_WORDMARK_SIZE
-from plugins.daily_ai_news import news_art, news_brief, news_common, news_layout, news_market, news_pictures, news_sources
+from plugins.daily_ai_news.daily_ai_news import DailyAINews, TITLE_WORDMARK_IMAGE, TITLE_WORDMARK_SIZE
+from plugins.daily_ai_news import news_art, news_blocks, news_brief, news_common, news_layout, news_market, news_pictures, news_sources
 from plugins.base_plugin.presentation import PresentationMode
 from plugins.base_plugin.render_provenance import read_source_provenance
 
@@ -1080,8 +1080,8 @@ def test_daily_ai_news_render_forces_microsoft_yahei(monkeypatch):
     )
 
     assert image.size == (800, 480)
-    assert font_calls
-    assert {family for family, _size, _weight in font_calls} == {"Microsoft YaHei"}
+    # The page sets its own faces; the saved setting never picks one.
+    assert {family for family, _size, _weight in font_calls} <= {"Microsoft YaHei"}
 
 def test_postprocess_brief_news_prefers_fresh_mainland_sources_over_recent_ai_title():
     plugin = _plugin()
@@ -1132,15 +1132,6 @@ def test_render_news_section_items_do_not_force_backfill_when_summary_is_sparse(
     assert [item["title"] for item in items] == ["大陆新闻一", "大陆新闻二"]
 
 
-def test_title_background_asset_is_transparent_measured_strip():
-    path = daily_ai_news_module.PLUGIN_DIR / TITLE_BACKGROUND_IMAGE
-
-    with Image.open(path) as image:
-        assert image.mode == "RGBA"
-        assert image.size == TITLE_BACKGROUND_SIZE
-        assert image.getchannel("A").getextrema()[0] == 0
-
-
 def test_title_wordmark_asset_is_transparent_measured_strip():
     path = daily_ai_news_module.PLUGIN_DIR / TITLE_WORDMARK_IMAGE
 
@@ -1169,7 +1160,6 @@ def test_render_uses_title_wordmark_instead_of_plain_title(monkeypatch):
         return original_text(self, xy, text, *args, **kwargs)
 
     monkeypatch.setattr(plugin, "_draw_title_wordmark", fake_draw_title_wordmark)
-    monkeypatch.setattr(plugin, "_draw_title_background", lambda image, box, **_kwargs: True)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_text)
 
     payload = {
@@ -1184,7 +1174,7 @@ def test_render_uses_title_wordmark_instead_of_plain_title(monkeypatch):
     image = plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 6, 8), {"mode": "day"})
 
     assert image.size == (800, 480)
-    assert seen["wordmark"] == (18, 5, (172, 48))
+    assert seen["wordmark"] == news_layout.WORDMARK_BOX
     assert "整点新闻" not in text_calls
 
 
@@ -1198,7 +1188,6 @@ def test_render_falls_back_to_plain_title_when_wordmark_missing(monkeypatch):
         return original_text(self, xy, text, *args, **kwargs)
 
     monkeypatch.setattr(plugin, "_draw_title_wordmark", lambda *args, **kwargs: None)
-    monkeypatch.setattr(plugin, "_draw_title_background", lambda image, box, **_kwargs: True)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_text)
 
     payload = {
@@ -1856,7 +1845,7 @@ def test_page_news_uses_the_first_mainland_story_as_lead_for_legacy_briefs():
 
     lead, mainland, world = plugin._page_news(brief, {"items": []})
 
-    assert lead["title"] == "数字人民币基础设施服务体系全面升级" and lead["section_label"] == "国内"
+    assert lead["title"] == "数字人民币基础设施服务体系全面升级" and lead["section"] == "mainland"
     assert [item["title"] for item in mainland] == ["前三季度全国铁路投资6012亿元"]
     assert [item["title"] for item in world] == ["尼日利亚确诊埃博拉病例"]
 
@@ -1871,7 +1860,7 @@ def test_page_news_keeps_an_explicit_world_lead():
 
     lead, mainland, world = plugin._page_news(brief, {"items": []})
 
-    assert lead["section_label"] == "国际" and lead["tag"] == "公卫"
+    assert lead["section"] == "world" and lead["tag"] == "公卫"
     assert [item["title"] for item in mainland] == ["大陆新闻一"]
     assert [item["title"] for item in world] == ["英国派战机协防沙特"]
 
@@ -1926,12 +1915,11 @@ def test_render_draws_lead_columns_meta_and_market_tiles(monkeypatch):
 
     assert image.size == (800, 480)
     assert "10月21日 周三" in seen
-    assert "07:34 更新 · 3 个信源" in seen
-    # 头条 is the generated badge now, so only the kicker and tag are drawn as words.
-    assert {"国际", "公卫"} <= set(seen)
+    assert "07:34 更新" in seen and "今日 6 条 · 1 家媒体" in seen
+    assert {"国内", "国际", "头条 · 公卫"} <= set(seen)
     assert "尼日利亚确诊埃博拉病例" in seen
     assert {"大陆新闻1", "大陆新闻4", "英国派战机协防沙特"} <= set(seen)
-    assert {"上证", "-0.05%", "3,733.52", "标普", "+0.28%", "截至 10/21", "截至 10/20"} <= set(seen)
+    assert {"上证", "-0.05%", "3,734", "标普", "7,713", "+0.28%"} <= set(seen)
     assert "午夜简报" not in seen
 
 
@@ -1941,155 +1929,8 @@ def test_render_marks_cache_and_shows_warnings_in_the_header(monkeypatch):
     _image, cached = _rendered_text(monkeypatch, plugin, _page_payload(from_cache=True))
     _image, warned = _rendered_text(monkeypatch, plugin, _page_payload(warning="AI 摘要失败，使用 RSS 兜底"))
 
-    assert "07:34 更新 · 3 个信源 · 缓存" in cached
+    assert "07:34 更新 · 缓存" in cached
     assert "AI 摘要失败，使用 RSS 兜底" in warned
-
-
-def test_render_fills_a_short_column_with_the_globe_and_its_sources(monkeypatch):
-    plugin = _plugin()
-    globes = []
-    monkeypatch.setattr(news_art, "draw_globe", lambda draw, cx, cy, radius, *args, **kwargs: globes.append((cx, cy, radius)))
-
-    _image, seen = _rendered_text(monkeypatch, plugin, _page_payload())
-
-    assert len(globes) == 1 and globes[0][0] > 400
-    assert "国际信源持续追踪" in seen
-    assert any("BBC世界" in text and "NPR新闻" in text for text in seen)
-
-
-def test_render_skips_the_globe_when_both_columns_are_full(monkeypatch):
-    plugin = _plugin()
-    globes = []
-    monkeypatch.setattr(news_art, "draw_globe", lambda *args, **kwargs: globes.append(args))
-    payload = _page_payload()
-    payload["brief"]["world"] = [
-        {"tag": "中东", "title": f"世界新闻标题足够长需要折成两行显示的内容{index}", "why": "事实"} for index in range(1, 6)
-    ]
-
-    plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 10, 21), {"mode": "day"})
-
-    assert globes == []
-
-
-def test_render_positions_the_radar_band_between_title_and_meta(monkeypatch):
-    plugin = _plugin()
-    seen = {}
-
-    def fake_draw_title_background(image, box, align="middle"):
-        seen["box"] = tuple(int(value) for value in box)
-        seen["align"] = align
-        return True
-
-    monkeypatch.setattr(plugin, "_draw_title_background", fake_draw_title_background)
-    monkeypatch.setattr(plugin, "_draw_title_wordmark", lambda image, x, y, size, ink: (18, 10, 168, 46))
-
-    walls = []
-    monkeypatch.setattr(news_layout.NewsPage, "source_wall", lambda self, box, keys, lead_key, **options: walls.append(
-        (tuple(int(value) for value in box), list(keys), options)))
-    monkeypatch.setattr(news_layout, "source_logo_keys", lambda keys, lead_key="": ["bbc", "npr"])
-    plugin._render((800, 480), {"brief_title": ""}, _page_payload(), datetime(2026, 10, 21), {"mode": "day"})
-
-    # With outlets to name, their logos stand between the title and the date instead of the
-    # newsroom, and nowhere else: the lead keeps the page's full width.
-    assert "box" not in seen and len(walls) == 1
-    (wall_left, wall_top, wall_right, wall_bottom), keys, options = walls[0]
-    assert wall_left == 168 + 16 and 620 <= wall_right <= 680 and wall_top >= 4 and wall_bottom < news_layout.RULE_Y
-    assert keys == ["bbc", "npr"] and options == {"max_height": news_layout.HEADER_LOGO_MAX_HEIGHT}
-
-    # Without a logo to show, the newsroom art stands there as before.
-    monkeypatch.setattr(news_layout, "source_logo_keys", lambda keys, lead_key="": [])
-    plugin._render((800, 480), {"brief_title": ""}, _page_payload(), datetime(2026, 10, 21), {"mode": "day"})
-    left, top, right, bottom = seen["box"]
-    assert left == 168 + 12
-    # The newsroom stands on the eyebrow rule: its box reaches the rule, its art sits at the bottom.
-    assert (top, bottom) == (1, news_layout.RULE_Y + 1)
-    assert seen["align"] == "bottom"
-    # The band ends 14 px before the date and update line at the right edge.
-    assert 620 <= right <= 680
-
-
-def test_market_changes_are_coloured_figures_beside_the_index_mark(monkeypatch):
-    plugin = _plugin()
-    logos = []
-    original_logo = news_layout.NewsPage.paste_logo
-
-    def record_logo(self, key, x, middle):
-        width = original_logo(self, key, x, middle)
-        logos.append((key, width))
-        return width
-
-    monkeypatch.setattr(news_layout.NewsPage, "paste_logo", record_logo)
-    _image, fills = _rendered_fills(monkeypatch, plugin)
-
-    # As words, never as filled blocks: the A-share loss is green, the US gain green too.
-    green = daily_ai_news_module.PAGE_DAY_COLOURS["green"]
-    assert fills["-0.05%"] == green and fills["+0.28%"] == green
-    assert ("sse", 16) in logos and ("sp500", 29) in logos
-
-
-def test_each_market_is_coloured_in_its_own_convention(monkeypatch):
-    plugin = _plugin()
-    dots, arrows = {}, {}
-    original_sparkline = news_layout.NewsPage.sparkline
-
-    def record_dot(self, box, closes, mark=None, rising=None):
-        dots[closes[-1]] = mark
-        arrows[closes[-1]] = rising
-        return original_sparkline(self, box, closes, mark, rising=rising)
-
-    monkeypatch.setattr(news_layout.NewsPage, "sparkline", record_dot)
-    fills = {}
-    original_text = ImageDraw.ImageDraw.text
-
-    def capture_text(self, xy, text, *args, **kwargs):
-        fills.setdefault(str(text), kwargs.get("fill"))
-        return original_text(self, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_text)
-
-    def quote(name, pct, last):
-        return {"name": name, "price": last, "change_pct": pct, "as_of": "2026-10-22T07:00:00+00:00",
-                "closes": [last - pct, last]}
-
-    payload = _page_payload(market_snapshot={"groups": {
-        "a_share": [quote("上证指数", 1.2, 3001.0), quote("深证成指", -0.5, 11002.0), quote("创业板指", 0.0, 2003.0)],
-        "us_stock": [quote("标普500", -1.54, 7004.0), quote("纳斯达克", 0.3, 25005.0), quote("道琼斯", 0.0, 52006.0)],
-    }})
-    plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 10, 22), {"mode": "day"})
-
-    red, green = daily_ai_news_module.PAGE_DAY_COLOURS["red"], daily_ai_news_module.PAGE_DAY_COLOURS["green"]
-    # Mainland boards: gains red, losses green.
-    assert fills["+1.20%"] == dots[3001.0] == red
-    assert fills["-0.50%"] == dots[11002.0] == green
-    # US boards: gains green, losses red.
-    assert fills["-1.54%"] == dots[7004.0] == red
-    assert fills["+0.30%"] == dots[25005.0] == green
-    # A flat day stays in ink with an ink dot.
-    ink = daily_ai_news_module.get_theme_palette("day")["ink"]
-    assert fills["0.00%"] == ink and dots[2003.0] is None and dots[52006.0] is None
-    # Each line ends in an arrow slanting the way the day went, whatever the colour convention.
-    assert arrows == {3001.0: True, 11002.0: False, 2003.0: None, 7004.0: False, 25005.0: True, 52006.0: None}
-
-
-def test_every_index_has_a_mark_in_its_original_colours():
-    names = [name for rows in news_market.MARKET_GROUPS.values() for _symbol, name in rows]
-    # The owners' marks: the SSE and S&P are red, SZSE, Nasdaq and Dow Jones blue.
-    reds = {"sse", "sp500"}
-
-    for name in names:
-        key = news_market.MARKET_LOGOS[name]
-        logo = daily_ai_news_module.DailyAINews._load_market_logo(key)
-        assert logo is not None and logo.height <= 16
-        pixels = logo.load()
-        seen = [pixels[x, y] for y in range(logo.height) for x in range(logo.width)]
-        visible = [pixel[:3] for pixel in seen if pixel[3]]
-        assert {pixel[3] for pixel in seen} <= {0, 255}
-        mean = [sum(pixel[channel] for pixel in visible) / len(visible) for channel in range(3)]
-        assert (mean[0] > mean[2]) == (key in reds), key
-    # Not reduced to a single panel ink: the gradient marks keep their shades.
-    sse = daily_ai_news_module.DailyAINews._load_market_logo("sse")
-    shades = {sse.getpixel((x, y))[:3] for y in range(sse.height) for x in range(sse.width) if sse.getpixel((x, y))[3]}
-    assert len(shades) > 8
 
 
 def _rendered_fills(monkeypatch, plugin):
@@ -2111,39 +1952,15 @@ def test_words_stay_ink_with_red_and_blue_as_sparing_accents(monkeypatch):
     image, fills = _rendered_fills(monkeypatch, plugin)
 
     ink = daily_ai_news_module.get_theme_palette("day")["ink"]
-    assert fills["大陆新闻1"] == fills["尼日利亚确诊埃博拉病例"] == fills["公卫"] == ink
-    # 国内 numbers are crimson and the 国际 kicker cobalt; stories carry no tag words.
-    crimson, cobalt, emerald = (200, 30, 50), (37, 84, 199), (5, 150, 105)
-    assert fills["01"] == crimson
-    assert fills["国际"] == cobalt
-    assert "金融" not in fills
-    # The lead's seal is the generated crimson 头条 badge: crimson ground, white strokes.
-    seal = [image.getpixel((x, y)) for x in range(17, 42) for y in range(76, 126)]
-    assert sum(1 for r, g, b in seal if r > 150 and g < 90 and b < 100) > len(seal) * 0.4
-    assert any(min(pixel) > 225 for pixel in seal)
+    assert fills["大陆新闻1"] == fills["国内事实1"] == fills["尼日利亚确诊埃博拉病例"] == ink
+    # Colour is for the kicker, the two sections and each story's subject.
     palette = plugin._page_palette({"mode": "day"})
-    assert palette["lead"] == palette["red"] == crimson and palette["green"] == emerald
+    assert fills["国内"] == fills["头条 · 公卫"] == palette["red"] == (200, 30, 50)
+    assert fills["国际"] == palette["blue"] == (37, 84, 199) and fills["金融"] == palette["amber"]
     # Refined tones rather than the panel's pure inks.
     assert not {palette["red"], palette["blue"], palette["green"]} & {(255, 0, 0), (0, 0, 255), (0, 255, 0)}
-    assert "domestic" not in palette and "world" not in palette
-    # The margin round the cards is the open white page; the lead's picture, laid thin, runs under
-    # the whole lead band and has faded into that page by the band's right end.
-    assert image.getpixel((5, 300)) == image.getpixel((796, 100)) == (255, 255, 255)
-    assert image.getpixel((400, 100)) != (255, 255, 255) and min(image.getpixel((400, 100))) > 150
-
-
-def test_the_stories_and_markets_read_off_cards_every_other_story_banded(monkeypatch):
-    from plugins.daily_ai_news import news_layout
-
-    plugin = _plugin()
-    image = plugin._render((800, 480), {"brief_title": "整点新闻"}, _page_payload(), datetime(2026, 10, 21), {"mode": "day"})
-    left = news_layout.MARGIN
-    card = image.getpixel((left - 3, news_layout.COLUMN_TOP + 20))
-    market = image.getpixel((left - 3, news_layout.MARKET_TOP + 40))
-
-    # 国内's card is tinted with its red; the market strip's is neutral, apart from both.
-    assert card != (255, 255, 255) and card[0] > card[2]
-    assert market != (255, 255, 255) and market[0] == market[1] == market[2]
+    # Without photos the columns are the open white page.
+    assert image.getpixel((5, 300)) == image.getpixel((796, 440)) == (255, 255, 255)
 
 
 def test_night_render_keeps_a_black_canvas(monkeypatch):
@@ -2354,82 +2171,6 @@ def test_yahoo_quote_without_daily_history_uses_hourly_bars(monkeypatch):
     assert row["closes"] == [2710.0, 2739.2, 2711.33]
 
 
-def test_long_column_titles_take_a_second_line_when_the_column_has_room(monkeypatch):
-    plugin = _plugin()
-    long_title = "工信部：“十五五”期间我国将建设一批专精特新赋能中心并推广"
-    payload = _page_payload()
-    payload["brief"]["mainland"] = [
-        {"tag": "要闻", "title": long_title, "why": "按先试点后推广模式推进"},
-        {"tag": "金融", "title": "数字人民币体系升级", "why": "推出央行端系统"},
-    ]
-
-    _image, seen = _rendered_text(monkeypatch, plugin, payload)
-
-    first, second = next((line, seen[index + 1]) for index, line in enumerate(seen) if long_title.startswith(line) and line != long_title)
-    assert first + second == long_title
-    assert not any(line.endswith("…") and long_title.startswith(line[:-1]) for line in seen)
-
-
-def test_a_full_column_keeps_every_story_on_one_line_before_adding_second_lines():
-    plugin = _plugin()
-    page = news_layout.NewsPage(plugin, Image.new("RGB", (800, 480), "white"), plugin._page_palette({"mode": "day"}), "Microsoft YaHei")
-    items = [{"title": f"足够长的标题需要两行才能完整显示在栏目里的第{index}条新闻内容", "why": "", "tag": ""} for index in range(7)]
-
-    lines, gap, facts = page.plan_column(items, 330, news_layout.COLUMN_BOTTOM - news_layout.COLUMN_TOP - 32)
-
-    # All seven stories stay; the tighter gap frees room for three clipped titles' second lines.
-    assert lines == [2, 2, 2, 1, 1, 1, 1]
-    assert gap == news_layout.COMPACT_ITEM_GAP
-    assert facts == [False] * 7
-
-
-def test_a_full_column_shows_seven_stories_and_facts_on_the_leading_ones():
-    plugin = _plugin()
-    page = news_layout.NewsPage(plugin, Image.new("RGB", (800, 480), "white"), plugin._page_palette({"mode": "day"}), "Microsoft YaHei")
-    items = [{"title": f"短标题{index}", "why": f"事实说明{index}", "tag": ""} for index in range(7)]
-
-    lines, gap, facts = page.plan_column(items, 330, news_layout.COLUMN_BOTTOM - news_layout.COLUMN_TOP - 32)
-
-    # Every story is shown; the later ones keep only their title line to make room.
-    assert lines == [1] * 7
-    assert gap == news_layout.COMPACT_ITEM_GAP
-    assert facts == [True, True, True, True, False, False, False]
-
-
-def test_a_short_column_spreads_its_stories_to_the_foot(monkeypatch):
-    plugin = _plugin()
-    tops = []
-    original_item = news_layout.NewsPage.item
-
-    def record_item(self, x, y, *args, **kwargs):
-        height = original_item(self, x, y, *args, **kwargs)
-        if x < 400:
-            tops.append((y, height))
-        return height
-
-    monkeypatch.setattr(news_layout.NewsPage, "item", record_item)
-    plugin._render((800, 480), {"brief_title": "整点新闻"}, _page_payload(), datetime(2026, 10, 21), {"mode": "day"})
-
-    # Four one-line stories end near the column's foot instead of leaving a band below.
-    assert len(tops) == 4
-    last_top, last_height = tops[-1]
-    assert news_layout.COLUMN_BOTTOM - (last_top + last_height) < news_layout.ITEM_GAP + 4
-
-
-def test_a_one_sentence_lead_shows_its_source_and_time_on_the_second_line(monkeypatch):
-    plugin = _plugin()
-    payload = _page_payload()
-    payload["brief"]["lead"] = {"tag": "社会", "title": "中新健康：喝大水风潮被疾控提醒", "why": "疾控提醒过量饮水的风险",
-                                "section": "mainland"}
-    payload["items"].append({"source": "中国新闻网要闻", "section": "mainland", "title": "中新健康｜喝大水风潮被疾控提醒",
-                             "published": "Wed, 21 Oct 2026 17:52:00 GMT"})
-
-    _image, seen = _rendered_text(monkeypatch, plugin, payload)
-
-    assert "喝大水风潮被疾控提醒" in seen
-    assert "中新网要闻 · 10:52 发布" in seen
-
-
 def test_openai_call_enforces_the_brief_schema_with_a_short_think(monkeypatch):
     plugin = _plugin()
     captured = {}
@@ -2609,20 +2350,8 @@ def test_the_lead_records_its_rss_outlet_for_the_logo_wall():
     assert DailyAINews._source_logo_key("Some Blog", "https://edition.cnn.com/x") == ""
     # Every outlet the plugin can name has its logo bundled.
     keys = set(daily_ai_news_module.SOURCE_LOGO_HOSTS.values()) | {key for _word, key in daily_ai_news_module.SOURCE_LOGO_NAMES}
-    assert all(news_art.source_logo_aspect(key) for key in keys)
-
-
-def test_logo_rows_pack_by_shape_with_the_lead_outlet_first():
-    rows, height = news_layout.pack_logo_rows([1.5, 7.6, 3.0, 3.0, 1.0, 3.7], 250, 76)
-
-    assert rows[0][0] == 0 and sorted(index for row in rows for index in row) == list(range(6))
-    gap_x, _gap_y = news_layout.SOURCE_LOGO_GAP
-    aspects = [1.5, 7.6, 3.0, 3.0, 1.0, 3.7]
-    assert all(sum(aspects[index] for index in row) * height + gap_x * (len(row) - 1) <= 250 + 0.5 for row in rows)
-    assert 10 < height <= news_layout.SOURCE_LOGO_MAX_HEIGHT
-    # One logo stands alone at the tallest the band allows.
-    assert news_layout.pack_logo_rows([2.0], 250, 76) == ([[0]], news_layout.SOURCE_LOGO_MAX_HEIGHT)
-    assert news_layout.source_logo_keys(["npr", "nyt", "missing"], "bbc_news") == ["bbc_news", "npr", "nyt"]
+    assert all(news_art.source_logo(key, 12, False, (0, 0, 0), (255, 255, 255)) for key in keys)
+    assert keys == set(daily_ai_news_module.OUTLET_NAMES)
 
 
 def test_the_headline_takes_the_serif_banner_face_unless_it_lacks_a_character():
@@ -2635,41 +2364,6 @@ def test_the_headline_takes_the_serif_banner_face_unless_it_lacks_a_character():
 
     assert Path(serif.path).name == daily_ai_news_module.HEADLINE_FONT.name and size == news_layout.LEAD_TITLE_SIZES[0]
     assert Path(fallback.path).name != daily_ai_news_module.HEADLINE_FONT.name
-
-
-def test_a_column_keeps_the_normal_gap_when_no_title_is_clipped():
-    plugin = _plugin()
-    page = news_layout.NewsPage(plugin, Image.new("RGB", (800, 480), "white"), plugin._page_palette({"mode": "day"}), "Microsoft YaHei")
-    items = [{"title": f"短标题{index}", "why": "", "tag": ""} for index in range(4)]
-
-    lines, gap, _facts = page.plan_column(items, 330, news_layout.COLUMN_BOTTOM - news_layout.COLUMN_TOP - 32)
-
-    assert (lines, gap) == ([1, 1, 1, 1], news_layout.ITEM_GAP)
-
-
-def test_a_story_shows_its_topic_as_an_icon_and_its_fact_under_the_title(monkeypatch):
-    plugin = _plugin()
-    chips, texts = [], {}
-    original_chip = news_layout.NewsPage.chip
-    original_text = ImageDraw.ImageDraw.text
-
-    def record_chip(self, x, y, text, colour, *args, **kwargs):
-        chips.append(text)
-        return original_chip(self, x, y, text, colour, *args, **kwargs)
-
-    def capture_text(self, xy, text, *args, **kwargs):
-        texts.setdefault(str(text), xy)
-        return original_text(self, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(news_layout.NewsPage, "chip", record_chip)
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_text)
-    payload = _page_payload()
-    payload["brief"]["mainland"] = [{"tag": "金融", "title": "数字人民币体系升级", "why": "推出央行端系统"}]
-
-    plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 10, 21), {"mode": "day"})
-
-    assert "金融" not in chips and "金融" not in texts
-    assert texts["推出央行端系统"][0] == texts["数字人民币体系升级"][0] == news_layout.MARGIN + 26
 
 
 def test_yahoo_as_of_follows_the_price_session_when_it_is_newer_than_the_last_bar(monkeypatch):
@@ -2746,16 +2440,6 @@ def test_render_fits_other_display_sizes_without_crashing(dimensions):
     image = plugin._render(dimensions, {"brief_title": "整点新闻"}, _page_payload(), datetime(2026, 10, 21), {"mode": "day"})
 
     assert image.size == dimensions
-
-
-def test_world_stories_are_capped_at_what_the_column_shows():
-    plugin = _plugin()
-    page = news_layout.NewsPage(plugin, Image.new("RGB", (800, 480), "white"), plugin._page_palette({"mode": "day"}), "Microsoft YaHei")
-    items = [{"title": f"世界短新闻{index}", "why": "", "tag": ""} for index in range(daily_ai_news_module.WORLD_NEWS_MAX)]
-
-    lines, _gap, _facts = page.plan_column(items, 330, news_layout.COLUMN_BOTTOM - news_layout.COLUMN_TOP - 32)
-
-    assert len(lines) == daily_ai_news_module.WORLD_NEWS_MAX
 
 
 @pytest.mark.parametrize(
@@ -2918,8 +2602,8 @@ def test_a_notice_shows_as_the_normal_cached_detail_not_a_red_warning(monkeypatc
 
     plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 10, 21), {"mode": "day"})
 
-    assert "07:34 更新 · 3 个信源 · 缓存" in fills
-    assert fills["07:34 更新 · 3 个信源 · 缓存"] == daily_ai_news_module.get_theme_palette("day")["ink"]
+    assert "07:34 更新 · 缓存" in fills
+    assert fills["07:34 更新 · 缓存"] == daily_ai_news_module.get_theme_palette("day")["ink"]
     assert not any("限额" in text for text in fills)
 
 
@@ -2947,7 +2631,8 @@ def test_cached_titles_and_facts_are_tidied_when_drawn():
         ("国际冲突", "局势再受关注", "冲突"),
         ("公共卫生", "某地开展专项行动", "公卫"),
         ("两岸", "国台办回应", "两岸"),
-        ("", "某地举办秋季民俗文化节", "要闻"),
+        ("", "某地举办秋季民俗文化节", "文化"),
+        ("", "某地举办秋季农产品交易会", "要闻"),
     ],
 )
 def test_tags_outside_the_vocabulary_are_mapped_from_the_title(tag, title, expected):
@@ -3017,7 +2702,7 @@ def test_prompt_lists_the_fixed_tag_vocabulary(monkeypatch):
         ("社会", "锂电储能项目落地", "能源"),
         ("要闻", "某地新增输入病例", "公卫"),
         ("要闻", "国务院部署秋冬农业生产", "时政"),
-        ("要闻", "某地举办秋季民俗文化节", "要闻"),
+        ("要闻", "某地举办秋季民俗文化节", "文化"),
         ("时政", "外交部敦促美方停止对古巴封锁", "外交"),
         ("社会", "三明举办火场生存挑战赛", "社会"),
         ("冲突", "普京泽连斯基相关动态再受关注", "冲突"),
@@ -3037,79 +2722,14 @@ def test_english_written_against_chinese_is_translated_or_dropped():
     assert plugin._strip_untranslated_english_terms("US大选进入最后一周") == "美国大选进入最后一周"
 
 
-def test_every_topic_has_a_generated_badge_with_a_transparent_ground():
-    for name in [*news_art.GLYPHS, "globe", "seal"]:
-        art = news_art.badge(name, 30, 60 if name == "seal" else 30)
-        assert art is not None, name
-        assert art.getpixel((0, 0))[3] == 0, name
-        assert art.getchannel("A").getextrema()[1] == 255, name
-
-
-def test_the_drawn_seal_and_glyphs_stand_in_when_the_badges_are_missing(monkeypatch, tmp_path):
-    plugin = _plugin()
-    monkeypatch.setattr(news_art, "ICON_DIR", tmp_path)
-    news_art.badge.cache_clear()
-    try:
-        image, fills = _rendered_fills(monkeypatch, plugin)
-    finally:
-        news_art.badge.cache_clear()
-
-    assert fills["头"] == fills["条"] == (255, 255, 255)
-    assert image.getpixel((22, 100)) == daily_ai_news_module.PAGE_DAY_COLOURS["lead"]
-
-
-def test_trend_arrows_carry_on_from_the_line_end_up_right_or_down_right():
-    image = Image.new("RGB", (40, 30), (255, 255, 255))
-    page = news_layout.NewsPage.__new__(news_layout.NewsPage)
-    page.d = ImageDraw.Draw(image)
-    page.trend_arrow((20, 22), True, (200, 0, 0))
-    page.trend_arrow((4, 8), False, (0, 150, 0))
-
-    # The arrow starts at the line's end and points away from it.
-    assert image.getpixel((20, 22)) == (200, 0, 0) and image.getpixel((28, 14)) == (200, 0, 0)
-    assert image.getpixel((5, 9)) == (0, 150, 0) and image.getpixel((12, 16)) == (0, 150, 0)
-    assert image.getpixel((12, 8)) == (255, 255, 255)
-
-
-def test_the_lead_fact_is_shown_whole_by_stepping_the_sizes_down():
-    plugin = _plugin()
-    page = news_layout.NewsPage(plugin, Image.new("RGB", (800, 480), "white"), plugin._page_palette({"mode": "day"}),
-                                "Microsoft YaHei")
-    short, long_fact = "现任总统在大选决赛中获胜。", "现任总统在大选决赛中获胜，击败挑战者。" * 8
-
-    # A short fact keeps the largest headline and dek sizes.
-    assert page.lead_sizes(short, 34, 450, 60)[:2] == (34, news_layout.LEAD_FACT_STEPS[0][0])
-    size, fact_size, _line, lines, whole = page.lead_sizes(long_fact, 34, 450, 60)
-    # A long one takes the headline down and runs onto more lines before anything is cut.
-    assert size < 34 and lines >= 3 and fact_size <= news_layout.LEAD_FACT_STEPS[0][0]
-    # Whatever is chosen fits the lead band above the columns.
-    assert news_layout.LEAD_BOX[0] + size + 6 + lines * _line <= news_layout.LEAD_BOX[1]
-    assert whole is (len(page.wrap_after(long_fact, fact_size, 450, 60, lines + 1)) <= lines)
-
-
 def test_story_titles_and_facts_are_set_in_noto_sans_sc():
     from plugins.daily_ai_news import news_layout
 
     assert news_layout.STORY_FACE.is_file()
-    title = news_layout._story_font(news_layout.STORY_TITLE_SIZE, news_layout.STORY_TITLE_WEIGHT)
-    fact = news_layout._story_font(news_layout.STORY_FACT_SIZE, news_layout.STORY_FACT_WEIGHT)
+    title = news_layout._story_font(news_layout.TITLE_SIZES[0], news_layout.TITLE_WEIGHT)
+    fact = news_layout._story_font(news_layout.FACT_SIZES[0], news_layout.FACT_WEIGHT)
     assert title is not None and fact is not None and fact.size >= 12
     assert "Noto" in " ".join(title.getname())
-
-
-def test_each_section_label_is_led_by_its_generated_badge(monkeypatch):
-    from plugins.daily_ai_news import news_art, news_layout
-
-    for name in news_layout.SECTION_ICONS.values():
-        assert news_art.badge(name, 20, 20) is not None, name
-    plugin = _plugin()
-    image = plugin._render((800, 480), {"brief_title": "整点新闻"}, _page_payload(), datetime(2026, 10, 21), {"mode": "day"})
-    x, middle = news_layout.MARGIN + 10, news_layout.COLUMN_TOP + 9
-
-    # 国内's badge is its crimson disc with a white roof, where the plain bar used to stand.
-    pixels = [image.getpixel((x + dx, middle + dy)) for dx in range(-8, 9) for dy in range(-8, 9)]
-    assert sum(1 for r, g, b in pixels if r > 150 and g < 90 and b < 100) > 60
-    assert any(min(pixel) > 225 for pixel in pixels)
 
 
 NYT_PICTURE = "https://static01.nyt.com/images/2026/11/02/multimedia/02int-ukraine-mediumSquareAt3X.jpg"
@@ -3197,73 +2817,6 @@ def test_cancelled_news_page_releases_only_the_images_it_acquired(monkeypatch, f
             image.load()
 
 
-def test_a_lead_with_a_nyt_picture_shows_it_at_the_bands_left(monkeypatch):
-    plugin = _plugin()
-    payload = _page_payload()
-    payload["brief"]["lead"].update(source="纽约时报国际", link="https://www.nytimes.com/a.html")
-    payload["items"] = payload["items"] + [
-        {"source": "纽约时报国际", "section": "world", "title": "Ebola", "link": "https://www.nytimes.com/a.html"},
-        {"source": "纽约时报国际", "section": "world", "title": "Ebola", "link": "https://www.nytimes.com/a.html",
-         "image": NYT_PICTURE},
-    ]
-    asked = []
-
-    def fake_photo(url, settings):
-        asked.append(url)
-        return Image.new("RGB", (240, 240), (30, 160, 60))
-
-    monkeypatch.setattr(plugin, "_lead_photo", fake_photo)
-    outlines = []
-    draw_text = ImageDraw.ImageDraw.text
-
-    def text(self, xy, value, *args, **kwargs):
-        outlines.append(kwargs.get("stroke_width", 0))
-        return draw_text(self, xy, value, *args, **kwargs)
-
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
-    image = plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 11, 2, 8, 0), {"mode": "day"})
-
-    # The item that carries the picture is found by the story's link, even after one without it.
-    assert asked == [NYT_PICTURE]
-    seal_w = news_layout.SEAL_SIZE[0]
-    # The picture is laid thin (LEAD_PHOTO_STRENGTH of it, the page showing through), so plain ink reads on it.
-    paper = image.getpixel((5, 143))
-    tint = tuple(round(page + (ink - page) * news_layout.LEAD_PHOTO_STRENGTH) for ink, page in zip((30, 160, 60), paper))
-
-    def is_tint(pixel):
-        return max(abs(shown - wanted) for shown, wanted in zip(pixel, tint)) <= 2
-
-    assert tint != paper
-    assert all(is_tint(image.getpixel((x, 140))) for x in range(news_layout.MARGIN + 2, news_layout.MARGIN + seal_w))
-    # It reaches on under the headline, which starts right beside the seal, set over the picture...
-    under_text = [image.getpixel((x, 143)) for x in range(news_layout.MARGIN + seal_w + 12, news_layout.MARGIN + seal_w + 60)]
-    assert any(is_tint(pixel) for pixel in under_text)
-    # ...and fades into the page by its far edge.
-    edge = news_layout.MARGIN + news_layout.LEAD_PHOTO_SPAN - 2
-    assert image.getpixel((edge, 143)) == image.getpixel((5, 143))
-    # No letter on the page is outlined: the type over the picture is plain ink.
-    assert outlines and not any(outlines)
-
-
-def test_the_lead_photo_is_laid_thin_and_fades_into_the_page():
-    green, white = (0, 100, 0), (255, 255, 255)
-    box = (10, 5, 360, 95)
-    page = Image.new("RGB", (400, 100), white)
-    news_layout.NewsPage(_plugin(), page, {}, "").lead_photo(Image.new("RGB", (350, 90), green), box)
-
-    # LEAD_PHOTO_STRENGTH of the picture over the page, the same from its left edge to where its fade starts...
-    thin = tuple(round(paper + (ink - paper) * news_layout.LEAD_PHOTO_STRENGTH) for ink, paper in zip(green, white))
-    fade = box[0] + round((box[2] - box[0]) * news_layout.LEAD_PHOTO_FADE)
-    for x in (box[0] + 8, 60, fade - 2):
-        assert max(abs(shown - wanted) for shown, wanted in zip(page.getpixel((x, 50)), thin)) <= 2
-    # ...then fading into the page by its right edge.
-    assert page.getpixel((box[2] - 1, 50)) == white
-    # At full strength it is the picture itself.
-    whole = Image.new("RGB", (400, 100), white)
-    news_layout.NewsPage(_plugin(), whole, {}, "").lead_photo(Image.new("RGB", (350, 90), green), box, strength=1.0)
-    assert whole.getpixel((60, 50)) == green
-
-
 def test_a_lead_photo_is_read_from_its_cache_on_a_redraw(monkeypatch, tmp_path):
     plugin = _plugin()
     monkeypatch.setattr(plugin, "_cache_dir", lambda create=True: tmp_path)
@@ -3289,7 +2842,7 @@ def test_a_wrapped_dek_never_opens_a_line_with_a_closing_mark():
                                 "Microsoft YaHei")
     text = "袭击发生在赫尔松短暂人道主义停火结束次日，救援物资集散点遭导弹直接命中。"
     for width in range(160, 420, 7):
-        for lines in (page.wrap_after(text, 15, width, 60, 4), page.wrap(text, 15, width, 4)):
+        for lines in (page.wrap(text, 15, width, 4, indent=60), page.wrap(text, 15, width, 4)):
             assert not any(line[:1] in news_layout.CLOSING_MARKS for line in lines[1:])
             assert "".join(lines).replace("…", "") in text or lines[-1].endswith("…")
 
@@ -3344,7 +2897,7 @@ def test_the_lead_always_has_a_picture_under_its_headline(monkeypatch):
     article, rss = "https://static.dw.com/image/1_6.jpg", "https://static01.nyt.com/x.jpg"
     shown = {article: Image.new("RGB", (40, 30), (10, 200, 10)), rss: Image.new("RGB", (40, 30), (200, 10, 10))}
     monkeypatch.setattr(plugin, "_lead_photo", lambda url, settings: shown.get(url))
-    lead = {"title": "欧洲将加入阿布扎比俄乌和谈", "tag": "外交", "article_link": "https://www.dw.com/en/a-1", "image_url": rss}
+    lead = {"title": "欧洲将加入阿布扎比俄乌和谈", "tag": "外交", "link": "https://www.dw.com/en/a-1", "image_url": rss}
 
     monkeypatch.setattr(news_pictures, "article_picture", lambda *args, **kwargs: article)
     assert plugin._lead_picture(lead, {}) is shown[article]
@@ -3364,19 +2917,6 @@ def test_every_topic_has_its_generated_backdrop():
     assert set(record["files"]) == {f"{kind}.jpg" for kind in kinds}
 
 
-def _story_payload():
-    payload = _page_payload()
-    payload["brief"]["world"] = [
-        {"tag": "中东", "title": "英国派战机协防沙特", "why": "应对胡塞武装袭击", "link": "https://www.bbc.com/news/uk-jets"},
-        {"tag": "外交", "title": "美特使在莫斯科会见普京", "why": "此后将赴基辅", "link": "https://www.nytimes.com/b.html"}]
-    payload["items"] = [
-        {"source": "中国新闻网要闻", "section": "mainland", "title": "大陆新闻1", "link": "https://www.chinanews.com.cn/gn/1.shtml"},
-        {"source": "BBC世界", "section": "world", "title": "UK jets", "link": "https://www.bbc.com/news/uk-jets"},
-        {"source": "纽约时报国际", "section": "world", "title": "Envoy", "link": "https://www.nytimes.com/b.html",
-         "image": NYT_PICTURE}]
-    return payload
-
-
 def test_a_world_story_keeps_the_link_of_the_item_it_names():
     plugin = _plugin()
     items = [{"section": "world", "title": "UK jets", "link": "https://www.bbc.com/news/uk-jets"},
@@ -3386,76 +2926,274 @@ def test_a_world_story_keeps_the_link_of_the_item_it_names():
     assert grounded[0]["link"] == "https://www.bbc.com/news/uk-jets" and "link" not in grounded[1]
 
 
-def test_a_columns_first_stories_show_their_articles_pictures_in_place_of_the_badge(monkeypatch, tmp_path):
-    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+def _news_page(mode="day"):
     plugin = _plugin()
-    monkeypatch.setattr(plugin, "_lead_picture", lambda lead, settings: None)
-    bbc = "https://ichef.bbci.co.uk/ace/standard/1024/jets.jpg"
-    pages, asked = {"https://www.bbc.com/news/uk-jets": bbc}, []
+    palette = plugin._page_palette({"mode": mode})
+    return news_layout.NewsPage(plugin, Image.new("RGB", (800, 480), palette["background"]), palette, "Microsoft YaHei")
 
-    def article_picture(link, cache_path, **options):
-        asked.append((link, options["cached_only"]))
-        return pages.get(link, "")
 
-    monkeypatch.setattr(news_pictures, "article_picture", article_picture)
-    loaded = []
+def _full_payload(count=11):
+    """A payload whose two columns are full, every story with the RSS item it comes from."""
+    payload = _page_payload()
+    tags = ("外交", "冲突", "科技", "经济", "社会", "司法", "体育", "文化", "时政", "能源", "灾害")
+    links = {"mainland": "https://www.chinanews.com.cn/gn/{}.shtml", "world": "https://www.bbc.com/news/{}"}
+    names = {"mainland": "国内", "world": "海外"}
+    payload["items"], offset = [], 0
+    for section, link in links.items():
+        payload["brief"][section] = [
+            {"tag": tags[index % len(tags)], "title": f"{names[section]}" + "".join(chr(0x5200 + (offset + index) * 97 + step) for step in range(8)),
+             "why": f"{names[section]}事实{index}", "link": link.format(index)} for index in range(count)]
+        offset += count
+        payload["items"] += [{"source": "中国新闻网要闻" if section == "mainland" else "BBC世界", "section": section,
+                              "title": f"{section} {index}", "link": link.format(index),
+                              "published": f"Wed, 21 Oct 2026 {index:02}:05:00 GMT"} for index in range(count)]
+    return payload
+
+
+def test_a_full_page_shows_every_story_with_its_hour_subject_and_fact(monkeypatch):
+    assert (daily_ai_news_module.MAINLAND_NEWS_MAX, daily_ai_news_module.WORLD_NEWS_MAX) == (11, 11)
+    payload = _full_payload()
+
+    _image, seen = _rendered_text(monkeypatch, _plugin(), payload)
+
+    for section in ("mainland", "world"):
+        for index, story in enumerate(payload["brief"][section]):
+            assert _plugin()._simplify_chinese_text(story["title"]) in seen and story["why"] in seen, story
+    # 00:05 GMT is 17:05 the day before in the brief's own zone; both columns' stories carry their hour.
+    assert seen.count("17:05") == seen.count("03:05") == 2
+    assert {"外交", "冲突", "文化", "能源"} <= set(seen)
+    assert "今日 23 条 · 2 家媒体" in seen and seen.count("11 条") == 2 and "1 家外媒" in seen
+
+
+def test_a_story_over_a_day_old_shows_its_day_and_one_without_a_time_shows_none():
+    plugin = _plugin()
+    payload = {"generated_at": "2026-10-21T07:34:00-07:00"}
+    assert plugin._story_time("Wed, 21 Oct 2026 10:00:00 GMT", payload) == "03:00"
+    assert plugin._story_time("Mon, 19 Oct 2026 10:00:00 GMT", payload) == "10/19"
+    assert plugin._story_time("", payload) == "" and plugin._story_time("not a date", payload) == ""
+
+
+def test_rows_never_pass_the_markets_and_type_never_leaves_its_column(monkeypatch):
+    plugin = _plugin()
+    payload = _full_payload()
+    for section in ("mainland", "world"):
+        payload["brief"][section][2].update(title="一条非常非常长的标题用来确认它会在栏目右边缘之前停下来不会越界", why="很长的事实" * 8)
+    placed = []
+    original_text = ImageDraw.ImageDraw.text
+
+    def capture_text(self, xy, text, *args, **kwargs):
+        placed.append(self.textbbox(xy, str(text), font=kwargs["font"], anchor=kwargs.get("anchor")))
+        return original_text(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_text)
+    plugin._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 10, 21), {"mode": "day"})
+
+    rows = [box for box in placed if news_layout.LEAD_BOX[1] < box[1] < news_layout.MARKET_TOP]
+    assert len(rows) > 80
+    assert all(box[3] <= news_layout.MARKET_TOP + 1 for box in rows)
+    assert all(box[2] <= (400 if box[0] < 400 else 800) - 4 for box in rows)
+
+
+def test_a_few_stories_take_taller_rows_and_a_second_line_of_fact(monkeypatch):
+    fact = "这一条事实写得比较长，一行放不下，页面有空的时候应该换到第二行把它完整写出来，而不是中途截断"
+    payload = _page_payload()
+    payload["brief"]["mainland"] = [{"tag": "社会", "title": "大陆新闻一", "why": fact}]
+
+    _image, seen = _rendered_text(monkeypatch, _plugin(), payload)
+
+    first = next(text for text in seen if fact.startswith(text) and len(text) > 10)
+    assert first + seen[seen.index(first) + 1] == fact
+
+
+def test_the_markets_are_one_line_each_board_in_its_own_convention(monkeypatch):
+    fills = {}
+    original_text = ImageDraw.ImageDraw.text
+
+    def capture_text(self, xy, text, *args, **kwargs):
+        fills.setdefault(str(text), (kwargs.get("fill"), xy))
+        return original_text(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture_text)
+
+    def quote(name, pct, last):
+        return {"name": name, "price": last, "change_pct": pct}
+
+    payload = _page_payload(market_snapshot={"groups": {
+        "a_share": [quote("上证指数", 1.2, 3001.4), quote("深证成指", -0.5, 11002.0), quote("创业板指", 0.0, 2003.0)],
+        "us_stock": [quote("标普500", -1.54, 7004.0), quote("纳斯达克", 0.3, 25005.0), quote("道琼斯", None, None)],
+    }})
+    _plugin()._render((800, 480), {"brief_title": "整点新闻"}, payload, datetime(2026, 10, 22), {"mode": "day"})
+
+    red, green = daily_ai_news_module.PAGE_DAY_COLOURS["red"], daily_ai_news_module.PAGE_DAY_COLOURS["green"]
+    # Mainland boards show gains red and losses green, US boards the other way; a flat day stays ink.
+    assert fills["+1.20%"][0] == red and fills["-0.50%"][0] == green
+    assert fills["-1.54%"][0] == red and fills["+0.30%"][0] == green
+    assert fills["+0.00%"][0] == daily_ai_news_module.get_theme_palette("day")["ink"]
+    # Whole points, names in order, and no figure where a quote has none.
+    xs = [fills[name][1][0] for name in ("上证", "3,001", "+1.20%", "深成", "创业板", "标普", "纳指", "道指", "--")]
+    assert xs == sorted(xs) and xs[-1] < 790
+
+
+def test_the_lead_photo_fills_the_bands_end_edge_to_edge_and_the_headline_stops_before_it(monkeypatch):
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_lead_picture", lambda lead, settings: Image.new("RGB", (360, 240), (30, 160, 60)))
+
+    image, seen = _rendered_text(monkeypatch, plugin, _page_payload())
+
+    left, (top, bottom) = news_layout.LEAD_PHOTO_LEFT, news_layout.LEAD_BOX
+    # Full strength right up to its edges: no fade at any side.
+    for point in ((left, top + 1), (left, bottom - 1), (799, top + 1), (799, bottom - 1), (680, 70)):
+        assert image.getpixel(point) == (30, 160, 60)
+    assert image.getpixel((left - 1, 70)) == (255, 255, 255)
+    assert "头条 · 公卫" in seen
+
+
+def test_the_lead_names_its_outlet_and_hour_beside_its_kicker(monkeypatch):
+    payload = _page_payload()
+    payload["brief"]["lead"] = {"tag": "社会", "title": "中新健康：喝大水风潮被疾控提醒", "why": "疾控提醒过量饮水的风险",
+                                "section": "mainland"}
+    payload["items"].append({"source": "中国新闻网要闻", "section": "mainland", "title": "中新健康｜喝大水风潮被疾控提醒",
+                             "published": "Wed, 21 Oct 2026 17:52:00 GMT"})
+
+    _image, seen = _rendered_text(monkeypatch, _plugin(), payload)
+
+    assert "喝大水风潮被疾控提醒" in seen
+    kicker = seen.index("头条 · 社会")
+    assert seen[kicker + 1:kicker + 3] == ["中新网", "10:52"]
+
+
+def test_a_title_finds_the_item_it_opens_with_before_one_that_is_only_alike():
+    items = [{"title": "中国誓言对美国人工智能芯片出口限制法采取反制措施", "source": "BBC中文"},
+             {"title": "（经济观察）中国人工智能芯片企业对美出口探新路", "source": "中国新闻网财经"}]
+    found = _plugin()._lead_item("（经济观察）中国人工智能芯片企业对美出", {"items": items})
+    assert found is items[1]
+
+
+def test_rows_name_their_outlets_unless_every_mainland_story_is_chinanews(monkeypatch):
+    payload = _full_payload(2)
+    _image, seen = _rendered_text(monkeypatch, _plugin(), payload)
+    assert "2 家媒体" not in seen
+    payload["items"][0].update(source="新华网时政", link="https://www.news.cn/0.shtml")
+    payload["brief"]["mainland"][0]["link"] = "https://www.news.cn/0.shtml"
+    _image, seen = _rendered_text(monkeypatch, _plugin(), payload)
+    assert "2 家媒体" in seen and "新华网时政" in seen and "中新网" in seen
+
+
+def test_mainland_stories_and_rss_cards_keep_their_items_link():
+    plugin = _plugin()
+    items = [{"section": "mainland", "source": "中国新闻网要闻", "title": "国务院部署新能源项目审批改革", "link": "https://www.chinanews.com.cn/1",
+              "summary": "国务院常务会议部署新能源项目审批改革。"},
+             {"section": "mainland", "source": "中国新闻网社会", "title": "广东发布首批森林步道推介线路", "link": "https://www.chinanews.com.cn/2",
+              "summary": "线路覆盖全省。"}]
+    brief = plugin._postprocess_brief_news(
+        {"mainland": [{"ref": "1", "title": "国务院部署新能源项目审批改革", "why": "事实", "tag": "时政"}], "world": []}, items)
+    assert [story["link"] for story in brief["mainland"]] == ["https://www.chinanews.com.cn/1", "https://www.chinanews.com.cn/2"]
+
+
+def test_a_long_summary_ends_at_a_clause_and_never_in_its_middle():
+    whole = "成都高新减灾研究所发布消息称，由该所联合北京大学等单位研发的降雨临近预报大模型通过成果评价，技术总体达到国际领先水平"
+    fact = DailyAINews._summary_fact(whole + "。后面还有。")
+    assert len(fact) <= news_brief.NEWS_FACT_MAX_CHARS
+    assert whole.startswith(fact) and whole[len(fact)] == "，"
+    # One unbroken clause is cut, and says so.
+    assert DailyAINews._summary_fact("没" * 80).endswith("…")
+
+
+# --- The blocks of stories and their photos ---------------------------------------------------
+
+
+def test_stories_stand_in_blocks_of_one_subject_and_a_lone_one_joins_a_neighbour():
+    tags = ["科技", "社会", "外交", "社会", "产业", "体育", "冲突"]
+    stories = [{"title": str(index), "tag": tag} for index, tag in enumerate(tags)]
+    blocks = news_blocks.story_blocks(stories)
+
+    assert [[story["tag"] for story in block] for block in blocks] == [["外交", "冲突"], ["科技", "产业"], ["社会", "社会", "体育"]]
+    assert sorted(story["title"] for block in blocks for story in block) == [str(index) for index in range(7)]
+    # One subject alone stays; a long one splits in two so it shows two photos; no story, no block.
+    assert [len(block) for block in news_blocks.story_blocks([{"tag": "冲突"} for _ in range(7)])] == [4, 3]
+    assert news_blocks.story_blocks([{"tag": "体育"}]) == [[{"tag": "体育"}]]
+    assert news_blocks.story_blocks([]) == []
+
+
+def test_every_tag_of_the_vocabulary_has_a_subject_and_a_colour():
+    placed = {tag for _name, tags in news_blocks.SUBJECTS for tag in tags}
+    assert placed == set(news_brief.NEWS_TAGS) == set(news_layout.TAG_ACCENTS)
+    palettes = (daily_ai_news_module.PAGE_DAY_COLOURS, daily_ai_news_module.PAGE_NIGHT_COLOURS)
+    assert all(role in palette for role in news_layout.TAG_ACCENTS.values() for palette in palettes)
+    assert {name for name, _tags in news_blocks.SUBJECTS} == set(news_blocks.NEIGHBOURS)
+
+
+def _picture_run(monkeypatch, tmp_path, pages, columns, *, settings=None, missing=()):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    asked, loaded = [], []
+    monkeypatch.setattr(news_pictures, "article_picture",
+                        lambda link, cache_path, **options: asked.append((link, options["cached_only"])) or pages.get(link, ""))
 
     def thumbnails(urls, directory, **options):
-        loaded.append((list(urls), Path(directory).name, options["cached_only"]))
-        return {url: Image.new("RGB", (152, 120), (30, 160, 60)) for url in urls}
+        loaded.append((list(urls), Path(directory).name, options["cached_only"], options["size"]))
+        return {url: Image.new("RGB", (48, 36), (30, 160, 60)) for url in urls if url not in missing}
 
     monkeypatch.setattr(daily_ai_news_module, "load_thumbnails", thumbnails)
-    badges = []
-    monkeypatch.setattr(news_art, "draw_story_icon", lambda *args, **kwargs: badges.append(args[1:3]))
-    image = plugin._render((800, 480), {"brief_title": "整点新闻"}, _story_payload(), datetime(2026, 10, 21, 8, 0),
-                           {"mode": "day"})
+    return _plugin()._story_pictures(columns, settings or {}), asked, loaded
 
-    # The world stories by the links the brief kept, the mainland ones found again by their title;
-    # a page that names no picture leaves the story its RSS item's.
-    assert ("https://www.bbc.com/news/uk-jets", False) in asked and ("https://www.nytimes.com/b.html", False) in asked
-    assert ("https://www.chinanews.com.cn/gn/1.shtml", False) in asked
-    assert loaded == [([bbc, NYT_PICTURE], "stories", False)]
-    # Two pictures stand at the right of the world column; the stories without one keep their badges.
-    green = [(x, y) for x in range(700, 800) for y in range(150, 400) if image.getpixel((x, y))[:3] == (30, 160, 60)]
-    assert len(green) > 2 * 30 * 30 and len(badges) == 4
-    # Each fills its row from top to bottom: the two rows' pictures meet, with no paper between.
-    column = [y for x, y in green if x == max(x for x, _y in green) - 4]
-    assert max(column) - min(column) + 1 == len(column) >= 2 * news_layout.STORY_PHOTO_MIN_HEIGHT
-    # Whole at the right, it fades out to the left: no hard edge where it begins.
-    right, middle = max(x for x, _y in green), min(column) + 10
-    solid_left = min(x for x, y in green if y == middle)
-    assert right - solid_left + 1 >= news_layout.STORY_PHOTO_SOLID - 2
-    start = right - news_layout.STORY_PHOTO_WIDTH + 1
-    steps = [image.getpixel((x, middle))[1] - image.getpixel((x - 1, middle))[1] for x in range(start + 1, start + 12)]
-    assert image.getpixel((start, middle))[:3] != (30, 160, 60) and max(abs(step) for step in steps) < 40
 
+def test_each_block_opens_with_the_first_of_its_stories_that_has_a_photo(monkeypatch, tmp_path):
+    bbc = "https://ichef.bbci.co.uk/ace/standard/1024/jets.jpg"
+    first, second, third, other = ({"title": name, "link": f"https://www.bbc.com/{name}"} for name in "abcd")
+    other["image_url"] = NYT_PICTURE
+    columns = [[[first, second, third]], [[other]]]
+
+    photos, asked, loaded = _picture_run(monkeypatch, tmp_path, {"https://www.bbc.com/b": bbc}, columns)
+
+    # A story whose RSS item carries a picture needs no page; no page is read once a block has its photo.
+    assert asked == [("https://www.bbc.com/a", False), ("https://www.bbc.com/b", False)]
+    assert [sorted(urls) for urls, *_rest in loaded] == [sorted([bbc, NYT_PICTURE])]
+    assert loaded[0][1:] == ("blocks", False, daily_ai_news_module.STORY_PHOTO_PIXELS)
+    assert columns[0][0] == [second, first, third] and second["photo"] is photos[bbc]
+    assert "photo" not in first and other["photo"] is photos[NYT_PICTURE]
     # A redraw from cache reads no page and downloads nothing.
-    asked.clear()
-    loaded.clear()
-    plugin._render((800, 480), {"brief_title": "整点新闻", "_theme_render_only": True}, _story_payload(),
-                   datetime(2026, 10, 21, 8, 0), {"mode": "day"})
-    assert all(cached for _link, cached in asked) and all(cached for *_rest, cached in loaded)
+    _photos, asked, loaded = _picture_run(monkeypatch, tmp_path, {}, [[[{"title": "e", "link": "https://www.bbc.com/e"}]],
+                                                                      [[{"title": "f", "image_url": NYT_PICTURE}]]],
+                                          settings={"_theme_render_only": True})
+    assert asked == [("https://www.bbc.com/e", True)] and loaded[0][2] is True
 
 
-def test_only_a_few_new_article_pages_are_read_for_story_pictures_a_refresh(monkeypatch, tmp_path):
-    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
-    plugin = _plugin()
-    asked = []
-    monkeypatch.setattr(news_pictures, "article_picture", lambda link, cache_path, **options: asked.append(link) or "")
-    monkeypatch.setattr(daily_ai_news_module, "load_thumbnails", lambda urls, directory, **options: {})
-    columns = ([{"title": f"国内{index}", "link": f"https://www.chinanews.com.cn/gn/{index}.shtml"} for index in range(7)],
-               [{"title": f"国际{index}", "link": f"https://www.bbc.com/news/{index}"} for index in range(7)])
+def test_two_blocks_never_show_the_same_photo_and_a_photo_that_fails_leaves_the_order(monkeypatch, tmp_path):
+    same = [{"title": name, "image_url": NYT_PICTURE} for name in "ab"]
+    photos, _asked, _loaded = _picture_run(monkeypatch, tmp_path, {}, [[[same[0]]], [[same[1]]]])
+    assert len(photos) == 1 and "photo" in same[0] and "photo" not in same[1]
+    block = [{"title": "a"}, {"title": "b", "image_url": NYT_PICTURE}]
+    columns = [[block], []]
+    photos, _asked, _loaded = _picture_run(monkeypatch, tmp_path, {}, columns, missing=(NYT_PICTURE,))
+    assert photos == {} and columns[0][0] == [{"title": "a"}, block[1]] and "photo" not in block[1]
 
-    assert plugin._story_pictures(columns, {}) == {}
-    # Four stories a column are pictured; of their eight pages, six are read this refresh.
-    assert len(asked) == daily_ai_news_module.STORY_NEW_PAGES == 6
-    assert all("photo_url" in item for column in columns for item in column[:daily_ai_news_module.STORY_PHOTOS])
-    assert not any("photo_url" in item for column in columns for item in column[daily_ai_news_module.STORY_PHOTOS:])
+
+def test_only_a_few_new_article_pages_are_read_for_the_blocks_a_refresh(monkeypatch, tmp_path):
+    columns = [[[{"title": f"{side}{block}{index}", "link": f"https://www.bbc.com/{side}{block}{index}"} for index in range(4)]
+                for block in range(3)] for side in range(2)]
+    _photos, asked, _loaded = _picture_run(monkeypatch, tmp_path, {}, columns)
+    assert len(asked) == daily_ai_news_module.STORY_NEW_PAGES == 12
+    # Every block's first story comes before any block's second.
+    assert [link[-1] for link, _cached in asked] == ["0"] * 6 + ["1"] * 6
     # A page already read answers from what is kept and does not count.
     monkeypatch.setattr(news_pictures, "article_known", lambda link, cache_path: True)
-    asked.clear()
-    plugin._story_pictures(columns, {})
-    assert len(asked) == 8
+    _photos, asked, _loaded = _picture_run(monkeypatch, tmp_path, {}, columns)
+    assert len(asked) == 24
+
+
+def test_a_pages_own_photo_is_found_where_it_names_none():
+    base = "https://i2.chinanews.com.cn/simg/ypt/2026/261221/"
+    # 中新网: the first photo of the story's body, never the thumbnails of other stories.
+    page = (f'<img src="{base}before_zsite.jpg"><div class="left_zw"><img src="{base}thumb_zsite_sl.jpg">'
+            f'<img src="{base}a/700x1000/x.jpg"><img src="//i2.chinanews.com.cn/simg/ypt/2026/261221/own_zsite.jpg"></div>')
+    assert news_pictures.page_picture(page) == base + "own_zsite.jpg"
+    # DW: the first picture of its image server.
+    assert news_pictures.page_picture('<img srcset="https://static.dw.com/image/75123_604.webp 1x">') \
+        == "https://static.dw.com/image/75123_604.webp"
+    # ABC's own logo, given where a story has no photo, is no photo.
+    logo = "https://s.abcnews.com/images/US/abc_news_default_2000x2000_update_16x9_992.jpg"
+    assert news_sources.lead_image_url(logo) is None
+    assert news_pictures.page_picture(f'<meta property="og:image" content="{logo}">') == ""
 
 
 def _cancelled(*_args, **_kwargs):

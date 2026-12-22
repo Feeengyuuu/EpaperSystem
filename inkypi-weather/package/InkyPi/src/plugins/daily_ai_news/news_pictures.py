@@ -1,7 +1,7 @@
-"""The picture under 整点新闻's lead headline, so the headline always stands on one.
+"""The pictures of 整点新闻's stories: the lead's own, and one for each block of stories.
 
-In order: the photo the lead's own article page names (its og:image or twitter:image; a 中新网
-story, whose pages name none, by the first photo of its body), its RSS item's picture, and last a
+A story's photo is the one its article page names (its og:image or twitter:image; a 中新网 or DW page,
+which names none, by the first photo of its body), else its RSS item's. The lead without either takes a
 generated illustration of its topic (lead_backdrops/<kind>.jpg, one per news_art topic). A page is
 read only on the outlets the page knows (ARTICLE_HOSTS), only its head, and only during a data
 refresh; its answer is kept per link (a found picture for 7 days, a miss for 6 hours), so a redraw
@@ -40,8 +40,12 @@ KEPT_LINKS = 200
 _META = re.compile(r"<meta\b[^>]*(?:property|name)\s*=\s*[\"'](?:og:image(?::secure_url)?|twitter:image(?::src)?)[\"'][^>]*>",
                    re.I)
 _CONTENT = re.compile(r"content\s*=\s*[\"']([^\"']+)[\"']", re.I)
-# A 中新网 story's photos sit in its body on its image hosts (i2.chinanews.com.cn/simg/cmshd/...).
-_CHINANEWS_PHOTO = re.compile(r"(?:https?:)?//i\d\.chinanews\.com\.cn/simg/cmshd/[^\"'\s<>]+?\.(?:jpe?g|png)", re.I)
+# The photos of pages that name none: a 中新网 story's sit in its body on its image hosts
+# (i2.chinanews.com.cn/simg/cmshd/... or /simg/ypt/...), a DW story's on its image server.
+_BODY_PHOTO = re.compile(r"(?:https?:)?//(?:i\d\.chinanews\.com\.cn/simg/(?:cmshd|ypt)/[^\"'\s<>]+?\.(?:jpe?g|png)"
+                         r"|static\.dw\.com/image/\d+_\d+\.(?:jpe?g|png|webp))", re.I)
+# Where a 中新网 story's own body begins, and the marks of other stories' thumbnails.
+_CHINANEWS_BODY, _THUMBNAIL = "left_zw", re.compile(r"_sl\.|700x1000", re.I)
 
 
 def _absolute(url):
@@ -59,9 +63,9 @@ def page_picture(text):
         url = re.sub(r"/ace/branded_news/(\d+)/", r"/ace/standard/\1/", url)
         if lead_image_url(url):
             return url
-    found = _CHINANEWS_PHOTO.search(text)
-    url = _absolute(found.group(0)) if found else ""
-    return url if lead_image_url(url) else ""
+    body = text[max(0, text.find(_CHINANEWS_BODY)):]
+    urls = (_absolute(found.group(0)) for found in _BODY_PHOTO.finditer(body))
+    return next((url for url in urls if lead_image_url(url) and not _THUMBNAIL.search(url)), "")
 
 
 def _article_host(link):
