@@ -1093,19 +1093,77 @@ def test_bilibili_failed_uid_status_keeps_last_known_name_and_avatar(tmp_path):
     degraded = plugin._fetch_bilibili_statuses_direct(session, rooms, 9, True)
 
     assert [result["status"]["owner"] for result in healthy] == ["Streamer 1101", "Streamer 1202"]
-    assert [result["ok"] for result in degraded] == [True, True]
+    # The room map says who the streamer is, not whether they are live now.
+    assert [result["ok"] for result in degraded] == [False, False]
+    assert [result["error"] for result in degraded] == ["bilibili_direct_status_failed"] * 2
     assert [result["status"]["owner"] for result in degraded] == ["Streamer 1101", "Streamer 1202"]
     assert [result["status"]["avatar"] for result in degraded] == [
         "https://i0.hdslb.com/face/1101.jpg",
         "https://i0.hdslb.com/face/1202.jpg",
     ]
-    assert [result["status"]["isLive"] for result in degraded] == [True, True]
-    assert [result["status"]["title"] for result in degraded] == ["Room 101", "Room 202"]
+    assert [result["status"]["isLive"] for result in degraded] == [False, False]
+    assert [result["status"]["title"] for result in degraded] == ["", ""]
     assert len([url for url in calls if "get_info" in url]) == 2
 
     without_avatars = plugin._fetch_bilibili_statuses_direct(session, rooms, 9, False)
     assert [result["status"]["owner"] for result in without_avatars] == ["Streamer 1101", "Streamer 1202"]
     assert [result["status"]["avatar"] for result in without_avatars] == ["", ""]
+
+
+def test_bilibili_failed_uid_status_asks_the_aggregator_and_keeps_names_it_cannot_give(tmp_path, monkeypatch):
+    plugin = _plugin()
+    plugin._cache_dir = lambda: tmp_path
+    fail_uid_status = [False]
+    session = _bilibili_profile_session([], fail_uid_status)
+    rooms = [{"platform": "bilibili", "id": room_id, "isFav": False} for room_id in ("101", "202")]
+    plugin._fetch_bilibili_platform(session, rooms, "https://example.test", 9, True)
+    fail_uid_status[0] = True
+    asked = []
+
+    def aggregator(_session, wanted, *_args):
+        asked.extend(room["id"] for room in wanted)
+        return [
+            {**_status_result(is_live=False), "platform": "bilibili", "id": "101"},
+            plugin._missing_source_result(rooms[1]),
+        ]
+
+    monkeypatch.setattr(plugin, "_fetch_aggregator_platform", aggregator)
+    results, health = plugin._fetch_bilibili_platform(session, rooms, "https://example.test", 9, True)
+
+    assert asked == ["101", "202"]
+    assert [result["ok"] for result in results] == [True, False]
+    assert results[1]["status"]["owner"] == "Streamer 1202"
+    assert (health["success"], health["error"]) == (1, 1)
+
+
+def test_one_failed_platform_keeps_its_rooms_recent_answers_but_not_forever(monkeypatch):
+    plugin = _plugin()
+    cache = _memory_cache(plugin)
+    now = [1_000_000.0]
+    monkeypatch.setattr(live_radar_module.time, "time", lambda: now[0])
+    monkeypatch.setattr(plugin, "_render_dashboard", lambda *_args, **_kwargs: Image.new("RGB", (800, 480), "white"))
+    settings = {"roomsText": "twitch|xqc|xQc\ndouyu|60937|Zard\nbilibili|404|Gone", "cacheSeconds": 60,
+                "showSnapshots": False}
+    failed = {"value": False}
+
+    def fetch(rooms, *_args):
+        results = [{**_status_result(), "platform": room["platform"], "id": room["id"]} for room in rooms]
+        if failed["value"]:
+            results[1] = plugin._missing_source_result(rooms[1])
+            results[2] = {**plugin._missing_source_result(rooms[2]), "error": "bilibili_room_not_found"}
+        return results
+
+    plugin._fetch_statuses = fetch
+    plugin.generate_image(settings, FakeDeviceConfig())
+    failed["value"] = True
+    seen = []
+    for _minute in range(16):
+        now[0] += 60
+        plugin.generate_image(settings, FakeDeviceConfig())
+        (entry,) = cache.values()
+        seen.append([result["ok"] for result in entry["results"]])
+
+    assert seen == [[True, True, False]] * 14 + [[True, False, False]] * 2
 
 
 def test_bilibili_first_failed_uid_status_falls_back_to_label_then_room_id(tmp_path):
