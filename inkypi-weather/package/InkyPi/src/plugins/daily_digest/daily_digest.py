@@ -40,9 +40,11 @@ HOUR, DAY = 3600, 86400
 # (fresh, usable) seconds per feed: how long a reading stands, and how long it may stand in when
 # its provider fails. Headlines move hourly; charts, ratings, the debt and the index daily; the
 # gasoline survey weekly (EIA publishes Monday evenings); the pictures of the month monthly.
+# The page sorts headlines by time, so an outage's old ones sink; cn.nytimes.com once timed out for
+# 20 hours (2026-12-19), near the end of the day its headlines were kept then.
 FRESHNESS = {
     "poem": (HOUR, 30 * DAY),
-    "news": (HOUR, DAY),
+    "news": (HOUR, 2 * DAY),
     "music": (6 * HOUR, 3 * DAY),
     "billboard": (12 * HOUR, 14 * DAY),
     "douban": (6 * HOUR, 3 * DAY),

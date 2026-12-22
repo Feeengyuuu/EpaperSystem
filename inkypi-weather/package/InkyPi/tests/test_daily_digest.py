@@ -3,7 +3,7 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -425,7 +425,10 @@ def test_nyt_outage_preserves_the_original_timestamp_and_usable_limit(monkeypatc
     assert attempts == [sources.NEWS_FEEDS["nyt"]] * 2
     assert later["nyt"]["state"] == "stale_cache" and later["dw"]["state"] == "live"
     assert later["nyt"]["fetched_at"] == initial["fetched_at"]
-    expired = plugin._payload({}, NOW.replace(day=3, hour=20), allow_network=True, context=_context())["news"]
+    # A day and a half into the outage its headlines still stand in; after two days they are gone.
+    kept = plugin._payload({}, NOW + timedelta(hours=36), allow_network=True, context=_context())["news"]["nyt"]
+    assert kept["state"] == "stale_cache" and kept["fetched_at"] == initial["fetched_at"]
+    expired = plugin._payload({}, NOW + timedelta(hours=49), allow_network=True, context=_context())["news"]
     assert expired["nyt"]["state"] == "unavailable" and not expired["nyt"]["data"]
 
 
