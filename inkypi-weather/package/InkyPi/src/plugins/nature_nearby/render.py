@@ -1,6 +1,7 @@
-"""800 x 480 Nature Nearby page: the newest find, this week's top species, life groups (with
-eBird's notable birds under them when a key is set) and a filmstrip of what was just observed
-around home."""
+"""800 x 480 Nature Nearby page, a field guide's spread: the newest find has the whole left column;
+on the right the week's species as a ranking beside where to look (eBird's notable birds, or the
+threatened species without a key), over a strip of what was just observed; along the foot the
+week's life groups and, in turn, California's water or the week's threatened species."""
 
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 # names them; on the night page their dark lettering takes the page's ink.
 LOGO_MIN_CONTRAST = 2.0
 # The newest find's name: large enough to lead the card (owner: 20% over the old 23 px).
-HERO_NAME_SIZE = 28
+HERO_NAME_SIZE = 30
 # A field guide's faces (tools/build_nature_fonts.py): the cards' titles and the species' names
 # in Noto Serif SC SemiBold, their scientific names in Lora Italic at LATIN_WEIGHT; the small
 # figures and notes stay in the page's sans. A missing file falls back to the page's face.
@@ -33,13 +34,12 @@ FONT_DIR = Path(__file__).resolve().parents[2] / "static" / "fonts"
 FACES = {"serif": FONT_DIR / "NotoSerifSC-SemiBold-Nature.ttf", "latin": FONT_DIR / "Lora-Italic-VF.ttf"}
 LATIN_WEIGHT = 560
 # The newest find's photo takes the height its text leaves in the card, never less than this.
-HERO_PHOTO_MIN = 110
-# The week's species and the filmstrip are rows of picture tiles (sources.SPECIES_TILES and
-# RECENT_TILES of them, as wide as their card allows), their photos this tall.
-SPECIES_PHOTO_HEIGHT, RECENT_PHOTO_HEIGHT = 102, 90
-# The months it is seen around home: twelve bars this wide and tall, shown with at least
-# SEASON_MIN sightings in all.
-SEASON_BAR, SEASON_GAP, SEASON_HEIGHT, SEASON_MIN = 5, 2, 12, 12
+HERO_PHOTO_MIN = 150
+# The strip's photos are this tall; the ranking's rows have a square photo this wide.
+RECENT_PHOTO_HEIGHT, RANK_PHOTO = 90, 34
+# The months it is seen around home: twelve bars across the card, this tall over their month
+# numbers, shown with at least SEASON_MIN sightings in all.
+SEASON_HEIGHT, SEASON_KEY_W, SEASON_MIN = 22, 62, 12
 # Pure white or black paper and neutral grey rules: an off-white or tinted ground, or a tinted
 # grey, dithers into scattered yellow, blue or green dots on the panel. Accents are refined
 # crimson, cobalt, emerald and gold rather than the panel's pure inks (owner's choice).
@@ -54,16 +54,19 @@ NIGHT = {
     "badge_ink": "#000000",
 }
 WEEKDAYS = "一二三四五六日"
-HERO_CARD = (12, 58, 330, 340)
-SPECIES_CARD = (340, 58, 788, 256)
-GROUP_CARD = (12, 346, 330, 468)
-RECENT_CARD = (340, 262, 788, 468)
+HERO_CARD = (12, 58, 352, 432)
+SPECIES_CARD = (360, 58, 582, 250)
+WATCH_CARD = (590, 58, 788, 250)
+RECENT_CARD = (360, 257, 788, 432)
+# The foot, without a frame: the life groups on the left, the turn-taking line on the right.
+GROUPS_FOOT = (12, 438, 336, 472)
+TURN_FOOT = (352, 438, 788, 472)
 HEADER = 28
-# California's water at the filmstrip's foot, in turn with the line the foot has (even hours the
-# water, odd hours the line): from WATER_TOP down a key, a level gauge a reservoir, three a turn (filled to its
-# share of capacity, a notch where the date's average stands, its name over its share of that
-# average) and the Sierra's snow: its depth over its water against the median for the date.
-WATER_TOP = 428
+# California's water in the foot, in turn with the other line it has (even hours the water, odd
+# hours the line): a key, a level gauge a reservoir, three a turn (filled to its share of capacity,
+# a notch where the date's average stands, its name over its share of that average) and the
+# Sierra's snow: its depth over its water against the median for the date.
+FOOT_TOP = 442
 WATER_KEY_W, WATER_CELL_W, WATER_GAUGE = 60, 92, (11, 26)
 # Three reservoirs a turn, so each has room for its name: the northern three and the southern
 # three on alternate even hours.
@@ -75,7 +78,7 @@ FOOT_AVATAR = 26
 # Quiet nature doodles in each card's colour under its content, by the card's icon: leaves,
 # birds and butterflies, or the naturalist's binoculars, notebook and lens.
 DOODLES = {icon: Path(__file__).resolve().parent / "assets" / "doodles" / f"{name}.png"
-           for icon, name in (("leaf", "wildlife"), ("trophy", "fieldwork"), ("pulse", "wildlife"),
+           for icon, name in (("leaf", "wildlife"), ("trophy", "fieldwork"), ("binoculars", "wildlife"),
                               ("clock", "fieldwork"))}
 
 
@@ -198,9 +201,9 @@ def _paste_logo(canvas, name, xy, height, anchor="lm"):
     return logo.width
 
 
-def _card(canvas, box, bar, icon, title, detail="", logo=None):
+def _card(canvas, box, bar, icon, title, detail=""):
     """A card in its own colour: a frame, a solid band along the top and the header rule in it,
-    then the section icon, title and a right-aligned detail led by its source's logo."""
+    then the section icon, title and a right-aligned detail."""
     left, top, right, bottom = box
     colour = canvas.color(bar)
     canvas.draw.rounded_rectangle(box, radius=7, outline=colour, width=2)
@@ -211,10 +214,8 @@ def _card(canvas, box, bar, icon, title, detail="", logo=None):
     draw_icon(canvas.draw, icon, (left + 10, top + 7), 18, colour, canvas.color("paper"))
     width = canvas.serif.text((left + 34, top + 16), title, 16, anchor="lm")
     if detail:
-        detail_w = canvas.text((right - 8, top + 16), detail, 11, "muted", anchor="rm", bold=False,
-                               width=right - left - width - 60)
-        if logo:
-            _paste_logo(canvas, logo, (right - 14 - detail_w, top + 16), 14, anchor="rm")
+        canvas.text((right - 8, top + 16), detail, 11, "muted", anchor="rm", bold=False,
+                    width=right - left - width - 60)
     canvas.rule((left + 8, top + HEADER, right - 8, top + HEADER), colour)
 
 
@@ -233,15 +234,12 @@ def _photo(canvas, images, url, box, group):
     canvas.draw.rectangle(box, outline=canvas.color("ink"), width=1)
 
 
-def _group_chip(canvas, x, y, group, *, right_align=False):
+def _group_mark(canvas, right, y, group):
+    """The species' life group, its icon before its name, ending at ``right``; returns its width."""
     label, icon, tone = group_info(group)
-    width = canvas.width(label, 11) + 26
-    left = x - width if right_align else x
-    fill = canvas.color(tone if tone != "ink" else "panel")
-    ink = (20, 20, 20) if tone in ("yellow", "ink") else "badge_ink"
-    canvas.draw.rounded_rectangle((left, y - 9, left + width, y + 9), radius=9, fill=fill)
-    draw_icon(canvas.draw, icon, (left + 5, y - 6), 12, canvas.color(ink), fill)
-    canvas.text((left + 20, y), label, 11, ink, anchor="lm")
+    width = canvas.width(label, 13) + 21
+    draw_icon(canvas.draw, icon, (right - width, y - 8), 16, canvas.color(tone), canvas.color("paper"))
+    canvas.text((right, y), label, 13, anchor="rm")
     return width
 
 
@@ -250,16 +248,24 @@ def _reach_text(value):
     return f"全球 {value / 10000:.1f} 万次观察" if value >= 10000 else f"全球 {value:,} 次观察"
 
 
-def _iucn_chip(canvas, right, y, code):
-    """The species' IUCN Red List category as a chip in the Red List's own colour, ending at
-    ``right``; returns its width."""
-    name, colour = IUCN_CATEGORIES[code]
-    fill = _rgb(colour)
-    text = f"{code} {name}"
-    width = canvas.width(text, 10) + 12
-    ink = (0, 0, 0) if _luminance(fill) > 0.35 else (255, 255, 255)
-    canvas.draw.rounded_rectangle((right - width, y - 8, right, y + 8), radius=8, fill=fill)
-    canvas.text((right - width / 2, y), text, 10, ink, anchor="mm")
+# A Red List category's dot.
+IUCN_DOT = 9
+
+
+def _iucn_dot(canvas, x, y, code):
+    """A dot in the Red List's own colour for the category, its left at ``x``."""
+    top = round(y - IUCN_DOT / 2)
+    fill = _rgb(IUCN_CATEGORIES[code][1])
+    canvas.draw.ellipse((x, top, x + IUCN_DOT, top + IUCN_DOT), fill=fill, outline=canvas.color("ink"))
+
+
+def _iucn_mark(canvas, right, y, code):
+    """The species' IUCN Red List category, its dot before its name, ending at ``right``; returns
+    its width."""
+    text = IUCN_CATEGORIES[code][0]
+    width = canvas.width(text, 11) + IUCN_DOT + 5
+    _iucn_dot(canvas, round(right - width), y, code)
+    canvas.text((right, y), text, 11, anchor="rm")
     return width
 
 
@@ -279,132 +285,183 @@ def season_months(payload):
     return months if isinstance(months, list) and len(months) == 12 and sum(months) >= SEASON_MIN else None
 
 
-def _season(canvas, months, right, middle, now):
-    """The months it is seen around home as twelve small bars ending at ``right``, this month in
-    the card's green, with the peak month named before them; returns the width used."""
+def _season(canvas, months, left, right, top, now):
+    """The months it is seen around home as twelve bars from ``left`` to ``right``: a key naming
+    the peak month, then each bar over its number, this month in the card's green."""
     peak = max(months)
-    width = 12 * SEASON_BAR + 11 * SEASON_GAP
-    left = right - width
+    canvas.text((left, top + 7), "本地月份", 11, anchor="lm")
+    canvas.text((left, top + 24), f"高峰 {months.index(peak) + 1} 月", 11, anchor="lm", bold=False)
+    first, foot = left + SEASON_KEY_W, top + SEASON_HEIGHT
+    step = (right - first) / 12
     for index, count in enumerate(months):
-        x = left + index * (SEASON_BAR + SEASON_GAP)
+        x = first + index * step
         height = max(1, round(SEASON_HEIGHT * count / peak)) if peak else 1
-        colour = canvas.color("green") if index == now.month - 1 else canvas.color("muted")
-        canvas.draw.rectangle((x, middle + SEASON_HEIGHT / 2 - height, x + SEASON_BAR - 1,
-                               middle + SEASON_HEIGHT / 2), fill=colour)
-    label = f"高峰 {months.index(peak) + 1} 月"
-    label_w = canvas.text((left - 5, middle), label, 10, "muted", anchor="rm", bold=False)
-    return width + 5 + label_w
+        current = index == now.month - 1
+        canvas.draw.rectangle((round(x), foot - height, round(x + step) - 4, foot),
+                              fill=canvas.color("green" if current else "muted"))
+        canvas.text((x + (step - 4) / 2, foot + 9), str(index + 1), 10, anchor="mm", bold=current)
 
 
 def _hero(canvas, payload, images, now):
-    """The newest find: its photo as tall as the card leaves it, then the name, its scientific
-    name, its lineage and Red List category, two lines of the Wikipedia lead when there is one,
-    where and when, and the photographer beside the months it is seen around home (or how often
-    it has been observed worldwide)."""
+    """The newest find, the page's lead: its photo as tall as the card leaves it, then the name,
+    its scientific name, its lineage and Red List category, two lines of the Wikipedia lead when
+    there is one, where and when, the photographer, and the months it is seen around home (or how
+    often it has been observed worldwide)."""
     items = payload["recent"]["data"].get("items", [])
     taxon = ((payload.get("taxon") or {}).get("data")) or {}
-    _card(canvas, HERO_CARD, "green", "leaf", "最新发现", "研究级", logo="inaturalist")
+    _card(canvas, HERO_CARD, "green", "leaf", "最新发现", "研究级观察")
     left, top, right = HERO_CARD[0] + 8, HERO_CARD[1] + HEADER + 6, HERO_CARD[2] - 8
     if not items:
         canvas.text((left, 150), "观察数据暂不可用", 15, "muted", anchor="lm")
         return
     item = items[0]
     blurb, months = blurb_text(payload), season_months(payload)
-    lines = canvas.wrap(blurb, 11, right - left, 2, bold=False) if blurb else []
+    lines = canvas.wrap(blurb, 12, right - left, 2, bold=False) if blurb else []
     lineage = " · ".join(part for part in (taxon.get("order"), taxon.get("family"),
                                            ESTABLISHMENT.get(taxon.get("establishment"), "")) if part)
-    # From the card's foot up: the photographer's line, where and when, the lead, the lineage,
-    # the scientific name and the name; the photo has the rest.
-    foot = HERO_CARD[3] - 11
-    where_y = foot - 14
-    blurb_y = where_y - 14 * len(lines)
-    lineage_y = blurb_y - (15 if lineage or taxon.get("iucn") else 0)
-    science_y = lineage_y - 16
-    name_y = science_y - 21
-    photo_bottom = max(top + HERO_PHOTO_MIN, name_y - 19)
+    # From the card's foot up: the months, the photographer, where and when, the lead, the
+    # lineage, the scientific name and the name; the photo has the rest.
+    season_top = HERO_CARD[3] - SEASON_HEIGHT - 21
+    credit_y = season_top - 12 if months else HERO_CARD[3] - 12
+    where_y = credit_y - 16
+    blurb_y = where_y - 16 * len(lines)
+    lineage_y = blurb_y - (17 if lineage or taxon.get("iucn") else 0)
+    science_y = lineage_y - 18
+    name_y = science_y - 23
+    photo_bottom = max(top + HERO_PHOTO_MIN, name_y - 21)
     _photo(canvas, images, item["photo"], (left, top, right, photo_bottom), item["group"])
-    chip = _group_chip(canvas, right, name_y, item["group"], right_align=True)
-    canvas.serif.text((left, name_y), _display_name(item), HERO_NAME_SIZE, anchor="lm", width=right - left - chip - 8)
-    canvas.latin.text((left, science_y), item["scientific"], 13, "muted", anchor="lm", width=right - left)
-    chip_w = _iucn_chip(canvas, right, lineage_y, taxon["iucn"]) + 6 if taxon.get("iucn") else 0
+    mark = _group_mark(canvas, right, name_y + 2, item["group"])
+    canvas.serif.text((left, name_y), _display_name(item), HERO_NAME_SIZE, anchor="lm", width=right - left - mark - 8)
+    canvas.latin.text((left, science_y), item["scientific"], 14, "muted", anchor="lm", width=right - left)
+    iucn_w = _iucn_mark(canvas, right, lineage_y, taxon["iucn"]) + 6 if taxon.get("iucn") else 0
     if lineage:
-        canvas.text((left, lineage_y), lineage, 11, anchor="lm", width=right - left - chip_w)
+        canvas.text((left, lineage_y), lineage, 12, anchor="lm", width=right - left - iucn_w)
     for index, line in enumerate(lines):
-        canvas.text((left, blurb_y + 14 * index), line, 11, anchor="lm", bold=False)
+        canvas.text((left, blurb_y + 16 * index), line, 12, anchor="lm", bold=False)
     stamp = parse_time(item["time"])
     where = " · ".join(part for part in (item.get("place"), ago(stamp, now) if stamp else "",
                                          f"距家 {item['distance_km']:.0f} km" if item.get("distance_km") is not None
                                          else "") if part)
-    canvas.text((left, where_y), where, 11, anchor="lm", bold=False, width=right - left)
+    canvas.text((left, where_y), where, 12, anchor="lm", bold=False, width=right - left)
+    reach = _reach_text(taxon["observations"]) if taxon.get("observations") else ""
+    used = canvas.text((right, credit_y), reach, 11, "muted", anchor="rm", bold=False) + 8 if reach else 0
+    canvas.text((left, credit_y), f"© {item['observer']}" if item.get("observer") else item.get("attribution", ""),
+                11, "muted", anchor="lm", bold=False, width=right - left - used)
     if months:
-        used = _season(canvas, months, right, foot, now) + 8
-    else:
-        reach = _reach_text(taxon["observations"]) if taxon.get("observations") else ""
-        used = canvas.text((right, foot), reach, 10, "muted", anchor="rm", bold=False) + 8 if reach else 0
-    canvas.text((left, foot), f"© {item['observer']}" if item.get("observer") else item.get("attribution", ""),
-                10, "muted", anchor="lm", bold=False, width=right - left - used)
+        _season(canvas, months, left, right, season_top, now)
 
 
-def _species(canvas, payload, images):
+def _rows(box):
+    """The middle of each of a card's SPECIES_TILES rows, and their height."""
+    top = box[1] + HEADER + 2
+    height = (box[3] - 3 - top) / SPECIES_TILES
+    return [round(top + height * (index + 0.5)) for index in range(SPECIES_TILES)], height
+
+
+def _species(canvas, payload, images, box):
+    """The week's species as a ranking: the place, the photo, the name over the scientific name,
+    and the week's count at the right edge."""
     data = payload["species"]["data"]
     items = data.get("items", [])
-    _card(canvas, SPECIES_CARD, "yellow", "trophy", "本周热门物种",
-          f"过去 7 天 · 共 {data.get('total', 0):,} 种" if items else "")
-    left, right = SPECIES_CARD[0] + 8, SPECIES_CARD[2] - 8
+    _card(canvas, box, "yellow", "trophy", "本周热门物种", f"7 天 {data.get('total', 0):,} 种" if items else "")
+    left, right = box[0] + 8, box[2] - 8
     if not items:
-        canvas.text((left, 180), "物种统计暂不可用", 15, "muted", anchor="lm")
+        canvas.text((left, 150), "物种统计暂不可用", 15, "muted", anchor="lm")
         return
-    # A row of picture tiles: the photo, its place in the week on it, then the name, the
-    # scientific name and the week's count under it.
-    gap = 8
-    width = (right - left - gap * (SPECIES_TILES - 1)) // SPECIES_TILES
-    top = SPECIES_CARD[1] + HEADER + 6
-    bottom = top + SPECIES_PHOTO_HEIGHT
-    for index, item in enumerate(items[:SPECIES_TILES]):
-        x = left + index * (width + gap)
-        _photo(canvas, images, item.get("photo"), (x, top, x + width, bottom), item["group"])
-        badge_fill = canvas.color("yellow" if index == 0 else "ink")
-        canvas.draw.ellipse((x - 4, top - 4, x + 16, top + 16), fill=badge_fill, outline=canvas.color("paper"))
-        canvas.text((x + 6, top + 6), str(index + 1), 12, (20, 20, 20) if index == 0 else "paper", anchor="mm")
-        canvas.serif.text((x, bottom + 12), _display_name(item), 14, anchor="lm", width=width)
-        canvas.latin.text((x, bottom + 28), item["scientific"], 11, "muted", anchor="lm", width=width)
-        _label, icon, tone = group_info(item["group"])
-        draw_icon(canvas.draw, icon, (x, bottom + 39), 15, canvas.color(tone), canvas.color("paper"))
-        canvas.text((x + 19, bottom + 47), f"{item['count']} 次", 16, anchor="lm")
+    middles, _height = _rows(box)
+    for index, (item, middle) in enumerate(zip(items, middles)):
+        canvas.text((left + 5, middle), str(index + 1), 16, "yellow" if index == 0 else "ink", anchor="mm")
+        x = left + 14
+        _photo(canvas, images, item.get("photo"), (x, middle - RANK_PHOTO // 2, x + RANK_PHOTO,
+                                                   middle + RANK_PHOTO // 2), item["group"])
+        x += RANK_PHOTO + 7
+        count_w = canvas.text((right, middle + 2), "次", 11, anchor="rm", bold=False) + 2
+        count_w += canvas.text((right - count_w, middle), f"{item['count']}", 18, anchor="rm")
+        canvas.serif.text((x, middle - 8), _display_name(item), 15, anchor="lm", width=right - x - count_w - 6)
+        canvas.latin.text((x, middle + 10), item["scientific"], 11, "muted", anchor="lm", width=right - x - count_w - 6)
 
 
-def _groups(canvas, payload, now):
+# eBird's own short forms, for a place too long for its line.
+PLACE_SHORT = (("Regional Recreation Area", "RRA"), ("National Wildlife Refuge", "NWR"),
+               ("Regional Shoreline", "RS"), ("Regional Park", "RP"), ("State Park", "SP"),
+               ("Recreation Area", "RA"))
+
+
+def _place_line(canvas, place, size, width):
+    """``place`` as it stands when it fits ``width``, else with eBird's short forms."""
+    if canvas.width(place, size, False) <= width:
+        return place
+    for name, short in PLACE_SHORT:
+        place = place.replace(name, short)
+    return place
+
+
+def _birds(canvas, birds, now):
+    """eBird's notable birds this week, the latest report of each: its name and how long ago, over
+    the place to look."""
+    _card(canvas, WATCH_CARD, "blue", "bird", "罕见鸟讯", f"7 天 {birds.get('species', 0)} 种")
+    left, right = WATCH_CARD[0] + 10, WATCH_CARD[2] - 8
+    middles, height = _rows(WATCH_CARD)
+    for index, (bird, middle) in enumerate(zip(birds["items"], middles)):
+        if index:
+            canvas.rule((left, middle - height / 2, right, middle - height / 2))
+        stamp = parse_time(bird.get("time"))
+        when_w = canvas.text((right, middle - 8), ago(stamp, now).replace(" ", ""), 11, "muted", anchor="rm",
+                             bold=False) + 6 if stamp else 0
+        canvas.serif.text((left, middle - 8), bird.get("name") or bird.get("scientific") or "", 15, anchor="lm",
+                          width=right - left - when_w)
+        distance = f"{bird['distance_km']:.0f} km" if bird.get("distance_km") is not None else ""
+        far_w = canvas.text((right, middle + 10), distance, 11, "muted", anchor="rm", bold=False) + 6 if distance else 0
+        room = right - left - far_w
+        canvas.text((left, middle + 10), _place_line(canvas, bird.get("place") or "地点未公开", 11, room), 11,
+                    anchor="lm", bold=False, width=room)
+
+
+def _threatened(canvas, threatened, shown=()):
+    """Without eBird's birds: this week's species at vulnerable or worse, the most observed with
+    their Red List category (as their local status stands for one) and how often they were seen;
+    one quiet line in a week without any."""
+    items = threatened["items"]
+    _card(canvas, WATCH_CARD, "blue", "alert", "受威胁物种", f"本周 {threatened_count(threatened)}" if items else "")
+    left, right = WATCH_CARD[0] + 10, WATCH_CARD[2] - 8
+    middles, height = _rows(WATCH_CARD)
+    if not items:
+        canvas.text((left, middles[0]), "本周无易危及以上物种", 13, "muted", anchor="lm", bold=False)
+        return
+    for index, (item, middle) in enumerate(zip(_unshown(items, shown), middles)):
+        if index:
+            canvas.rule((left, middle - height / 2, right, middle - height / 2))
+        iucn_w = _iucn_mark(canvas, right, middle - 8, item["iucn"]) + 6 if item.get("iucn") in IUCN_CATEGORIES else 0
+        canvas.serif.text((left, middle - 8), _display_name(item), 15, anchor="lm", width=right - left - iucn_w)
+        count_w = canvas.text((right, middle + 10), f"{item['count']} 次", 12, anchor="rm") + 6
+        canvas.latin.text((left, middle + 10), item.get("scientific") or "", 11, "muted", anchor="lm",
+                          width=right - left - count_w)
+
+
+def _groups(canvas, payload):
+    """The week's life groups in the foot: a bar shared among them, then the three largest."""
     groups = payload["groups"]["data"].get("groups", [])
-    birds = ((payload.get("birds") or {}).get("data") or {}).get("items") or []
     total = sum(group["count"] for group in groups)
-    _card(canvas, GROUP_CARD, "blue", "pulse", "生物类群", f"本周物种数 · {total:,}" if total else "")
-    left, right = GROUP_CARD[0] + 10, GROUP_CARD[2] - 10
-    if not groups:
-        canvas.text((left, 410), "类群统计暂不可用", 14, "muted", anchor="lm")
+    left, _top, right, _bottom = GROUPS_FOOT
+    if not total:
+        canvas.text((left, FOOT_TOP + 12), "类群统计暂不可用", 13, "muted", anchor="lm")
         return
-    if birds:
-        _groups_with_birds(canvas, groups, total, payload["birds"]["data"], now)
-        return
-    threatened = threatened_data(payload)
-    if threatened:
-        _groups_with_threatened(canvas, groups, total, threatened, pictured(payload))
-        return
-    bar_top, x = GROUP_CARD[1] + HEADER + 7, float(left)
+    x = float(left)
     for group in groups:
         _label, _icon, tone = group_info(group["group"])
         width = (right - left) * group["count"] / total
-        fill = canvas.color(tone) if tone != "ink" else canvas.color("panel")
-        canvas.draw.rectangle((x, bar_top, x + width, bar_top + 12), fill=fill)
+        canvas.draw.rectangle((x, FOOT_TOP, x + width, FOOT_TOP + 8),
+                              fill=canvas.color(tone) if tone != "ink" else canvas.color("panel"))
         x += width
-    canvas.draw.rectangle((left, bar_top, right, bar_top + 12), outline=canvas.color("ink"), width=1)
-    column_width = (right - left) / 3
-    for index, group in enumerate(groups[:6]):
+    canvas.draw.rectangle((left, FOOT_TOP, right, FOOT_TOP + 8), outline=canvas.color("ink"), width=1)
+    row = FOOT_TOP + 22
+    x = left + canvas.text((left, row), f"{total:,} 种", 13, anchor="lm") + 12
+    column = (right - x) / 3
+    for index, group in enumerate(groups[:3]):
         label, icon, tone = group_info(group["group"])
-        cx = left + (index % 3) * column_width
-        cy = bar_top + 28 + (index // 3) * 20
-        draw_icon(canvas.draw, icon, (cx, cy - 8), 16, canvas.color(tone if tone != "ink" else "ink"),
-                  canvas.color("paper"))
-        canvas.text((cx + 20, cy), f"{label} {group['count']}", 12, anchor="lm", width=column_width - 22)
+        cx = x + index * column
+        draw_icon(canvas.draw, icon, (cx, row - 8), 16, canvas.color(tone), canvas.color("paper"))
+        canvas.text((cx + 19, row), f"{label} {group['count']}", 12, anchor="lm", width=column - 20)
 
 
 def pictured(payload):
@@ -430,27 +487,6 @@ def threatened_count(threatened):
     return f"{threatened['total']}{'+' if threatened.get('partial') else ''} 种"
 
 
-def _thin_groups(canvas, groups, total):
-    """The life groups as a thin bar and their top three in a row under it; returns the row's
-    bottom."""
-    left, right = GROUP_CARD[0] + 10, GROUP_CARD[2] - 10
-    bar_top, x = GROUP_CARD[1] + HEADER + 6, float(left)
-    for group in groups:
-        _label, _icon, tone = group_info(group["group"])
-        width = (right - left) * group["count"] / total
-        canvas.draw.rectangle((x, bar_top, x + width, bar_top + 8),
-                              fill=canvas.color(tone) if tone != "ink" else canvas.color("panel"))
-        x += width
-    canvas.draw.rectangle((left, bar_top, right, bar_top + 8), outline=canvas.color("ink"), width=1)
-    column = (right - left) / 3
-    for index, group in enumerate(groups[:3]):
-        label, icon, tone = group_info(group["group"])
-        cx, cy = left + index * column, bar_top + 20
-        draw_icon(canvas.draw, icon, (cx, cy - 7), 14, canvas.color(tone), canvas.color("paper"))
-        canvas.text((cx + 17, cy), f"{label} {group['count']}", 11, anchor="lm", width=column - 19)
-    return bar_top + 32
-
-
 def _unshown(items, shown):
     """``items`` without the species the page already pictures (``shown`` scientific names), as
     long as that leaves any: a species is not listed twice on one page."""
@@ -458,54 +494,8 @@ def _unshown(items, shown):
     return fresh or items
 
 
-def _groups_with_threatened(canvas, groups, total, threatened, shown=()):
-    """The life groups as a thin bar and their top three, then this week's species at vulnerable
-    or worse: how many, and the most observed with their Red List category (as their local status
-    stands for one) and how often they were seen; one quiet line in a week without any."""
-    left, right = GROUP_CARD[0] + 10, GROUP_CARD[2] - 10
-    y = _thin_groups(canvas, groups, total)
-    canvas.rule((left, y, right, y))
-    draw_icon(canvas.draw, "alert", (left, y + 4), 14, canvas.color("red"), canvas.color("paper"))
-    canvas.text((left + 18, y + 11), "受威胁物种", 11, anchor="lm")
-    if not threatened["items"]:
-        canvas.text((left, y + 29), "本周无易危及以上物种", 11, "muted", anchor="lm", bold=False)
-        return
-    canvas.text((right, y + 11), f"本周 {threatened_count(threatened)} · 易危及以上", 10, "muted", anchor="rm",
-                bold=False)
-    for index, item in enumerate(_unshown(threatened["items"], shown)[:2]):
-        row = y + 29 + index * 17
-        count_w = canvas.text((right, row), f"{item['count']} 次", 11, anchor="rm")
-        chip_w = _iucn_chip(canvas, right - count_w - 6, row, item["iucn"]) + 6 if item.get("iucn") in IUCN_CATEGORIES \
-            else 0
-        canvas.serif.text((left, row), _display_name(item), 12, anchor="lm", width=right - left - count_w - chip_w - 12)
-
-
-def _groups_with_birds(canvas, groups, total, birds, now):
-    """The life groups as a thin bar and their top three, then eBird's notable birds this week:
-    each the latest report of its species, with where and when."""
-    left, right = GROUP_CARD[0] + 10, GROUP_CARD[2] - 10
-    y = _thin_groups(canvas, groups, total)
-    canvas.rule((left, y, right, y))
-    logo_w = _paste_logo(canvas, "ebird", (left, y + 11), 13)
-    if not logo_w:
-        draw_icon(canvas.draw, "bird", (left, y + 4), 14, canvas.color("blue"), canvas.color("paper"))
-    canvas.text((left + (logo_w + 6 if logo_w else 18), y + 11), "罕见鸟讯" if logo_w else "eBird 罕见鸟讯", 11,
-                anchor="lm")
-    canvas.text((right, y + 11), f"7 天 · {birds.get('species', 0)} 种", 10, "muted", anchor="rm", bold=False)
-    for index, bird in enumerate(birds["items"][:2]):
-        row = y + 29 + index * 17
-        stamp = parse_time(bird.get("time"))
-        meta = " · ".join(part for part in (bird.get("place"), ago(stamp, now).replace(" ", "") if stamp else "")
-                          if part)
-        meta_w = min(150, canvas.width(meta, 10, False)) if meta else 0
-        if meta:
-            canvas.text((right, row), meta, 10, "muted", anchor="rm", bold=False, width=150)
-        canvas.serif.text((left, row), bird.get("name") or bird.get("scientific") or "", 12, anchor="lm",
-                          width=right - left - meta_w - 6)
-
-
 def water_turn(now):
-    """Whether this hour is the water's at the filmstrip's foot (the even hours)."""
+    """Whether this hour is the water's in the foot (the even hours)."""
     return now.hour % 2 == 0
 
 
@@ -528,14 +518,13 @@ def _gauge(canvas, x, top, level, mark=None):
 
 
 def _water(canvas, payload, now):
-    """California's water along the filmstrip's foot; False (nothing drawn) without the reservoirs."""
+    """California's water along the foot; False (nothing drawn) without the reservoirs."""
     water, snow = _shown(payload, "water"), _shown(payload, "snow")
     items = (water or {}).get("items") or []
     if not items:
         return False
-    left, top = RECENT_CARD[0] + 8, WATER_TOP + 8
+    left, top = TURN_FOOT[0], FOOT_TOP
     upper, lower = top + 4, top + 19
-    canvas.rule((left, WATER_TOP, RECENT_CARD[2] - 8, WATER_TOP))
     canvas.text((left, upper), "加州水库", 11, anchor="lm")
     canvas.text((left, lower), "占常年", 11, anchor="lm", bold=False)
     x = left + WATER_KEY_W
@@ -559,7 +548,7 @@ def _water(canvas, payload, now):
             half = cap * 7 / WATER_GAUGE[1]
             canvas.draw.polygon([(x + 7, top + 1), (x + 7 - half, top + cap), (x + 7 + half, top + cap)],
                                 fill=canvas.color("paper"))
-        room = RECENT_CARD[2] - 8 - x - 21
+        room = TURN_FOOT[2] - x - 21
         if snow.get("depth_in") is not None:
             canvas.text((x + 21, upper), f"雪深 {snow['depth_in'] * 2.54:.0f} cm", 11, anchor="lm", bold=False,
                         width=room)
@@ -569,13 +558,12 @@ def _water(canvas, payload, now):
 
 
 def _foot(canvas, key, note, cells):
-    """The filmstrip's foot on the hours the water does not have it, in the water's two lines: a
+    """The foot's right half on the hours the water does not have it, in the water's two lines: a
     key (``key`` over ``note``), then ``cells`` of (mark, name, figure) sharing the rest of the
-    width, each name over its figure after its mark: a Red List code as its category's chip, a
+    width, each name over its figure after its mark: a Red List code as its category's dot, a
     picture (an observer's avatar) as a round portrait, None for no mark."""
-    left, right, top = RECENT_CARD[0] + 8, RECENT_CARD[2] - 8, WATER_TOP + 8
+    left, right, top = TURN_FOOT[0], TURN_FOOT[2], FOOT_TOP
     upper, lower = top + 4, top + 19
-    canvas.rule((left, WATER_TOP, right, WATER_TOP))
     canvas.text((left, upper), key, 11, anchor="lm")
     canvas.text((left, lower), note, 11, anchor="lm", bold=False)
     x = left + WATER_KEY_W + 6
@@ -583,11 +571,8 @@ def _foot(canvas, key, note, cells):
     for code, name, figure in cells:
         text_left = x
         if isinstance(code, str) and code in IUCN_CATEGORIES:
-            fill = _rgb(IUCN_CATEGORIES[code][1])
-            canvas.draw.rounded_rectangle((x, top + 3, x + 24, top + 21), radius=5, fill=fill)
-            canvas.text((x + 12, top + 12), code, 10, (0, 0, 0) if _luminance(fill) > 0.35 else (255, 255, 255),
-                        anchor="mm")
-            text_left = x + 30
+            _iucn_dot(canvas, round(x), upper, code)
+            text_left = x + IUCN_DOT + 5
         elif isinstance(code, Image.Image):
             side = FOOT_AVATAR
             face = ImageOps.fit(code.convert("RGB"), (side * 4, side * 4), Image.Resampling.LANCZOS)
@@ -602,39 +587,46 @@ def _foot(canvas, key, note, cells):
 
 
 def _recent(canvas, payload, images, now):
+    """What was just observed: a strip of pictures, each with its group's icon before its name and
+    where, how long ago and how far from home under it."""
     items = payload["recent"]["data"].get("items", [])[1:1 + RECENT_TILES]
     stats = payload["stats"]["data"]
     _card(canvas, RECENT_CARD, "red", "clock", "刚刚观察到",
           f"本周 {stats.get('observations', 0):,} 条观察 · {stats.get('observers', 0):,} 位观察者" if stats else "")
     left, right = RECENT_CARD[0] + 8, RECENT_CARD[2] - 8
     if not items:
-        canvas.text((left, 400), "暂无新的观察", 14, "muted", anchor="lm")
+        canvas.text((left, 340), "暂无新的观察", 14, "muted", anchor="lm")
         return
     gap = 8
     width = (right - left - gap * (RECENT_TILES - 1)) // RECENT_TILES
-    top = RECENT_CARD[1] + HEADER + 6
+    top = RECENT_CARD[1] + HEADER + 5
+    foot = top + RECENT_PHOTO_HEIGHT
     for index, item in enumerate(items):
         x = left + index * (width + gap)
-        _photo(canvas, images, item["photo"], (x, top, x + width, top + RECENT_PHOTO_HEIGHT), item["group"])
+        _photo(canvas, images, item["photo"], (x, top, x + width, foot), item["group"])
         _label, icon, tone = group_info(item["group"])
-        canvas.draw.ellipse((x + 3, top + 3, x + 21, top + 21), fill=canvas.color("paper"))
-        draw_icon(canvas.draw, icon, (x + 5, top + 5), 14, canvas.color(tone), canvas.color("paper"))
-        canvas.serif.text((x, top + RECENT_PHOTO_HEIGHT + 12), _display_name(item), 13, anchor="lm", width=width)
+        draw_icon(canvas.draw, icon, (x, foot + 5), 14, canvas.color(tone), canvas.color("paper"))
+        canvas.serif.text((x + 17, foot + 12), _display_name(item), 14, anchor="lm", width=width - 17)
         stamp = parse_time(item["time"])
-        meta = " · ".join(part for part in (ago(stamp, now).replace(" ", "") if stamp else "", item.get("place"))
-                          if part)
-        canvas.text((x, top + RECENT_PHOTO_HEIGHT + 27), meta, 10, "muted", anchor="lm", bold=False, width=width)
+        canvas.text((x, foot + 28), item.get("place") or "地点未公开", 11, anchor="lm", bold=False, width=width)
+        meta = " · ".join(part for part in (ago(stamp, now).replace(" ", "") if stamp else "",
+                                            f"{item['distance_km']:.0f} km" if item.get("distance_km") is not None
+                                            else "") if part)
+        canvas.text((x, foot + 42), meta, 11, "muted", anchor="lm", bold=False, width=width)
+
+
+def _turn(canvas, payload, images, now):
+    """The foot's right half: the water on its hours, else the threatened species when eBird's
+    birds have their card, else the week's most active observer."""
     if water_turn(now) and _water(canvas, payload, now):
         return
+    stats = payload["stats"]["data"]
     threatened = threatened_data(payload)
     observer = []
     if stats.get("top_observer"):
         observer = [(images.get(stats.get("top_icon")), f"@{stats['top_observer']}",
                      f"{stats.get('top_observations', 0)} 条观察")]
-    if threatened and threatened["items"] and ((payload.get("birds") or {}).get("data") or {}).get("items"):
-        # With eBird's birds in the groups card, the week's vulnerable-or-worse species take the
-        # foot: each its Red List category, its name and how often it was seen; the week's most
-        # active observer has the room a short list leaves.
+    if threatened and threatened["items"] and _bird_data(payload):
         cells = [(item.get("iucn"), _display_name(item), f"{item['count']} 次")
                  for item in _unshown(threatened["items"], pictured(payload))[:FOOT_CELLS]]
         cells += observer if len(cells) < FOOT_CELLS else []
@@ -644,6 +636,22 @@ def _recent(canvas, payload, images, now):
         if stats.get("observations") and stats.get("top_observations"):
             cells.append((None, "占本周观察", f"{100 * stats['top_observations'] / stats['observations']:.0f}%"))
         _foot(canvas, "本周最活跃", "观察者", cells)
+
+
+def _bird_data(payload):
+    """eBird's reading when it names any bird, else None."""
+    data = (payload.get("birds") or {}).get("data") or {}
+    return data if data.get("items") else None
+
+
+def _watch(canvas, payload, now):
+    """The card beside the ranking: eBird's birds, else the threatened species; False with neither."""
+    birds, threatened = _bird_data(payload), threatened_data(payload)
+    if birds:
+        _birds(canvas, birds, now)
+    elif threatened:
+        _threatened(canvas, threatened, pictured(payload))
+    return bool(birds or threatened)
 
 
 def render_page(dimensions, payload, settings, now, images):
@@ -658,15 +666,17 @@ def render_page(dimensions, payload, settings, now, images):
     subtitle_left = title_right + 16 + (logo_w + HEADER_LOGO_GAP if logo_w else 0)
     bird_w = _paste_logo(canvas, "ebird", (subtitle_left, 29), HEADER_LOGO_HEIGHTS[1])
     subtitle_left += bird_w + HEADER_LOGO_GAP if bird_w else 0
-    subtitle = f"半径 {payload['radius_km']} km · 研究级观察" if logo_w else \
+    subtitle = f"离家 {payload['radius_km']} km 以内" if logo_w else \
         f"iNaturalist · 半径 {payload['radius_km']} km · 研究级观察"
     date_left = 788 - canvas.text((788, 27), f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, anchor="rm")
     canvas.text((subtitle_left, 30), subtitle, 14, "ink", anchor="lm", bold=False, width=date_left - 12 - subtitle_left)
     canvas.rule((12, 52, 788, 52), "ink", 2)
     _hero(canvas, payload, images, now)
-    _species(canvas, payload, images)
-    _groups(canvas, payload, now)
+    beside = _watch(canvas, payload, now)
+    _species(canvas, payload, images, SPECIES_CARD if beside else (*SPECIES_CARD[:2], *WATCH_CARD[2:]))
     _recent(canvas, payload, images, now)
+    _groups(canvas, payload)
+    _turn(canvas, payload, images, now)
     result = canvas.image
     if tuple(dimensions) != (800, 480):
         result = result.resize(tuple(dimensions), Image.Resampling.LANCZOS)

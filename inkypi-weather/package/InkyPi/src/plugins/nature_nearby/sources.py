@@ -270,7 +270,7 @@ def fetch_stats(home, radius, now, context):
 def ebird_place(name):
     """'Coyote Hills RP--Main Marsh' -> 'Coyote Hills RP'; a private spot's coordinates are dropped."""
     place = str(name or "").split("--")[0].split("(")[0].strip()
-    return "" if re.fullmatch(r"[-\d.,\s]+", place) else place[:28]
+    return "" if re.fullmatch(r"[-\d.,\s]+", place) else place[:44]
 
 
 def normalize_notable(rows, home):

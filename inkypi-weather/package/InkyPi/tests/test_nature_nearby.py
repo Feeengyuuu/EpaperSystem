@@ -133,6 +133,8 @@ def test_the_newest_finds_species_gives_its_family_red_list_category_and_reach()
 
 
 def test_the_hero_shows_the_species_line_and_the_sources_logos():
+    from plugins.nature_nearby import render
+
     payload = _payload()
     plain = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW, {})
     payload["taxon"] = {"state": "live", "data": {"order": "鹈形目", "family": "鹭科", "iucn": "LC",
@@ -140,9 +142,10 @@ def test_the_hero_shows_the_species_line_and_the_sources_logos():
     shown = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW, {})
 
     green = tuple(int(sources.IUCN_CATEGORIES["LC"][1][index:index + 2], 16) for index in (1, 3, 5))
-    assert green in set(shown.crop((150, 290, 325, 345)).get_flattened_data())
-    assert green not in set(plain.crop((150, 290, 325, 345)).get_flattened_data())
-    # iNaturalist's logo (its green "i") heads the page and the hero card.
+    line = (150, render.HERO_CARD[3] - 60, render.HERO_CARD[2] - 4, render.HERO_CARD[3] - 34)
+    assert green in set(shown.crop(line).get_flattened_data())
+    assert green not in set(plain.crop(line).get_flattened_data())
+    # iNaturalist's logo (its green "i") heads the page.
     assert any(r < 140 and g > 150 and b < 90 for r, g, b in plain.crop((200, 10, 330, 50)).get_flattened_data())
 
 
@@ -171,7 +174,9 @@ def test_page_renders_without_photos(mode):
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_page_shows_notable_birds_under_the_groups(mode):
+def test_notable_birds_have_a_card_beside_the_ranking(mode):
+    from plugins.nature_nearby import render
+
     payload = _payload()
     payload["birds"] = {"state": "live", "data": {"species": 9, "items": [
         {"name": "白头海雕", "scientific": "Haliaeetus leucocephalus", "place": "Coyote Hills RP",
@@ -181,8 +186,10 @@ def test_page_shows_notable_birds_under_the_groups(mode):
     without = render_page((800, 480), _payload(), {"_inkypi_theme": {"mode": mode}}, NOW, {})
 
     assert with_birds.size == (800, 480)
-    assert with_birds.crop((12, 410, 330, 468)).tobytes() != without.crop((12, 410, 330, 468)).tobytes()
-    assert with_birds.crop((340, 58, 788, 256)).tobytes() == without.crop((340, 58, 788, 256)).tobytes()
+    # The ranking makes room for them; the newest find and the strip stay as they were.
+    assert with_birds.crop(render.WATCH_CARD).tobytes() != without.crop(render.WATCH_CARD).tobytes()
+    for box in (render.HERO_CARD, render.RECENT_CARD):
+        assert with_birds.crop(box).tobytes() == without.crop(box).tobytes()
 
 
 def test_birds_load_only_with_an_ebird_key(monkeypatch, tmp_path):
@@ -402,7 +409,7 @@ def _recorded(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_hero_gives_the_blurb_and_months_and_the_groups_card_the_threatened(monkeypatch, mode):
+def test_the_hero_gives_the_blurb_and_months_and_the_card_beside_the_ranking_the_threatened(monkeypatch, mode):
     from plugins.nature_nearby import render
 
     drawn = _recorded(monkeypatch)
@@ -411,11 +418,11 @@ def test_the_hero_gives_the_blurb_and_months_and_the_groups_card_the_threatened(
     assert image.size == (800, 480)
     assert any(text.startswith("君主斑蝶是一种斑蝶。它们") for text in drawn) and "高峰 3 月" in drawn
     # The monarch is already pictured in the filmstrip: the list names the next one instead.
-    assert {"受威胁物种", "本周 35 种 · 易危及以上", "CR 极危", "24 次"} <= set(drawn)
-    assert "71 次" not in drawn and "VU 易危" not in drawn
+    assert {"受威胁物种", "本周 35 种", "极危", "24 次"} <= set(drawn)
+    assert "71 次" not in drawn and "易危" not in drawn
     # This month's bar in the card's green.
     green = render._palette({"_inkypi_theme": {"mode": mode}})["green"]
-    assert green in set(image.crop((230, 332, 325, 349)).get_flattened_data())
+    assert green in set(image.crop((render.HERO_CARD[2] - 290, render.HERO_CARD[3] - 45, render.HERO_CARD[2] - 9, render.HERO_CARD[3] - 20)).get_flattened_data())
     # Without the blurb, a Traditional copy is not shown; without months either, the hero is as before.
     plain = {**_rich_payload(), "blurb": None, "season": {"state": "live", "data": {"months": [0] * 12}}}
     drawn.clear()
@@ -423,7 +430,7 @@ def test_the_hero_gives_the_blurb_and_months_and_the_groups_card_the_threatened(
     assert not any("斑蝶是" in text for text in drawn) and not any(text.startswith("高峰") for text in drawn)
 
 
-def test_with_ebirds_birds_the_threatened_species_take_the_filmstrips_foot(monkeypatch):
+def test_with_ebirds_birds_the_threatened_species_take_the_foot(monkeypatch):
     drawn = _recorded(monkeypatch)
     payload = _rich_payload()
     payload["birds"] = {"state": "live", "data": {"species": 9, "items": [
@@ -433,7 +440,7 @@ def test_with_ebirds_birds_the_threatened_species_take_the_filmstrips_foot(monke
 
     # The foot is the water's two lines: a key, then the species not already pictured with its
     # Red List code and count, and the week's most active observer in the room that is left.
-    assert {"易危及以上", "本周 35 种", "CR", "美洲鹈鹕", "24 次", "@sms273", "278 条观察"} <= set(drawn)
+    assert {"易危及以上", "本周 35 种", "美洲鹈鹕", "24 次", "@sms273", "278 条观察"} <= set(drawn)
     assert "本周最活跃" not in drawn and "受威胁物种" not in drawn
 
 
@@ -444,10 +451,10 @@ def test_without_threatened_species_at_the_foot_the_most_active_observer_fills_i
     image = render_page((800, 480), _payload(), {"_inkypi_theme": {"mode": "day"}}, NOW, {})
 
     assert {"本周最活跃", "观察者", "@sms273", "278 条观察", "记录物种", "116 种", "占本周观察", "4%"} <= set(drawn)
-    # Both of the foot's lines carry ink, right across the card.
-    left, right = render.RECENT_CARD[0] + 8, render.RECENT_CARD[2] - 8
+    # Both of the foot's lines carry ink, right across its half.
+    left, _top, right, _bottom = render.TURN_FOOT
     paper = render._palette({"_inkypi_theme": {"mode": "day"}})["paper"]
-    for band in ((render.WATER_TOP + 6, render.WATER_TOP + 18), (render.WATER_TOP + 21, render.WATER_TOP + 33)):
+    for band in ((render.FOOT_TOP - 2, render.FOOT_TOP + 10), (render.FOOT_TOP + 13, render.FOOT_TOP + 25)):
         for box in ((left, band[0], left + 60, band[1]), (left + 66, band[0], left + 200, band[1]),
                     (left + 250, band[0], right, band[1])):
             assert any(pixel != paper for pixel in image.crop(box).convert("RGB").get_flattened_data())
@@ -601,10 +608,10 @@ def test_californias_water_takes_turns_with_the_filmstrips_foot_line(monkeypatch
     drawn.clear()
     render_page((800, 480), _water_payload(), settings, NOW.replace(hour=12), {})
     assert {"沙斯塔", "92%", "奥罗维尔", "80%", "新梅洛", "117%", "雪水 128%"} <= set(drawn) and "圣路易斯" not in drawn
-    foot = (render.RECENT_CARD[0] + 2, render.WATER_TOP, render.RECENT_CARD[2] - 2, render.RECENT_CARD[3] - 2)
+    foot = (render.TURN_FOOT[0] - 2, render.RECENT_CARD[3] + 1, 800, 480)
     assert render._palette(settings)["blue"] in set(wet.crop(foot).get_flattened_data())
     # Only the foot changes.
-    for box in ((0, 0, 800, render.WATER_TOP), (0, render.WATER_TOP, render.RECENT_CARD[0], 480)):
+    for box in ((0, 0, 800, foot[1]), (0, foot[1], foot[0], 480)):
         assert wet.crop(box).tobytes() == plain.crop(box).tobytes()
     assert wet.crop(foot).tobytes() != plain.crop(foot).tobytes()
     # An odd hour: the line the foot had.
@@ -717,15 +724,18 @@ def test_the_pictures_are_large_tiles_and_the_newest_finds_photo_takes_the_room_
 
     hero, species, recent = boxes[0], boxes[1:1 + sources.SPECIES_TILES], boxes[1 + sources.SPECIES_TILES:]
     assert len(species) == sources.SPECIES_TILES == 4 and len(recent) == sources.RECENT_TILES == 4
-    # Each tile about a hundred pixels a side (they were 70 and 88 x 62), inside its card.
-    assert all(right - left >= 100 and bottom - top >= 90 for left, top, right, bottom in species + recent)
+    # The ranking's square photos never touch, the strip's are about a hundred pixels wide, all
+    # inside their cards, and the newest find's photo leads the page.
+    assert all(right - left == bottom - top == render.RANK_PHOTO for left, top, right, bottom in species)
+    assert all(above[3] < below[1] for above, below in zip(species, species[1:]))
+    assert all(right - left >= 95 and bottom - top >= 90 for left, top, right, bottom in recent)
     assert all(render.SPECIES_CARD[0] < box[0] and box[2] < render.SPECIES_CARD[2] for box in species)
-    assert all(box[3] < render.WATER_TOP for box in recent)
-    assert hero[2] - hero[0] >= 300 and hero[3] - hero[1] >= 165
+    assert all(box[3] < render.RECENT_CARD[3] for box in recent)
+    assert hero[2] - hero[0] >= 320 and hero[3] - hero[1] >= 220
     # With the species' lead to print, the photo gives it two lines and no more.
     boxes.clear()
     render_page((800, 480), _rich_payload(), {"_inkypi_theme": {"mode": "day"}}, NOW, {})
-    assert 130 <= boxes[0][3] - boxes[0][1] < hero[3] - hero[1]
+    assert render.HERO_PHOTO_MIN <= boxes[0][3] - boxes[0][1] < hero[3] - hero[1]
 
 
 def test_a_species_the_page_pictures_is_not_listed_again_among_the_threatened():
@@ -761,7 +771,7 @@ def test_the_most_active_observer_stands_on_the_foot_with_their_avatar(monkeypat
     plain = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW, {})
     shown = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW,
                         {icon: Image.new("RGB", (96, 96), (200, 40, 160))})
-    left, top = render.RECENT_CARD[0] + 8 + render.WATER_KEY_W + 6, render.WATER_TOP + 7
+    left, top = render.TURN_FOOT[0] + render.WATER_KEY_W + 6, render.FOOT_TOP - 1
     face = (left, top, left + render.FOOT_AVATAR, top + render.FOOT_AVATAR)
     assert (200, 40, 160) in set(shown.crop(face).convert("RGB").get_flattened_data())
     assert (200, 40, 160) not in set(plain.convert("RGB").get_flattened_data())
@@ -819,3 +829,24 @@ def test_the_kept_bird_names_stay_bounded_and_survive_a_damaged_file(monkeypatch
 
     assert len(json.loads(path.read_text(encoding="utf-8"))) == 3
     assert sources.BirdNames(path, NOW).get("Species 4") == ""
+
+
+def test_a_bird_place_too_long_for_its_line_takes_ebirds_short_form():
+    from utils.page_canvas import PageCanvas
+
+    from plugins.nature_nearby import render
+
+    canvas = PageCanvas(render._palette({}))
+    place = "Don Castro Regional Recreation Area"
+    assert render._place_line(canvas, place, 11, 120) == "Don Castro RRA"
+    assert render._place_line(canvas, place, 11, 400) == place
+
+
+def test_without_birds_or_threatened_species_the_ranking_takes_the_whole_row(monkeypatch):
+    from plugins.nature_nearby import render
+
+    boxes = []
+    original = render._card
+    monkeypatch.setattr(render, "_card", lambda canvas, box, *args: (boxes.append(box), original(canvas, box, *args)))
+    render_page((800, 480), _payload(), {"_inkypi_theme": {"mode": "day"}}, NOW, {})
+    assert (render.SPECIES_CARD[0], 58, 788, 250) in boxes and render.WATCH_CARD not in boxes
