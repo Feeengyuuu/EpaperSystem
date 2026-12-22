@@ -45,6 +45,17 @@
         64
       ],
       "sha256": "7129bbcf254e1010a9bdcf2c9c8bfcde4dc54795c52c1a59c998efdea620a3da"
+    },
+    "trakt": {
+      "source": "https://raw.githubusercontent.com/trakt/trakt-web/5ccde13e454c676cb72c258ba6894f0d98ca3488/projects/client/src/lib/components/logo/Logo.svelte",
+      "page": "https://trakt.tv/branding",
+      "licence": "Trakt's full logo, the artwork its branding page offers (from the site's own public source), shown unaltered to name the source as its guidelines allow",
+      "source_sha256": "c9716f68d37644c731f0005bb20ee77b0bb2577e250aaec3e2e21275f5ee0dc6",
+      "size": [
+        268,
+        64
+      ],
+      "sha256": "a9f7876501fd25e0ecd150a41b883d4a80ed310f35fca79f3731d990f40b36b1"
     }
   }
 }

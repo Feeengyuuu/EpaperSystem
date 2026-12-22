@@ -1,4 +1,4 @@
-"""The two-market page: the China mainland realtime chart beside the North America weekly chart.
+"""The two-market page: the China mainland realtime chart beside the North America weekend chart.
 
 Each column keeps its own source, cache and poster repair (the North America one is the
 ``china_box_office_top_movies`` plugin's); this module only chooses that column's settings,
@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 import re
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from plugins.base_plugin.render_provenance import SourceProvenance
 from utils.doodle_backdrop import paint_doodles
@@ -42,8 +42,12 @@ BASE_SIZE = (800, 480)
 # so its name stays beside it; a label without a logo stays in type.
 LOGO_DIR = Path(__file__).resolve().parent / "assets" / "logos"
 SOURCE_LOGOS = {"中国电影票房": ("zgdypw", 13, "中国电影票房"), "猫眼专业版": ("maoyan", 15, ""),
-                "猫眼": ("maoyan", 15, ""), "The Numbers": ("the_numbers", 11, ""), "TMDb": ("tmdb", 10, "")}
+                "猫眼": ("maoyan", 15, ""), "Trakt": ("trakt", 11, ""),
+                "The Numbers": ("the_numbers", 11, ""), "TMDb": ("tmdb", 10, "")}
 SOURCE_LOGO_GAP = "  "
+# Trakt asks for clear space around its logo as wide as its "T" is tall: kept at its sides, the
+# footer being too low for it above and below.
+SOURCE_LOGO_MARGIN = {"trakt": 9}
 
 # Worst first: the page is as fresh as its staler column.
 _PROVENANCE_ORDER = (
@@ -80,7 +84,8 @@ MAOYAN_RED = (200, 30, 50)
 
 
 def north_america_settings(settings):
-    """The North America column's settings for a page drawn from ``settings``."""
+    """The North America column's settings for a page drawn from ``settings``. Its source mode keeps the
+    name it was saved under, "the_numbers", whoever publishes the chart now."""
     picked = {key: settings[key] for key in NORTH_AMERICA_SHARED_KEYS if key in (settings or {})}
     return {**picked, "sourceMode": "the_numbers", "cacheHours": NORTH_AMERICA_CACHE_HOURS, "tmdbLanguage": "zh-CN"}
 
@@ -135,7 +140,7 @@ def china_chips(movie):
 
 
 def america_chips(movie):
-    # The Numbers' last column is days in release, kept in ``weeks`` like the China chart's.
+    # Days in release, kept in ``weeks`` like the China chart's.
     days = str(movie.weeks or "").strip()
     return (("bars", "累计", compact_money(movie.total_gross) or "—"),
             ("seats", "影院", thousands(movie.theaters) or "—"),
@@ -182,7 +187,7 @@ def hero_details(market, movie, runner_up=None):
         average = theater_average(movie)
         if average:
             facts.append(("bars", "单馆", average))
-        # Where it stood last week on The Numbers' chart and how its gross moved since.
+        # Where it stood on last week's chart and how its gross moved since.
         previous = (movie.extra or {}).get("previous_rank")
         if previous == "new":
             facts.append(("reel", "上周", "新上映"))
@@ -191,7 +196,35 @@ def hero_details(market, movie, runner_up=None):
         change = weekly_change(movie)
         if change:
             facts.append(("bars", "环比", change))
-    return [fact for fact in facts if fact[2] not in ("", "—")]
+        facts += trakt_facts(movie)
+    facts = [fact for fact in facts if fact[2] not in ("", "—")]
+    # Trakt's facts vary from film to film: they fill whole rows of the card's two columns.
+    return facts[:len(facts[:6]) // 2 * 2 or 1] if is_trakt_film(movie) else facts
+
+
+def is_trakt_film(movie):
+    return (movie.extra or {}).get("source") == "trakt"
+
+
+def trakt_facts(movie):
+    """What Trakt says of the film itself, in the places of the running total, the cinema count and
+    the average per cinema that it does not give."""
+    if not is_trakt_film(movie):
+        return []
+    extra = movie.extra
+    runtime, released = extra.get("runtime"), _iso_date(extra.get("released"))
+    return [("bars", "占前十", rate_text(extra.get("top10_share"))),
+            ("ticket", "分级", str(extra.get("certification") or "")),
+            ("star", "评分", str(extra.get("rating") or "")),
+            ("camera", "片长", f"{runtime}分钟" if isinstance(runtime, int) else ""),
+            ("calendar", "首映", f"{released.month}/{released.day}" if released else "")]
+
+
+def _iso_date(value):
+    try:
+        return date.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
 
 
 def rate_text(value):
@@ -219,8 +252,8 @@ def maoyan_badge(movie, *, short=False):
     return ""
 
 
-def maoyan_caption(movie):
-    """The headliner's genre, runtime and director from Maoyan, most telling first."""
+def film_caption(movie):
+    """The headliner's genre, runtime and director from Maoyan or Trakt, most telling first."""
     extra = movie.extra or {}
     runtime = extra.get("runtime")
     parts = [str(extra.get("genres") or ""), f"{runtime}分钟" if isinstance(runtime, int) else "",
@@ -229,7 +262,7 @@ def maoyan_caption(movie):
 
 
 def weekly_change(movie):
-    """The Numbers' change on last week's gross ("-39%"), or ""."""
+    """The change on last week's gross ("-39%"), or ""."""
     change = str((movie.extra or {}).get("weekly_change") or "").strip()
     return change if re.fullmatch(r"[+-][\d,]+(?:\.\d+)?%", change) else ""
 
@@ -265,12 +298,9 @@ def has_provisional_ranks(movies):
 
 def chart_weekend(snapshot):
     """The North America chart's weekend as "12/11–13" ("12/30–1/1" across a month end), from the
-    Friday The Numbers dates it by; "" for a chart saved without that date."""
+    Friday it opens on; "" for a chart saved without that date."""
     movies = snapshot.movies if snapshot is not None else []
-    try:
-        start = date.fromisoformat(str((movies[0].extra or {}).get("chart_weekend") or "")) if movies else None
-    except ValueError:
-        start = None
+    start = _iso_date((movies[0].extra or {}).get("chart_weekend")) if movies else None
     if start is None:
         return ""
     end = start + timedelta(days=2)
@@ -355,8 +385,9 @@ class _Page:
                                   {"outline": self.colors["rule"], "paper": self.colors["text"]})
 
 
-def render_two_markets(plugin, dimensions, china, america, settings):
+def render_two_markets(plugin, dimensions, china, america, settings, *, america_key=""):
     page = _Page(plugin, dimensions, settings)
+    page.america_key = america_key
     _draw_header(page, china, america)
     _draw_column(page, 8, 394, "china", china)
     _draw_column(page, 406, 792, "america", america)
@@ -381,7 +412,7 @@ def _draw_header(page, china, america):
         used += page.text((54 + used + 8, 2), "双城榜", 28, colors["china"]["accent"]) + 8
         title_end = 54 + used
     paste_icon(page.canvas, "camera", page.x(770), page.y(6), page.y(30), colors["camera"], max_width=page.x(26))
-    page.text_right(762, 13, _header_meta(page.plugin, china, america), 11, colors["text"])
+    page.text_right(762, 13, _header_meta(page.plugin, china, america, page.america_key), 11, colors["text"])
     page.draw.line((page.x(title_end + 16), page.y(34), page.x(762), page.y(34)), fill=colors["rule"], width=1)
 
 
@@ -393,7 +424,7 @@ def _china_time(plugin, china):
     return (source_time or china.generated_at).astimezone(SHANGHAI)
 
 
-def _header_meta(plugin, china, america):
+def _header_meta(plugin, china, america, america_key=""):
     parts = []
     if china is not None:
         china_when = f"北京时间 {_china_time(plugin, china):%m/%d %H:%M}"
@@ -403,6 +434,8 @@ def _header_meta(plugin, china, america):
         weekend = chart_weekend(america)
         when = f"周末 {weekend}" if weekend else f"{america.generated_at:%m/%d}"
         parts.append(f"{'旧数据 ' if america.stale else ''}北美 {america.source_label} {when}")
+        if america_key == "refused":
+            parts.append("Trakt Client ID 未通过")
     return " · ".join(parts)
 
 
@@ -414,6 +447,13 @@ def _draw_column(page, left, right, market, snapshot):
     _draw_banner(page, left, right, market, snapshot)
     box = (page.x(left) + 2, page.y(81), page.x(right) - 2, page.y(456) - 2)
     paint_doodles(page.canvas, box, DOODLES[market], roles["accent"], radius=page.x(6), offset=box[:2])
+    if (snapshot is None or not snapshot.movies) and market == "america" and page.america_key:
+        missing = page.america_key == "missing"
+        page.text((left + 24, 230), "北美票房需要 Trakt Client ID" if missing else "Trakt 没有接受已保存的 Client ID",
+                  14, colors["text"])
+        page.text((left + 24, 254), "在设置网页的 API Keys 里填入后显示" if missing else "请在设置网页的 API Keys 里检查",
+                  12, colors["text"], bold=False)
+        return
     if snapshot is None or not snapshot.movies:
         name = "内地" if market == "china" else "北美"
         page.text((left + 24, 240), f"{name}数据暂不可用，稍后自动重试", 14, colors["text"])
@@ -494,7 +534,10 @@ def _draw_hero(page, left, right, market, movie, runner_up=None, *, stale=False,
     width = right - 10 - x
     primary, secondary = page.plugin._display_titles(movie)
     page.text((x, 82), primary, 26, colors["text"], max_width=width, sizes=(24, 22, 20))
-    caption = maoyan_caption(movie) if market == "china" else []
+    facts = hero_details(market, movie, runner_up)
+    caption = film_caption(movie)
+    if any(label == "片长" for _icon, label, _value in facts):
+        caption = [part for part in caption if not part.endswith("分钟")]
     used = 0
     if secondary:
         used = page.text((x, 114), secondary, 12, _subtitle_color(colors, accent), max_width=width)
@@ -510,7 +553,7 @@ def _draw_hero(page, left, right, market, movie, runner_up=None, *, stale=False,
         amount_x = x + 148
         page.text((amount_x, 133), day + "票房", 11, colors["text"])
         page.text((amount_x, 150), today, 21, colors["text"], max_width=width - 148, sizes=(19, 17, 15))
-    _draw_hero_details(page, x, width, hero_details(market, movie, runner_up), accent)
+    _draw_hero_details(page, x, width, facts, accent)
 
 
 def _draw_hero_details(page, x, width, facts, accent):
@@ -626,11 +669,28 @@ def _draw_row(page, left, right, market, movie, top, scale, *, first):
     total = movie.total_gross if market == "china" else compact_money(movie.total_gross)
     seat = rate_text((movie.extra or {}).get("seat_rate")) if market == "china" else ""
     change = weekly_change(movie) if market == "america" else ""
-    below = f"上座 {seat}" if seat else f"环比 {change}" if change else ""
-    if total:
-        page.text_right(right - 10, top + (8 if below else 17), f"累计 {total}", 10, colors["text"], bold=False)
+    below = f"上座 {seat}" if seat else _row_change(page, change, right - 10 - (metric_x + 84)) if change else ""
+    beside = f"累计 {total}" if total else _trakt_row_fact(movie) if is_trakt_film(movie) else ""
+    if beside:
+        page.text_right(right - 10, top + (8 if below else 17), beside, 10, colors["text"], bold=False)
     if below:
-        page.text_right(right - 10, top + 25, below, 10, colors["text"], bold=False)
+        page.text_right(right - 10, top + (25 if beside else 17), below, 10, colors["text"], bold=False)
+
+
+def _row_change(page, change, room):
+    """The weekly change beside a row's bar; one too wide for it is told as a multiple of last week."""
+    text = f"环比 {change}"
+    if page.draw.textlength(text, font=page.font(10, bold=False)) / page.sx <= room - 3:
+        return text
+    return f"环比 ×{1 + float(change.strip('+%').replace(',', '')) / 100:,.0f}"
+
+
+def _trakt_row_fact(movie):
+    """The one fact beside a Trakt row's bar: its days in release, else what is known of the film."""
+    if movie.weeks:
+        return f"上映 {movie.weeks}天"
+    facts = {label: value for _icon, label, value in trakt_facts(movie)}
+    return next((f"{label} {facts[label]}" for label in ("首映", "评分", "分级") if facts.get(label)), "")
 
 
 def _draw_footer(page, china, america):
@@ -670,6 +730,8 @@ def _source_runs(page, labels):
     for label in labels:
         key, height, beside = SOURCE_LOGOS.get(label, (None, 0, ""))
         logo = load_source_logo(LOGO_DIR / f"{key}.png", page.y(height), ink) if key else None
+        if logo is not None and key in SOURCE_LOGO_MARGIN:
+            logo = ImageOps.expand(logo, (page.x(SOURCE_LOGO_MARGIN[key]), 0), (0, 0, 0, 0))
         if runs:
             runs.append(SOURCE_LOGO_GAP if logo is not None and isinstance(runs[-1], Image.Image) else " / ")
         runs += [logo, " " + beside] if logo is not None and beside else [logo if logo is not None else label]

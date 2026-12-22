@@ -69,6 +69,21 @@ def movie_identity(value):
     return canonical, title, match[2]
 
 
+def film_identity(movie):
+    """(key, title, year) of a North America chart film, or None for any other film: The Numbers'
+    page address with what its slug says, or Trakt's ids with the title and year it gives."""
+    identity = movie_identity(movie.chart_url)
+    if identity or (movie.extra or {}).get("source") != "trakt":
+        return identity
+    trakt_id = movie.extra.get("trakt_id")
+    key = f"trakt:{trakt_id}" if trakt_id else f"tmdb:{movie.tmdb_id}" if movie.tmdb_id else ""
+    return (key, movie.title, str(movie.release_year or "")) if key else None
+
+
+def _from_the_numbers(movie):
+    return movie_identity(movie.chart_url) is not None
+
+
 _ARTICLES = frozenset({"a", "an", "the"})
 
 
@@ -104,10 +119,11 @@ def slug_title_keys(title):
 
 
 def matches_tmdb(movie, item):
-    identity = movie_identity(movie.chart_url)
-    if not identity or str(item.get("release_date") or "")[:4] != identity[2]:
+    identity = film_identity(movie)
+    if not identity or not identity[2] or str(item.get("release_date") or "")[:4] != identity[2]:
         return False
-    return bool(slug_title_keys(identity[1]) & {
+    titles = _title_keys(movie)
+    return bool(titles & {
         title_key(item.get("title")), title_key(item.get("original_title")),
     })
 
@@ -142,6 +158,8 @@ def _search(plugin, session, auth, query, language, region):
 def find_tmdb_film(plugin, movie, session, auth, language, region):
     """TMDB's entry for a film of the chart, None when no entry is surely that film.
 
+    A film Trakt gives with its TMDB id is read by that id and never searched for.
+
     A search for the chart's title is answered first by the year-and-title rule of
     ``matches_tmdb``. A film the chart titles with its presenter ("Disney’s Hexed") is "Hexed"
     at TMDB, which that rule refuses. The shorter title alone could be another film of the year
@@ -149,11 +167,16 @@ def find_tmdb_film(plugin, movie, session, auth, language, region):
     companies carries the presenter's name (Walt Disney Animation Studios, Tyler Perry Studios).
     TMDB's search usually answers the chart's title with that entry already; when it does not,
     the film's own title is searched for once. At most two entries are asked for their companies."""
+    if not _from_the_numbers(movie) and movie.tmdb_id:
+        detail = plugin._tmdb_get_json(session, TMDB_MOVIE_URL.format(movie_id=movie.tmdb_id), auth,
+                                       {"language": language})
+        return detail if isinstance(detail, dict) and detail.get("id") == movie.tmdb_id else None
     results = _search(plugin, session, auth, movie.title, language, region)
     item = next((item for item in results if matches_tmdb(movie, item)), None)
     identity = movie_identity(movie.chart_url)
     presenter, title = presented_title(movie.title)
     wanted = _title_words(presenter)
+    # Trakt names films as TMDB does, so the presenter rule is only for The Numbers' titles.
     if item or not identity or not wanted or title_key(movie.title) not in slug_title_keys(identity[1]):
         return item
 
@@ -260,30 +283,64 @@ def page_poster(html_text, requested_url, response_url):
 
 
 def reuse_posters(plugin, movies, previous):
-    """Keep verified media only, never previous ranks, receipts or chart dates."""
+    """Keep verified media only, never previous ranks, receipts or chart dates.
+
+    A film is the same one when its source's identity is, or when both charts carry one TMDB id
+    (the first chart from Trakt after one saved from The Numbers)."""
     candidates = {}
     for row in previous:
         old = BoxOfficeMovie.from_dict(row)
-        identity = movie_identity(old.chart_url)
+        identity = film_identity(old)
         if identity:
-            candidates.setdefault(identity[0], []).append(old)
+            for key in {identity[0], f"tmdb:{old.tmdb_id}" if old.tmdb_id else identity[0]}:
+                candidates.setdefault(key, []).append(old)
     for movie in movies:
-        identity = movie_identity(movie.chart_url)
-        matches = candidates.get(identity[0], []) if identity else []
+        identity = film_identity(movie)
+        if not identity:
+            continue
+        matches = candidates.get(identity[0]) or candidates.get(f"tmdb:{movie.tmdb_id}") or []
         if len(matches) != 1:
             continue
         old = matches[0]
-        if ((old.release_year and old.release_year != identity[2])
+        same_id = movie.tmdb_id and old.tmdb_id == movie.tmdb_id
+        if ((old.release_year and old.release_year != identity[2] and not same_id)
                 or not valid_media_url(old.poster_url, identity[0])
                 or not plugin._restore_local_poster(old)):
             continue
         for name in ("poster_url", "poster_path", "tmdb_id", "release_year",
                      "localized_title", "localized_language"):
-            setattr(movie, name, getattr(old, name))
+            if not getattr(movie, name):
+                setattr(movie, name, getattr(old, name))
         movie.extra = dict(movie.extra or {})
         for name in ("poster_source", "poster_market", "poster_language", LOCALIZED_TITLE_CHECK):
             if name in (old.extra or {}):
                 movie.extra[name] = old.extra[name]
+
+
+def _title_keys(movie):
+    identity = film_identity(movie)
+    if not identity:
+        return set()
+    return (slug_title_keys(identity[1]) if _from_the_numbers(movie) else {title_key(identity[1])}) - {""}
+
+
+def keep_weekend_facts(movies, previous):
+    """Carry last week's place, the change on it and the days in release from the saved chart of the
+    same weekend to a film whose new chart does not say them: the first chart from Trakt after one
+    saved from The Numbers, and later readings of it."""
+    saved = [BoxOfficeMovie.from_dict(row) for row in previous if isinstance(row, dict)]
+    for movie in movies:
+        weekend = (movie.extra or {}).get("chart_weekend")
+        same = [old for old in saved if weekend and (old.extra or {}).get("chart_weekend") == weekend and (
+            old.tmdb_id == movie.tmdb_id if old.tmdb_id and movie.tmdb_id else _title_keys(old) & _title_keys(movie))]
+        if len(same) != 1:
+            continue
+        old = same[0]
+        if not isinstance(movie.extra.get("previous_rank"), int) and old.extra.get("previous_rank"):
+            movie.extra["previous_rank"] = old.extra["previous_rank"]
+        if not movie.extra.get("weekly_change") and old.extra.get("weekly_change"):
+            movie.extra["weekly_change"] = old.extra["weekly_change"]
+        movie.weeks = movie.weeks or old.weeks
 
 
 def _official_fallback(plugin, movie, budget):
@@ -322,7 +379,7 @@ def complete_posters(plugin, movies, settings, device_config, budget):
     missing = []
     for movie in movies:
         movie.extra = dict(movie.extra or {})
-        identity = movie_identity(movie.chart_url)
+        identity = film_identity(movie)
         if not identity:
             continue
         if movie.poster_url and not valid_media_url(movie.poster_url, identity[0]):
@@ -342,12 +399,12 @@ def complete_posters(plugin, movies, settings, device_config, budget):
         sequence += 1
         movie.extra["poster_attempt"] = sequence
         try:
-            identity = movie_identity(movie.chart_url)
+            identity = film_identity(movie)
             if official_poster_url(movie.poster_url, identity[0]):
                 _download_official_poster(plugin, movie, budget, identity, movie.poster_url)
             elif movie.poster_url:
                 plugin._download_posters([movie], session=budget)
-            elif not movie.tmdb_id:
+            elif not movie.tmdb_id or not _from_the_numbers(movie):
                 # Prefer a correctly identified TMDb poster, then the chart publisher.
                 searched.append(movie)
                 plugin._enrich_with_tmdb([movie], settings, device_config, session=budget)
@@ -369,7 +426,7 @@ def _awaiting_localized_title(plugin, movies, settings, device_config):
             or not plugin._tmdb_auth(settings, device_config)):
         return []
     return [movie for movie in movies
-            if movie_identity(movie.chart_url)
+            if film_identity(movie)
             and not plugin._usable_localized_title(movie.localized_title, movie.title)]
 
 

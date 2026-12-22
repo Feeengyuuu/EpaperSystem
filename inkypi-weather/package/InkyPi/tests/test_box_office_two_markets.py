@@ -141,8 +141,19 @@ def test_the_page_stays_up_and_reports_stale_while_north_america_is_unavailable(
     image = plugin.generate_image({**SETTINGS, "_inkypi_theme": canonical_theme("day")}, DummyDeviceConfig())
 
     assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
-    assert image.info["inkypi_skip_cache"] is True
+    # The mainland half is live: the picture is kept and shown, and only the report stays stale.
+    assert "inkypi_skip_cache" not in image.info
     assert image.info["inkypi_media_total"] == 5
+
+
+@pytest.mark.parametrize("china, kept", [(SourceProvenance.LIVE, True), (SourceProvenance.FRESH_CACHE, True),
+                                         (SourceProvenance.STALE_CACHE, False), (SourceProvenance.LOCAL_FALLBACK, False)])
+def test_an_old_north_america_chart_does_not_hold_back_a_live_mainland_half(page, china, kept):
+    plugin, _america, _calls = page(china=snapshot(china_movies(), "中国电影票房", china),
+                                    america_result=snapshot(america_movies(), "The Numbers", SourceProvenance.STALE_CACHE))
+    image = plugin.generate_image({**SETTINGS, "_inkypi_theme": canonical_theme("day")}, DummyDeviceConfig())
+    assert ("inkypi_skip_cache" not in image.info) is kept
+    assert read_source_provenance(image) in {SourceProvenance.STALE_CACHE, SourceProvenance.LOCAL_FALLBACK}
 
 
 def test_cancellation_while_loading_north_america_is_not_hidden(page):
@@ -279,7 +290,7 @@ def test_banner_icons_sit_on_the_tile_centre_and_the_right_margin():
 
 
 def test_icons_are_transparent_white_silhouettes():
-    for name in ("pagoda", "liberty", "skyline", "bars", "reel", "calendar", "seats", "camera", "ticket"):
+    for name in ("pagoda", "liberty", "skyline", "bars", "reel", "calendar", "seats", "camera", "ticket", "star"):
         with Image.open(two_markets.ICON_DIR / f"{name}.png") as icon:
             assert icon.mode == "RGBA" and max(icon.size) == 128
             assert icon.getchannel("A").getextrema()[0] == 0
@@ -371,14 +382,10 @@ def test_missing_or_unverified_source_values_do_not_become_new_hero_statistics()
     assert two_markets.china_today_gross(movie) == "1.20亿"
 
 
-@pytest.mark.parametrize("count, expected", [("7", "$500"), ("-", None), ("0", None)])
-def test_single_cinema_average_uses_the_theaters_column_not_rank_or_release_days(count, expected):
-    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
-    html = f"""<table><tr><th>Rank</th><th>Movie</th><th>Gross</th><th>Theaters</th><th>Total Gross</th><th>Days</th></tr>
-      <tr><td>12</td><td><a href='/movie/Small-Release'>Small Release</a></td><td>$3,500</td>
-      <td>{count}</td><td>$10,000</td><td>17</td></tr></table>"""
-    movie = plugin._parse_the_numbers_chart(html)[0]
-    assert movie.theaters == (count if count == "7" else "")
+@pytest.mark.parametrize("count, verified, expected", [("7", True, "$500"), ("7", False, None), ("", False, None), ("0", True, None)])
+def test_single_cinema_average_uses_only_a_cinema_count_the_source_gave(count, verified, expected):
+    movie = BoxOfficeMovie(rank=12, title="Small Release", weekend_gross="$3,500", theaters=count, weeks="17",
+                           extra={"theaters_verified": verified})
     assert two_markets.theater_average(movie) == expected
 
 
@@ -486,78 +493,20 @@ def test_north_america_rows_show_their_rank_move_and_weekly_change(mode, monkeyp
     assert "4" in texts
 
 
-def test_the_numbers_chart_carries_the_weekend_its_heading_names():
-    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
-    table = """<table><tr><th>Rank</th><th>Movie</th><th>Gross</th><th>Theaters</th><th>Total Gross</th><th>Days</th></tr>
-      <tr><td>1</td><td><a href='/movie/Zero-AD'>Zero A.D.</a></td><td>$14,436,128</td>
-      <td>3355</td><td>$14,436,128</td><td>3</td></tr></table>"""
-
-    dated = plugin._parse_the_numbers_chart(
-        "<title>The Numbers - Weekend Domestic Box Office Chart for December 11, 2026</title>" + table)[0]
-    undated = plugin._parse_the_numbers_chart("<h1>Daily Domestic Chart for Smarch 41, 2026</h1>" + table)[0]
-
-    assert dated.extra["chart_weekend"] == "2026-12-11"
-    assert plugin._the_numbers_weekend("<h1>Weekend Domestic Box Office December 11, 2026</h1>") == "2026-12-11"
-    assert plugin._the_numbers_weekend("<h1>Weekend Domestic Chart for Smarch 41, 2026</h1>") == ""
-    assert "chart_weekend" not in undated.extra
-    assert BoxOfficeMovie.from_dict(dated.to_dict()).extra["chart_weekend"] == "2026-12-11"
-
-
-def _weekend_chart(rows):
-    # During Sunday's estimates the first column can be "-" even for films with a gross.
-    header = """<h1>Weekend Domestic Box Office December 18, 2026</h1><table>
-    <tr><th>Rank</th><th>Prev</th><th>Title</th><th>Gross</th><th>Weekly<br>Change</th>
-    <th>Theaters</th><th>Theater Average</th><th>Total&nbsp;Gross</th><th>Days in Release</th></tr>"""
-    return header + "".join(
-        f"""<tr><td>{rank}</td><td>(2)</td><td><a href="/movie/{name}-(2026)">{name}</a></td>
-        <td class="data chart_estimate">{gross}</td><td>-55%</td><td>2,857</td>
-        <td>$2,100</td><td>$301,905,000</td><td>31</td></tr>""" for rank, name, gross in rows
-    ) + "</table>"
-
-
-ESTIMATES = [("1", "First", "$365,000,000"), ("-", "Second", "$6,000,000"), ("-", "Third", "$3,206,643"),
-             ("-", "Fourth", "$2,700,000"), ("-", "Fifth", "$1,700,000"), ("-", "Sixth", "$1,400,199")]
-
-
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_numbers_estimates_fill_the_four_rows_below_the_only_numbered_film(mode, monkeypatch):
+def test_a_chart_saved_with_provisional_ranks_says_so(mode, monkeypatch):
     plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
-    america = plugin._north_america_market()
-    monkeypatch.setattr(america, "_fetch_text", lambda url: _weekend_chart(ESTIMATES))
-    movies, label = america._load_movies(two_markets.north_america_settings(SETTINGS), 5)
-    assert [(m.rank, m.title) for m in movies] == [(i, name) for i, (_, name, _) in enumerate(ESTIMATES[:5], 1)]
-    assert not movies[0].extra.get("provisional_rank")
-    assert all(m.extra["provisional_rank"] for m in movies[1:])
-    assert movies[1].extra["previous_rank"] == 2 and movies[1].extra["weekly_change"] == "-55%"
-    assert movies[1].extra["chart_weekend"] == "2026-12-18" and movies[1].theaters == "2857"
-    assert movies[1].chart_url == "https://www.the-numbers.com/movie/Second-(2026)"
+    movies = america_movies()
+    for movie in movies:
+        movie.extra = {"chart_weekend": "2026-12-18", "previous_rank": 9, "provisional_rank": movie.rank > 1}
+    assert two_markets.rank_move(movies[0]) == ("up", 8) and two_markets.rank_move(movies[1]) is None
     drawn = _drawn_texts(monkeypatch)
     image = two_markets.render_two_markets(plugin, (800, 480), snapshot(china_movies(), "中国电影票房"),
-                                           snapshot(movies, label), {"_inkypi_theme": {"mode": mode}})
+                                           snapshot(movies, "The Numbers"), {"_inkypi_theme": {"mode": mode}})
     texts = [text for _, text in drawn]
-    assert "北美 · 12/18–20 周末暂排" in texts and "北美 TOP5 $378.6M" in texts
+    assert "北美 · 12/18–20 周末暂排" in texts and "北美 TOP5 $69.6M" in texts
     accent = two_markets.PALETTES[mode]["america"]["accent"]
     assert all(_bar_fill(image, accent, 406, 240 + index * 54) > 0 for index in range(4))
-
-
-def test_provisional_ranks_require_a_movie_and_gross_and_yield_to_published_ranks():
-    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
-    rows = [ESTIMATES[0], ("-", "NoGross", "—"), ("-", "Summary", "$150,000,000"),
-            ESTIMATES[4], ESTIMATES[3], ("3", "Third", "$3,206,643"), ESTIMATES[1], ESTIMATES[1]]
-    html = _weekend_chart(rows).replace("/movie/Summary", "/other/Summary")
-    movies = plugin._parse_the_numbers_chart(html)
-    assert [(m.rank, m.title) for m in movies[:5]] == [(i, name) for i, (_, name, _) in enumerate(ESTIMATES[:5], 1)]
-    assert not movies[2].extra.get("provisional_rank")
-    assert two_markets.rank_move(movies[3]) is None
-    assert two_markets.rank_move(movies[2]) == ("down", 1)
-
-
-def test_a_lower_gross_cannot_fill_a_gap_above_a_numbered_movie():
-    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
-    movies = plugin._parse_the_numbers_chart(_weekend_chart([
-        ESTIMATES[0], ("3", "Third", "$3,206,643"), ESTIMATES[3],
-    ]))
-    assert [(m.rank, m.title) for m in movies] == [(1, "First"), (3, "Third"), (4, "Fourth")]
 
 
 @pytest.mark.parametrize("requested", [1, 5])
@@ -568,27 +517,6 @@ def test_a_genuinely_short_chart_explains_the_gap_only_when_more_rows_were_reque
                                    {"itemsCount": str(requested)})
     texts = [text for (x, y), text in drawn if x > 406 and 240 <= y < 456]
     assert ("本期暂有 1 部影片数据" in texts) is (requested == 5)
-
-
-def test_short_weekend_cache_retries_on_data_refresh_only_and_recovers_official_ranks(monkeypatch, tmp_path):
-    monkeypatch.setenv("INKYPI_CHINA_BOX_OFFICE_CACHE", str(tmp_path))
-    market = BoxOfficeTopMovies({"id": "box_office_top_movies"})._north_america_market()
-    settings = two_markets.north_america_settings(SETTINGS)
-    monkeypatch.setattr(market, "_complete_movie_posters", lambda *args: None)
-    monkeypatch.setattr(market, "_write_box_office_context", lambda *args: None)
-    charts = iter([ESTIMATES[:1], ESTIMATES, [(str(i), name, gross) for i, (_, name, gross) in enumerate(ESTIMATES, 1)]])
-    monkeypatch.setattr(market, "_fetch_text", lambda url: _weekend_chart(next(charts)))
-
-    def read(**flags):
-        return market._market_snapshot({**settings, **flags}, DummyDeviceConfig(), (800, 480))
-
-    assert len(read().movies) == 1
-    assert len(read(_theme_render_only=True).movies) == len(read(_movie_media_only=True).movies) == 1
-    assert len(read().movies) == 5
-    cached = read()
-    assert cached.provenance is SourceProvenance.FRESH_CACHE and cached.movies[1].extra["provisional_rank"]
-    official = read(forceRefresh=True)
-    assert len(official.movies) == 5 and not any(m.extra.get("provisional_rank") for m in official.movies)
 
 
 @pytest.mark.parametrize("friday, label", [("2026-12-11", "12/11–13"), ("2026-10-30", "10/30–11/1"),
