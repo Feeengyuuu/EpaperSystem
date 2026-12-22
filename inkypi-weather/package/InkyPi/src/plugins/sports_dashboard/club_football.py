@@ -1,6 +1,7 @@
 import re
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 
@@ -90,6 +91,29 @@ CLUB_FOOTBALL_LOCAL_TEAM_LOGO_KEYS = {
 
 class ClubApiFootballPlanRefused(RuntimeError):
     """API-Football's plan does not reach the season asked for (a free plan reaches only past seasons)."""
+
+
+@lru_cache(maxsize=4096)
+def _team_match_key(name):
+    """``name`` without accents, spacing and the usual club suffix. Kept, because matching a
+    season's fixtures asks for the same few hundred names again and again."""
+    key = _normalize_country_alias(name)
+    for suffix in ("footballclub", "calcio", "fc", "cf"):
+        if key.endswith(suffix) and len(key) > len(suffix) + 2:
+            key = key[:-len(suffix)]
+            break
+    return key
+
+
+@lru_cache(maxsize=None)
+def _localized_clubs(league_code):
+    """One league's localized clubs by match key: ({key: ids}, {key: the first one's Chinese name})."""
+    ids, names = {}, {}
+    for entry_id, english_name, chinese_name in CLUB_FOOTBALL_TEAM_LOCALIZATIONS.get(league_code, ()):
+        key = _team_match_key(english_name)
+        ids.setdefault(key, []).append(entry_id)
+        names.setdefault(key, chinese_name)
+    return ids, names
 
 
 class _ClubFootballRotationSeed(int):
@@ -254,12 +278,7 @@ class ClubFootballMixin:
 
     @staticmethod
     def _club_team_match_key(name):
-        key = _normalize_country_alias(name)
-        for suffix in ("footballclub", "calcio", "fc", "cf"):
-            if key.endswith(suffix) and len(key) > len(suffix) + 2:
-                key = key[:-len(suffix)]
-                break
-        return key
+        return _team_match_key(str(name or ""))
 
     @staticmethod
     def _club_team_identity_keys(league_code, name):
@@ -268,13 +287,8 @@ class ClubFootballMixin:
         if not name_key:
             return set()
 
-        keys = {name_key}
-        for entry_id, english_name, _chinese_name in (
-            CLUB_FOOTBALL_TEAM_LOCALIZATIONS.get(league_key, ())
-        ):
-            if SportsDashboard._club_team_match_key(english_name) == name_key:
-                keys.add(f"local:{league_key}:{entry_id}")
-        return keys
+        ids, _names = _localized_clubs(league_key)
+        return {name_key, *(f"local:{league_key}:{entry_id}" for entry_id in ids.get(name_key, ()))}
 
     @staticmethod
     def _club_team_zh_name(league_code, name, team_id="", aliases=()):
@@ -282,9 +296,8 @@ class ClubFootballMixin:
         if contains_chinese(display_name):
             return display_name
 
-        entries = CLUB_FOOTBALL_TEAM_LOCALIZATIONS.get(
-            str(league_code or "").upper(), ()
-        )
+        league_key = str(league_code or "").upper()
+        entries = CLUB_FOOTBALL_TEAM_LOCALIZATIONS.get(league_key, ())
         requested_id = str(team_id or "").strip()
         if requested_id:
             for entry_id, _english_name, chinese_name in entries:
@@ -294,13 +307,11 @@ class ClubFootballMixin:
         requested_key = SportsDashboard._club_team_match_key(display_name)
         # Provider short names (football-data.org "shortName") are tried as
         # exact aliases only after the full name misses.
+        _ids, names = _localized_clubs(league_key)
         for candidate in (display_name, *(aliases or ())):
             candidate_key = SportsDashboard._club_team_match_key(candidate)
-            if not candidate_key:
-                continue
-            for _entry_id, english_name, chinese_name in entries:
-                if SportsDashboard._club_team_match_key(english_name) == candidate_key:
-                    return chinese_name
+            if candidate_key and candidate_key in names:
+                return names[candidate_key]
         if requested_key in CLUB_FOOTBALL_PENDING_TEAM_KEYS:
             return "待定球队"
         return display_name
