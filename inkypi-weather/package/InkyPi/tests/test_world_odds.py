@@ -640,3 +640,80 @@ def test_a_market_without_a_previous_price_has_not_moved():
 
     assert (fresh["chance"], fresh["change"]) == (0.3, 0.0)
     assert moved["change"] == pytest.approx(0.05)
+
+
+def test_a_failed_series_keeps_its_last_row_and_its_own_fetch_time_for_two_days(monkeypatch, tmp_path, caplog):
+    """2026-12-20: Kalshi refused the bitcoin series for a day and a half; its row left the board at the
+    first refusal while the page still counted as live."""
+    import time
+    from datetime import timedelta
+
+    from plugins.base_plugin.render_provenance import SourceProvenance
+    from plugins.world_odds.world_odds import WorldOdds
+    from runtime.refresh_contracts import TaskContext
+    from utils.http_client import HttpStatusError
+    from utils.page_canvas import PageCanvas
+
+    monkeypatch.setenv("WORLD_ODDS_CACHE_DIR", str(tmp_path))
+    plugin = WorldOdds({"id": "world_odds"})
+    down = set()
+
+    def request(url, context, *, params, max_bytes):
+        if params["series_ticker"] in down:
+            raise HttpStatusError("GET", url, 403)
+        return {"events": [{"sub_title": "On Dec 21, 2026 at 9pm EST", "markets": [
+            {"strike_type": "greater", "floor_strike": 100000, "last_price_dollars": "0.80"},
+            {"strike_type": "greater", "floor_strike": 101000, "last_price_dollars": "0.20"}]}]}
+
+    monkeypatch.setattr(sources, "KALSHI_SERIES", (("KXGDP", "GDP", "percent"), ("KXBTCD", "比特币中位预期", "btc")))
+    monkeypatch.setattr(sources, "_get", request)
+    event = sources.normalize_polymarket_event(
+        {"title": "Example", "markets": [{"outcomes": ["First", "Second"], "outcomePrices": [1, 0]}]}, "政治")
+    monkeypatch.setattr(sources, "fetch_polymarket", lambda ctx: {"events": [event]})
+
+    def page(after, network=True):
+        context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30)
+        return plugin._payload({}, NOW + after, allow_network=network, context=context)
+
+    def drawn(payload):
+        texts, draw_text = [], PageCanvas.text
+        with monkeypatch.context() as patch:
+            patch.setattr(PageCanvas, "text", lambda canvas, xy, text, *args, **kwargs: (
+                texts.append(text), draw_text(canvas, xy, text, *args, **kwargs))[1])
+            render_page((800, 480), payload, {}, NOW, {}).close()
+        return texts
+
+    first = page(timedelta())
+    assert first["provenance"] is SourceProvenance.LIVE and "美国经济晴雨表" in drawn(first)
+    down.add("KXBTCD")
+    for hours in (1, 24, 47):  # each failure passes the row on without making it look newer
+        later = page(timedelta(hours=hours))
+        assert later["board"]["KXBTCD"]["median"] == 100500
+        assert later["board"]["KXBTCD"]["fetched_at"] == first["kalshi"]["fetched_at"]
+        assert "fetched_at" not in later["board"]["KXGDP"]
+        assert later["kalshi"]["data"]["failed_series"] == ["KXBTCD"]
+        assert later["provenance"] is SourceProvenance.STALE_CACHE
+    assert "部分指标为旧值" in drawn(later) and "比特币中位预期" in drawn(later)
+    assert "Kalshi KXBTCD skipped (HttpStatusError, HTTP 403)" in caplog.text
+    # The limit also holds for a redraw of the kept board, long after the refresh that passed it on.
+    for network in (False, True):
+        gone = page(timedelta(hours=49), network)
+        assert set(gone["board"]) == {"KXGDP"} and "部分指标暂缺" in drawn(gone)
+    down.clear()
+    back = page(timedelta(hours=50))
+    assert back["provenance"] is SourceProvenance.LIVE and "fetched_at" not in back["board"]["KXBTCD"]
+
+
+def test_an_hourly_market_is_not_called_the_days_close():
+    from plugins.world_odds import render
+    from utils.page_canvas import PageCanvas
+
+    assert sources.chinese_when("On Dec 21, 2026 at 9pm EST") == "12月21日 美东21时"
+    assert sources.chinese_when("On Jul 1, 2026 at 12am EDT") == "7月1日 美东0时"
+    assert sources.chinese_when("On Dec 22, 2026 at 12pm EST") == "12月22日 美东12时"
+    assert dict((row[0], row[1]) for row in sources.KALSHI_SERIES)["KXBTCD"] == "比特币中位预期"
+    value, note = board_value({"kind": "btc", "median": 100500, "when": "On Dec 21, 2026 at 9pm EST"})
+    assert (value, note) == ("≈$100,500", "12月21日 美东21时")
+    canvas = PageCanvas({"paper": (255, 255, 255), "ink": (0, 0, 0)})
+    left, _top, right, _bottom = render.BOARD
+    assert canvas.width(note, 10, bold=False) <= right - left - 24 - 28 - render.LADDER_W - 6

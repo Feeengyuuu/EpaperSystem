@@ -9,7 +9,7 @@ import logging
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import STALE_CACHE, Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import FRESH_CACHE, LIVE, STALE_CACHE, Source, SourceBook, combined_provenance
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
@@ -66,15 +66,20 @@ class WorldOdds(BasePlugin):
         force = allow_network and coerce_bool(settings.get("forceRefresh"), default=False)
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=512 * 1024,
                           checkpoint=_checkpoint)
+
+        def fetch_kalshi(ctx):
+            return sources.carry_failed_series(sources.fetch_kalshi(ctx), kept, now, USABLE_SECONDS)
+
+        kalshi = Source("kalshi", {"series": [row[0] for row in sources.KALSHI_SERIES]}, fetch_kalshi,
+                        fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
+                        validate=sources.valid_kalshi, timeout_seconds=30)
+        kept = book.read(kalshi)
         results = {
             "polymarket": book.load(Source("polymarket", {"tags": list(sources.CATEGORIES)}, sources.fetch_polymarket,
                                            fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
                                            validate=sources.valid_polymarket, timeout_seconds=30),
                                     now, allow_network=allow_network, context=context, force=force),
-            "kalshi": book.load(Source("kalshi", {"series": [row[0] for row in sources.KALSHI_SERIES]},
-                                       sources.fetch_kalshi, fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
-                                       validate=sources.valid_kalshi, timeout_seconds=30),
-                                now, allow_network=allow_network, context=context, force=force),
+            "kalshi": book.load(kalshi, now, allow_network=allow_network, context=context, force=force, kept=kept),
         }
         lead, tiles = sources.lead_and_categories(sources.quoted_events(results["polymarket"].get("data")))
         histories = {}
@@ -91,13 +96,17 @@ class WorldOdds(BasePlugin):
                 histories[token] = result["data"]["points"]
                 history_delayed |= result["state"] == STALE_CACHE
         data = results["kalshi"].get("data") or {}
-        board = sources.quoted_board(data)
+        board = {series: row for series, row in sources.quoted_board(data).items()
+                 if sources.row_usable(row, now, USABLE_SECONDS)}
         if board:
             dropped = data["board"].keys() - board.keys()
             failed = data.get("failed_series")
             if isinstance(failed, list):
                 dropped.update(key for key in failed if isinstance(key, str))
             results["kalshi"]["data"] = {**data, "board": board, "failed_series": sorted(dropped)}
+            if dropped and results["kalshi"]["state"] in (LIVE, FRESH_CACHE):
+                # A board with an old or missing row is not a live one.
+                results["kalshi"]["state"] = STALE_CACHE
         return {**results, "lead": lead, "tiles": tiles, "histories": histories, "board": board,
                 "history_delayed": history_delayed,
                 "sparks": self._sparks(book, board, now, allow_network=allow_network, context=context, force=force),

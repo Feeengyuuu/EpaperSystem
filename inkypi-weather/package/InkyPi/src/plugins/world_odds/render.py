@@ -145,7 +145,7 @@ def board_value(row):
     if kind == "gas":
         return f"≈${median:.2f}", f"每加仑 · {when}"
     if kind == "btc":
-        return f"≈${median:,.0f}", f"中位预期 · {when}"
+        return f"≈${median:,.0f}", when
     return f"{median:g}", when
 
 
@@ -743,8 +743,10 @@ def _board(canvas, payload):
                   KALSHI, radius=4, offset=(left, top))
     middle = top + BAR + 13
     _paste_logo(canvas, "kalshi", left + 10, middle, 15)
-    partial = ((payload.get("kalshi") or {}).get("data") or {}).get("failed_series")
-    canvas.text((right - 10, middle), "部分指标暂缺" if partial else "美国经济晴雨表", 12, anchor="rm")
+    failed = ((payload.get("kalshi") or {}).get("data") or {}).get("failed_series") or ()
+    # A series that failed keeps its last row for two days, then leaves the board.
+    title = "美国经济晴雨表" if not failed else "部分指标为旧值" if set(failed) <= board.keys() else "部分指标暂缺"
+    canvas.text((right - 10, middle), title, 12, anchor="rm")
     if not board:
         canvas.text(((left + right) / 2, (top + bottom) / 2), "Kalshi 数据暂不可用", 13, "muted", anchor="mm")
         return

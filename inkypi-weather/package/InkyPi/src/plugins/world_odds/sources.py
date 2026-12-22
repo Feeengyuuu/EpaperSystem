@@ -18,6 +18,7 @@ from itertools import pairwise
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from plugins.base_plugin.source_book import parse_utc
 from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_client
 
@@ -58,7 +59,7 @@ KALSHI_SERIES = (
     ("KXPAYROLLS", "非农新增就业", "jobs"),
     ("KXAAAGASM", "月底全美油价", "gas"),
     ("KXINXY", "标普 500 年末", "index"),
-    ("KXBTCD", "比特币今日收盘", "btc"),
+    ("KXBTCD", "比特币中位预期", "btc"),
 )
 # A threshold or range row keeps at most this many points for its little distribution chart.
 LADDER_POINTS = 40
@@ -494,9 +495,11 @@ def fetch_kalshi(context):
         except TaskCancelled:
             raise
         except Exception as error:
-            logger.warning("Kalshi %s skipped (%s)", series, type(error).__name__)
+            status = getattr(error, "status", None)
+            logger.warning("Kalshi %s skipped (%s%s)", series, type(error).__name__,
+                           f", HTTP {status}" if status else "")
             failed.append(series)
-            if getattr(error, "status", None) in (401, 403, 429):
+            if status in (401, 403, 429):
                 failed.extend(row[0] for row in KALSHI_SERIES[index + 1:])
                 break
             continue
@@ -538,6 +541,28 @@ def quoted_board(data):
     return available
 
 
+def carry_failed_series(data, kept, now, usable_seconds):
+    """A new Kalshi reading with the last row of each series that failed this time, taken from the
+    ``kept`` cache file. A carried row names the refresh that really fetched it (``fetched_at``) and
+    is passed on until it is ``usable_seconds`` old."""
+    rows = quoted_board((kept or {}).get("data"))
+    carried = {}
+    for series in data.get("failed_series") or []:
+        if series in rows:
+            row = {**rows[series], "fetched_at": rows[series].get("fetched_at") or kept.get("fetched_at")}
+            if row_usable(row, now, usable_seconds):
+                carried[series] = row
+    return {**data, "board": {**data["board"], **carried}} if carried else data
+
+
+def row_usable(row, now, usable_seconds):
+    """Whether a board row may still be shown; one read with its board stands as long as the board."""
+    if row.get("fetched_at") is None:
+        return True
+    fetched = parse_utc(row["fetched_at"])
+    return fetched is not None and (now - fetched).total_seconds() <= usable_seconds
+
+
 def valid_kalshi(data):
     return bool(quoted_board(data))
 
@@ -548,7 +573,8 @@ def utc_now():
 
 def chinese_when(text):
     """Kalshi's settle phrase in Chinese: "In Nov 2026" -> "2026年11月", "In Q3 2026" -> "2026年第三季度",
-    "On Oct 31, 2026" -> "10月31日", "… at 4pm EST" -> "…收盘", "In 2026" -> "2026年"."""
+    "On Oct 31, 2026" -> "10月31日", "… at 4pm EST" -> "…收盘", "… at 9pm EST" -> "… 美东21时",
+    "In 2026" -> "2026年"."""
     text = str(text or "").strip()
     match = re.fullmatch(r"In Q([1-4]) (\d{4})", text)
     if match:
@@ -559,7 +585,12 @@ def chinese_when(text):
     match = re.fullmatch(r"In (\d{4})", text)
     if match:
         return f"{match.group(1)}年"
-    match = re.match(r"On ([A-Z][a-z]{2}) (\d{1,2}), \d{4}( at .*)?$", text)
+    match = re.match(r"On ([A-Z][a-z]{2}) (\d{1,2}), \d{4}(?: at (.*))?$", text)
     if match and match.group(1) in MONTHS:
-        return f"{MONTHS[match.group(1)]}月{int(match.group(2))}日" + ("收盘" if match.group(3) else "")
+        day = f"{MONTHS[match.group(1)]}月{int(match.group(2))}日"
+        # Only 4pm Eastern is the stock market's close; bitcoin settles on any hour.
+        hour = re.fullmatch(r"(\d{1,2})(am|pm) E[SD]T", match.group(3) or "")
+        if hour and hour.groups() != ("4", "pm"):
+            return f"{day} 美东{int(hour.group(1)) % 12 + (12 if hour.group(2) == 'pm' else 0)}时"
+        return day + ("收盘" if match.group(3) else "")
     return text
