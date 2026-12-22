@@ -147,30 +147,6 @@ def _schedule(monkeypatch, panel):
     monkeypatch.setattr(extras, "slot_index", lambda _now: index)
 
 
-def _recording_canvas(monkeypatch, mode="day"):
-    """A page canvas whose texts are recorded as (x, y, text), the page's own and the news rows';
-    ``canvas.tones`` collects the colour each was drawn in."""
-    canvas = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}), family="Microsoft YaHei")
-    drawn, canvas.tones = [], []
-    original = canvas.text
-
-    def page_text(xy, text, size=14, color="ink", **kwargs):
-        drawn.append((round(xy[0]), round(xy[1]), str(text)))
-        canvas.tones.append(color)
-        return original(xy, text, size, color, **kwargs)
-
-    row_text = extra_panels.news_rows.text
-
-    def news_text(target, xy, value, role="title", size=13, color="ink", align="left", width=None):
-        drawn.append((round(xy[0]), round(xy[1]), str(value)))
-        canvas.tones.append(color)
-        return row_text(target, xy, value, role, size, color, align, width)
-
-    monkeypatch.setattr(canvas, "text", page_text)
-    monkeypatch.setattr(extra_panels.news_rows, "text", news_text)
-    return canvas, drawn
-
-
 # --- parsers --------------------------------------------------------------------------------
 
 def test_cboe_put_call_ratios_and_the_vix_futures_curve():
@@ -363,17 +339,23 @@ def _fetchers(monkeypatch, calls, failing=()):
         monkeypatch.setattr(extras, f"fetch_{name}", fetcher(name))
 
 
+def _rotating_only(monkeypatch):
+    """Leave the standing feeds (extras.STEADY) out of the loader."""
+    monkeypatch.setattr(extras, "_steady_sources", lambda *_args: {})
+
+
 def _book(tmp_path):
     return money_module.SourceBook(tmp_path / "sources", money_module.CACHE_BUDGET, schema=money_module.CACHE_SCHEMA)
 
 
 @pytest.mark.parametrize("feed", extras.FEEDS)
 def test_retry_after_stays_within_the_rotating_sources_budget(monkeypatch, tmp_path, feed):
+    _rotating_only(monkeypatch)
     response = FakeResponse(503, headers={"Retry-After": "30"})
     session = FakeSession([response])
     monkeypatch.setattr(extras, "_get", EXTRA_HTTP_GET)
     monkeypatch.setattr(extras, "get_http_client", lambda: HttpClient(session=session))
-    monkeypatch.setattr(extras, "_due", lambda *_args: feed)
+    monkeypatch.setattr(extras, "_due", lambda _read, feeds, *_args: feed if feed in feeds else None)
     parent = money_module.TaskContext.never_cancelled(deadline_monotonic=120, clock=lambda: 0)
 
     loaded = extras.load(_book(tmp_path), NOW, allow_network=True, context=parent)
@@ -385,6 +367,7 @@ def test_retry_after_stays_within_the_rotating_sources_budget(monkeypatch, tmp_p
 
 
 def test_a_refresh_fetches_at_most_one_rotating_feed_and_those_on_show_first(monkeypatch, tmp_path):
+    _rotating_only(monkeypatch)
     calls = []
     _fetchers(monkeypatch, calls)
     book = _book(tmp_path)
@@ -396,11 +379,12 @@ def test_a_refresh_fetches_at_most_one_rotating_feed_and_those_on_show_first(mon
         assert len(calls) == 1 and set(loaded) == set(extras.FEEDS)
         order.extend(calls)
 
-    # Each refresh brought one feed: first the ones this slot shows (the parity always shows).
+    # Each refresh brought one feed: first the ones this slot shows .
     assert sorted(order) == sorted(extras.FEEDS)
     shown = extras.shown_feeds(moment)
-    assert {"vix_curve", "put_call", "parity"} <= shown and "cn_indices" not in shown
-    assert set(order[:len(shown)]) == shown
+    assert {"vix_curve", "put_call"} <= shown and not {"cn_indices", "parity"} & shown
+    rotating = shown - set(extras.STEADY)
+    assert set(order[:len(rotating)]) == rotating
     assert all(result["state"] in ("live", "fresh_cache") for result in loaded.values())
     # Everything is fresh now: the next refresh asks nobody, and a hidden feed (the indices, an
     # hour's life) waits three hours however short its own life.
@@ -420,6 +404,7 @@ def test_a_redraw_from_cache_fetches_nothing(monkeypatch, tmp_path):
 
 
 def test_a_failing_feed_keeps_its_last_reading_and_waits_before_its_next_try(monkeypatch, tmp_path):
+    _rotating_only(monkeypatch)
     calls = []
     _fetchers(monkeypatch, calls)
     # The chatter list stays out of this: it is fresh for the whole test.
@@ -538,134 +523,6 @@ def _core_payload():
     }
 
 
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_dollar_card_carries_the_central_parity_beside_its_line(monkeypatch, mode):
-    canvas, drawn = _recording_canvas(monkeypatch, mode)
-    payload = {**_core_payload(), "extras": {"parity": _all_extras()["parity"]}}
-
-    money_render._fx_tile(canvas, payload, money_render.TILES[0])
-
-    texts = {text: (x, y) for x, y, text in drawn}
-    left, right = money_render.TILES[0]
-    # The parity stands at the end of the rate's line, as the coins' 7-day change does on theirs.
-    assert texts["中间价"][0] == texts["6.7191"][0] == right - 10
-    assert 150 <= texts["中间价"][1] < texts["6.7191"][1] <= 176
-    drawn.clear()
-    money_render._fx_tile(canvas, _core_payload(), money_render.TILES[0])
-    assert "中间价" not in {text for *_xy, text in drawn}
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_volatility_card_takes_the_yield_curves_turn(monkeypatch, mode):
-    canvas, drawn = _recording_canvas(monkeypatch, mode)
-    loaded = _all_extras()
-
-    extra_panels.draw_card(canvas, "volatility", loaded, NOW)
-
-    left, top, right, bottom = money_render.CURVE_CARD
-    assert all(left <= x <= right and top <= y <= bottom for x, y, _text in drawn)
-    texts = [text for *_xy, text in drawn]
-    assert "VIX 期货曲线" in texts
-    # The curve's ends are labelled with their settlements, its foot with the contract months.
-    assert {"19.91", "21.33"} <= set(texts) and {"11月", "7月"} <= set(texts)
-    # Far above near: the structure is named, with the day of the settlement.
-    assert any("升水" in text and "1.42" in text for text in texts) and any("11/10" in text for text in texts)
-    # The put/call ratios read in one line over the plot.
-    assert any("Put/Call" in text for text in texts) and {"0.95", "0.77", "1.02"} <= set(texts)
-    plot = canvas.image.crop((left + 30, top + 50, right - 10, bottom - 20)).convert("RGB")
-    assert extra_panels.VOLATILITY_COLOUR in set(plot.get_flattened_data())
-    # Without the ratios the curve still stands.
-    drawn.clear()
-    extra_panels.draw_card(canvas, "volatility", {"vix_curve": loaded["vix_curve"]}, NOW)
-    assert "VIX 期货曲线" in [text for *_xy, text in drawn] and not any("Put/Call" in text for *_xy, text in drawn)
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_china_card_lists_five_indices_and_the_parity(monkeypatch, mode):
-    canvas, drawn = _recording_canvas(monkeypatch, mode)
-
-    extra_panels.draw_card(canvas, "china", _all_extras(), NOW)
-
-    left, top, right, bottom = money_render.CURVE_CARD
-    assert all(left <= x <= right and top <= y <= bottom for x, y, _text in drawn)
-    texts = [text for *_xy, text in drawn]
-    assert "中国市场" in texts
-    rows = [y for _x, y, text in drawn if text in ("上证", "深成", "创业板", "恒生", "恒生科技")]
-    assert len(rows) == 5 and rows == sorted(rows) and len(set(rows)) == 5
-    assert {"3,680.64", "+0.46%", "24,315.92", "-0.98%"} <= set(texts)
-    assert any("中间价" in text for text in texts) and "6.7191" in texts
-    # Each change is a solid bar in the page's rise and fall colours; the figures stay ink.
-    card = set(canvas.image.crop((left, top + 28, right, bottom - 22)).convert("RGB").get_flattened_data())
-    assert canvas.color("up") in card and canvas.color("down") in card
-    assert set(canvas.tones) <= {"ink", "muted"}
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-@pytest.mark.parametrize("report_count,left_capacity", [(None, 5), (0, 4), (1, 4), (3, 3)])
-def test_cached_news_reads_newest_first_down_left_then_down_right(monkeypatch, mode, report_count, left_capacity):
-    canvas, drawn = _recording_canvas(monkeypatch, mode)
-    payload = _core_payload()
-    # An older cache may still interleave holdings. Offset timestamps must sort by their actual
-    # instant; equal timestamps keep their input order, and undated items come last.
-    stamps = ["2026-11-11T19:55:00+00:00", "2026-11-11T12:50:00-08:00", "2026-11-11T20:20:00Z",
-              "2026-11-11T21:30:00+01:00", None, "2026-11-11T20:10:00Z", "invalid", "2026-11-11T20:50:00Z"]
-    payload["news"]["data"]["items"] = [
-        {"symbol": "AAPL", "title": f"Story {index}", **({"time": stamp} if stamp is not None else {})}
-        for index, stamp in enumerate(stamps)
-    ]
-    if report_count is None:
-        payload["earnings"]["state"] = "disabled"
-    else:
-        payload["earnings"]["data"]["items"] = [
-            {"symbol": symbol, "date": "2026-11-12"} for symbol in ("AAPL", "NVDA", "MSFT")[:report_count]
-        ]
-    cached_payload = deepcopy(payload)
-
-    money_render._holdings(canvas, payload, NOW)
-
-    stories = [(x, y, text) for x, y, text in drawn if text.startswith("Story ")]
-    reading_order = sorted(stories, key=lambda item: (item[0] >= 400, item[1]))
-    assert [text for _x, _y, text in reading_order] == [f"Story {index}" for index in (1, 7, 3, 2, 5, 0, 4, 6)]
-    assert sum(x < 400 for x, _y, _text in stories) == left_capacity
-    assert len({(x, y) for x, y, _text in stories}) == len(stamps)
-    assert payload == cached_payload
-
-
-def test_the_holdings_right_half_takes_turns_between_the_news_and_the_chatter_list(monkeypatch):
-    payload = {**_core_payload(), "extras": _all_extras()}
-    payload["extras"]["chatter"]["data"]["tickers"][1]["logo"] = _logo_base64((0, 150, 110, 255))
-    pasted = []
-    canvas, drawn = _recording_canvas(monkeypatch)
-    paste = canvas.image.paste
-    monkeypatch.setattr(canvas.image, "paste", lambda image, *args: pasted.append(args[0]) or paste(image, *args))
-    monkeypatch.setattr(extras, "slot_index", lambda _now: 1)
-    money_render._holdings(canvas, payload, NOW)
-    # The news' turn: the holdings news reads on down the right half.
-    assert any(text.startswith("Story") for x, _y, text in drawn if x >= 400)
-    assert not any(text in ("财经快讯", "本周美国数据", "散户热议", "新股定价") for *_xy, text in drawn)
-
-    drawn.clear()
-    pasted.clear()
-    monkeypatch.setattr(extras, "slot_index", lambda _now: 0)
-    money_render._holdings(canvas, payload, NOW)
-    right = [(x, y, text) for x, y, text in drawn if x >= 400]
-    texts = [text for *_xy, text in right]
-    assert "散户热议" in texts and not any(text.startswith("Story") for text in texts)
-    assert ["NVDA", "AMD", "NBIS", "SPY", "MU"] == [text for text in texts if text in ("NVDA", "AMD", "NBIS", "SPY", "MU")]
-    assert {"2,430", "535", "新"} <= set(texts) and all(y <= 468 for _x, y, _text in right)
-    # NVDA and SPY are holdings with their own marks, AMD has the logo kept with the ranking: three
-    # logos in the list's columns, each before its ticker.
-    logos = [xy for xy in pasted if isinstance(xy, tuple) and xy[0] >= 400 and xy[1] >= 380]
-    assert len(logos) == 3
-    # Reddit's own mark (its orange) stands before the source note on the title line.
-    note_x, title_y = next((x, y) for x, y, text in right if text.startswith("r/wallstreetbets"))
-    assert note_x > 700
-    band = canvas.image.crop((560, title_y - 8, 700, title_y + 8)).convert("RGB")
-    assert any(red > 230 and 40 < green < 110 and blue < 40 for red, green, blue in band.get_flattened_data())
-    # The other lists stay gone.
-    assert not any(text in ("财经快讯", "本周美国数据", "新股定价") for *_xy, text in drawn)
-
-
 def _logo_base64(colour):
     import base64
     import io
@@ -679,51 +536,8 @@ def _logo_base64(colour):
     return base64.b64encode(out.getvalue()).decode("ascii")
 
 
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_a_logo_that_would_vanish_on_the_paper_takes_the_ink_and_a_tile_keeps_its_ground(mode):
-    from PIL import Image
-
-    palette = money_render._palette({"_inkypi_theme": {"mode": mode}})
-    paper, ink = tuple(palette["paper"]), tuple(palette["ink"])
-    mark = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    mark.paste((*paper, 255), (4, 4, 12, 12))
-    assert extra_panels._visible(mark, paper, ink).getpixel((8, 8)) == (*ink, 255)
-    tile = Image.new("RGBA", (16, 16), (*paper, 255))
-    assert extra_panels._visible(tile, paper, ink).getpixel((8, 8)) == (*paper, 255)
-
-
-def test_each_index_on_the_china_card_is_led_by_its_exchanges_mark(monkeypatch):
-    canvas, _drawn = _recording_canvas(monkeypatch)
-    asked = []
-    asset = money_render._asset
-    monkeypatch.setattr(money_render, "_asset", lambda name, height: asked.append(name) or asset(name, height))
-
-    extra_panels.draw_card(canvas, "china", _all_extras(), NOW)
-
-    marks = [name for name in asked if name.startswith("logos/index-")]
-    assert marks == ["logos/index-sse", "logos/index-szse", "logos/index-szse", "logos/index-hsi", "logos/index-hsi"]
-    for name in set(marks):
-        assert money_render._asset(name, extra_panels.INDEX_MARK_SIZE) is not None
-    # Shanghai's red emblem stands before the first index's name.
-    left, top, _right, _bottom = money_render.CURVE_CARD
-    lead = canvas.image.crop((left + 8, top + 30, left + 9 + extra_panels.INDEX_MARK_SLOT, top + 46)).convert("RGB")
-    assert any(red > 150 and green < 80 and blue < 80 for red, green, blue in lead.get_flattened_data())
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_page_draws_each_turn_of_the_yield_curve_card(mode):
-    payload = {**_core_payload(), "extras": _all_extras()}
-    seen = set()
-    for step in range(6):
-        moment = NOW + timedelta(seconds=step * extras.SLOT_SECONDS)
-        image = money_render.render_page((800, 480), payload, {"_inkypi_theme": {"mode": mode}}, moment)
-        assert image.size == (800, 480)
-        seen.add(image.crop(money_render.CURVE_CARD).tobytes())
-    # Four cards take turns.
-    assert len(seen) == 4
-
-
 def test_a_refresh_reads_each_feeds_kept_file_once(monkeypatch, tmp_path):
+    _rotating_only(monkeypatch)
     from collections import Counter
 
     _fetchers(monkeypatch, [])
@@ -821,44 +635,3 @@ def test_pmms_neither_promotes_an_older_row_nor_accepts_an_impossible_cached_dat
     with pytest.raises(ValueError):
         household.normalize_pmms(PMMS_TAIL + '"12/17/2026","N/A","","6.55"')
     assert not household.valid_pmms({"date": "2026-02-30", "rate": 7.15})
-
-
-def test_the_household_card_takes_its_turn_with_three_rows_and_each_missing_feed_only_loses_its_row(monkeypatch):
-    _schedule(monkeypatch, "household")
-    full = _all_extras()
-    assert extras.shown_panel(full, NOW) == "household"
-    three = {name: full[name] for name in ("lpr", "cn_fuel", "au_td")}
-    assert extras.shown_panel(three, NOW) == "household"
-    assert extras.shown_panel({name: full[name] for name in ("lpr", "au_td")}, NOW) == "curve"
-
-    canvas, drawn = _recording_canvas(monkeypatch)
-    extra_panels.draw_card(canvas, "household", full, NOW, {"macro": {"data": {}}})
-    texts = [text for _x, _y, text in drawn]
-    assert texts[0] == "家用行情"
-    assert [text for text in texts if text in ("30年房贷", "国库券", "LPR", "中行美元", "北京92#汽油", "上海金T+D")] == [
-        "30年房贷", "国库券", "LPR", "中行美元", "北京92#汽油", "上海金T+D"]
-    assert {"7.23", "4.18", "4.36", "4.39", "3.00%", "3.50%", "666.85", "669.66", "8.02", "800.21"} <= set(texts)
-    # Labels and figures are ink; only the changes wear their direction's colour.
-    tones = dict(zip(texts, canvas.tones))
-    assert (tones["0.02"], tones["0.35"], tones["11.16"]) == ("up", "down", "down")
-    assert all(tones[text] == "ink" for text in ("30年房贷", "7.23", "8.02", "800.21", "666.85"))
-
-    # A feed that failed leaves only its own row out.
-    canvas, drawn = _recording_canvas(monkeypatch)
-    extra_panels.draw_card(canvas, "household", {**full, "boc_usd": _result({}, "unavailable")}, NOW, {})
-    texts = [text for _x, _y, text in drawn]
-    assert "中行美元" not in texts and {"30年房贷", "国库券", "LPR", "北京92#汽油", "上海金T+D"} <= set(texts)
-
-    # With FRED's mortgage rate on a macro tile the survey's row stays out.
-    canvas, drawn = _recording_canvas(monkeypatch)
-    extra_panels.draw_card(canvas, "household", full, NOW, {"macro": {"data": {"mortgage30": {"value": 7.23}}}})
-    assert "30年房贷" not in [text for _x, _y, text in drawn]
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_household_card_keeps_its_rows_inside_the_card(monkeypatch, mode):
-    canvas, drawn = _recording_canvas(monkeypatch, mode)
-    extra_panels.draw_card(canvas, "household", _all_extras(), NOW, {})
-    left, top, right, bottom = money_render.CURVE_CARD
-    assert all(left < x < right and top < y < bottom for x, y, _text in drawn)
-    assert max(y for _x, y, _text in drawn) <= bottom - 10

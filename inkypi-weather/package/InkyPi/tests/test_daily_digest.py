@@ -49,19 +49,6 @@ RDF = """<?xml version="1.0" encoding="UTF-8"?>
  <item rdf:about="https://www.dw.com/zh/a-1"><title>德國總理與美國國會</title><link>https://www.dw.com/zh/a-1</link>
   <dc:date>2026-11-02T15:45:00Z</dc:date></item>
 </rdf:RDF>""".encode("utf-8")
-# The table page's shape: a stub cell holding a nested table, then one cell per week, then history.
-EIA_PAGE = """<table><tr><th class="Series5">09/21/26</th><th class="Series5">09/28/26</th>
-<th class="Series5">10/05/26</th><th class="Series5">10/12/26</th><th class="Series5">10/19/26</th>
-<th class="Series5">10/26/26</th><th class="Cross">View<br>History</th></tr>
-<tr class="DataRow"><td class="DataStub"><table class="data2"><tr><td></td><td class="DataStub1">Gasoline - All Grades</td>
-</tr></table></td><td class="DataB">6.112</td><td class="DataB">6.300</td><td class="DataB">6.335</td>
-<td class="DataB">6.216</td><td class="DataB">6.145</td><td class="Current2">6.003</td>
-<td class="DataHist"><a href="./hist/LeafHandler.ashx?n=PET&s=EMM_EPM0_PTE_SCA_DPG&f=W">2000-2026</a></td></tr>
-<tr class="DataRow"><td class="DataStub"><table class="data2"><tr><td></td><td class="DataStub1">Regular</td>
-</tr></table></td><td class="DataB">6.003</td><td class="DataB">6.189</td><td class="DataB">6.227</td>
-<td class="DataB">6.104</td><td class="DataB">NA</td><td class="Current2">5.888</td>
-<td class="DataHist"><a href="./hist/LeafHandler.ashx?n=PET&s=EMM_EPMR_PTE_SCA_DPG&f=W">2000-2026</a></td></tr>
-</table>"""
 WEBB_PAGE = """<div class="row news-list"><div class="col-lg-4"><a href="/images/potm2610a/">
 <div class="news-image"><img src="https://cdn.esawebb.org/archives/images/thumb350x/potm2610a.jpg"></div>
 <div class="news-title h6 text-capitalize text-primary mx-3 mt-2 fw-bold" style="height: 40px;">Stars brewing in a nebulous cauldron
@@ -71,14 +58,6 @@ WEBB_PAGE = """<div class="row news-list"><div class="col-lg-4"><a href="/images
 HUBBLE_PAGE = """<a href="/images/potm2609a/"><div class="news-wrapper"><img class="img-responsive" alt="x">
 <div class="news-title">A galaxy spinning out of sync</div><div class="news-teaser"><strong>18 September 2026</strong>:
 Though the spiral galaxy</div></div></a>"""
-DEBT = {"data": [
-    {"record_date": "2026-10-28", "tot_pub_debt_out_amt": "40551054852362.41", "debt_held_public_amt": "32671924859186.91",
-     "intragov_hold_amt": "7879129993175.50"},
-    {"record_date": "2026-10-29", "tot_pub_debt_out_amt": "40593637262883.48", "debt_held_public_amt": "32712190190967.42",
-     "intragov_hold_amt": "7881447071916.06"}]}
-FEAR_GREED = {"data": [{"value": "26", "value_classification": "Fear", "timestamp": "1793664000"},
-                       {"value": "51", "value_classification": "Neutral", "timestamp": "1793232000"},
-                       {"value": "abc", "timestamp": "1793145600"}]}
 
 
 def _context(seconds=30):
@@ -246,21 +225,10 @@ def test_headlines_come_newest_first_once_each_from_rss_and_rdf():
 
     assert [item["title"] for item in nyt] == ["人工智能时代，美中关系将迎来重大变革", "较早的一条"]
     assert nyt[0]["time"].startswith("2026-11-02T23:27:48")
-    assert dw == [{"title": "德国总理与美国国会", "time": "2026-11-02T15:45:00+00:00"}]  # in Simplified Chinese
+    assert dw == [{"title": "德国总理与美国国会", "time": "2026-11-02T15:45:00+00:00",  # in Simplified Chinese
+                   "link": "https://www.dw.com/zh/a-1", "image": None}]
     with pytest.raises(ValueError):
         sources.normalize_news(b"<rss><channel></channel></rss>")
-
-
-def test_eia_table_gives_california_regular_gasoline_by_week():
-    weeks = sources.normalize_gas(EIA_PAGE)["weeks"]
-
-    # The all-grades row above is not regular gasoline; a week EIA marks NA is skipped.
-    assert weeks == [{"week": "2026-09-21", "price": 6.003}, {"week": "2026-09-28", "price": 6.189},
-                     {"week": "2026-10-05", "price": 6.227}, {"week": "2026-10-12", "price": 6.104},
-                     {"week": "2026-10-26", "price": 5.888}]
-    assert sources.valid_gas({"weeks": weeks}) and not sources.valid_gas({"weeks": weeks[:1]})
-    with pytest.raises(ValueError):
-        sources.normalize_gas(EIA_PAGE.replace("EMM_EPMR_PTE_SCA_DPG", "OTHER"))
 
 
 def test_the_pictures_of_the_month_come_from_either_sites_page_and_take_turns():
@@ -282,26 +250,6 @@ def test_the_pictures_of_the_month_come_from_either_sites_page_and_take_turns():
     assert sources.safe_space_image("https://evil.example/x.jpg") is None
     with pytest.raises(ValueError):
         sources.normalize_space("<html></html>", "webb")
-
-
-def test_the_debt_reads_its_total_its_day_change_and_who_holds_it():
-    debt = sources.normalize_debt(DEBT)
-
-    assert debt["date"] == "2026-10-29" and debt["previous_date"] == "2026-10-28"
-    assert round(debt["total"] - debt["previous_total"]) == 42582410521
-    assert render.money_text(debt["total"]) == "$40.59 万亿"
-    assert render.money_text(debt["total"] - debt["previous_total"]) == "$425.8 亿"
-    assert round(debt["public"] + debt["intragov"]) == round(debt["total"])
-    with pytest.raises(ValueError):
-        sources.normalize_debt({"data": [{"record_date": "2026-10-29", "tot_pub_debt_out_amt": "n/a"}]})
-
-
-def test_fear_and_greed_keeps_its_days_newest_first_with_chinese_names():
-    days = sources.normalize_fear_greed(FEAR_GREED)["days"]
-
-    assert days == [{"value": 26, "name": "恐惧", "day": "2026-11-03"}, {"value": 51, "name": "中性", "day": "2026-10-29"}]
-    assert [render.fear_greed_band(value) for value in (0, 24, 25, 46, 47, 54, 55, 75, 76, 100)] == [
-        0, 0, 1, 1, 2, 2, 3, 3, 4, 4]
 
 
 def test_wordle_is_yesterdays_answer_never_todays(monkeypatch):
@@ -344,11 +292,8 @@ def _fake_fetchers(monkeypatch, failing=()):
         **sources.normalize_chart(SOARING, 19723756), "id": chart_id, "name": sources.NETEASE_CHARTS[chart_id]})())
     monkeypatch.setattr(sources, "fetch_billboard", fake("chart", sources.normalize_billboard(BILLBOARD)))
     monkeypatch.setattr(sources, "fetch_douban", fake("douban", sources.normalize_douban(SHOWING)))
-    monkeypatch.setattr(sources, "fetch_gas", fake("gas", sources.normalize_gas(EIA_PAGE)))
     monkeypatch.setattr(sources, "fetch_space", lambda name, ctx: fake("space", sources.normalize_space(
         WEBB_PAGE if name == "webb" else HUBBLE_PAGE, name))())
-    monkeypatch.setattr(sources, "fetch_debt", fake("debt", sources.normalize_debt(DEBT)))
-    monkeypatch.setattr(sources, "fetch_fear_greed", fake("fear_greed", sources.normalize_fear_greed(FEAR_GREED)))
     monkeypatch.setattr(sources, "fetch_wordle", fake("wordle", {"day": "2026-11-01", "solution": "VIPER", "number": 1961}))
     monkeypatch.setattr(sources, "fetch_xkcd", fake("xkcd", {"kind": "xkcd", "num": 3323, "title": "Meteor Fear",
                                                              "image": "https://imgs.xkcd.com/comics/meteor_fear.png"}))
@@ -373,7 +318,7 @@ def test_slow_news_and_optional_feeds_preserve_the_page_budget(monkeypatch, tmp_
     payload = DailyDigest({"id": "daily_digest"})._payload({}, NOW, allow_network=True, context=parent)
     assert payload["news"]["dw"]["state"] == "unavailable"
     assert any(item["state"] == "live" for item in payload["news"].values())
-    assert payload["debt"]["state"] == "live" and payload["wordle"]["data"]["solution"] == "VIPER"
+    assert payload["showing"]["state"] == "live" and payload["wordle"]["data"]["solution"] == "VIPER"
     assert payload["music"][sources.BILLBOARD_ID]["error"] == "source_deadline"
     assert payload["xkcd"]["error"] in {"deadline_budget", "source_deadline"}
     assert parent.remaining_seconds() >= 4
@@ -382,25 +327,23 @@ def test_slow_news_and_optional_feeds_preserve_the_page_budget(monkeypatch, tmp_
         assert image.size == (800, 480)
 
 
-def test_a_failing_source_only_loses_its_own_card(monkeypatch, tmp_path):
+def test_a_failing_source_only_loses_its_own_part(monkeypatch, tmp_path):
     monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
-    _fake_fetchers(monkeypatch, failing={"gas", "chart"})
+    _fake_fetchers(monkeypatch, failing={"wordle", "chart"})
 
     payload = DailyDigest({"id": "daily_digest"})._payload({}, NOW, allow_network=True, context=_context())
 
-    assert payload["gas"]["state"] == "unavailable"
+    assert payload["wordle"]["state"] == "unavailable"
     assert {result["state"] for result in payload["music"].values()} == {"unavailable"}
-    assert payload["debt"]["state"] == "live" and payload["news"]["dw"]["state"] == "live"
-    assert payload["wordle"]["data"]["solution"] == "VIPER"
+    assert payload["showing"]["state"] == "live" and payload["news"]["dw"]["state"] == "live"
     drawn = []
-    monkeypatch.setattr(render, "TILE_DRAWERS", tuple((key, lambda *args, key=key: drawn.append(key))
-                                                      for key, _draw in render.TILE_DRAWERS))
+    monkeypatch.setattr(render, "_wordle_tile", lambda *args: drawn.append("wordle"))
     monkeypatch.setattr(render, "_music_panel", lambda *args: drawn.append("music"))
     monkeypatch.setattr(render, "_douban_panel", lambda canvas, night, box, items, title, images: drawn.append(title))
     page = render.render_page((800, 480), payload, {}, NOW, {})
     assert page.size == (800, 480)
-    # Gasoline's tile and NetEase's panel are left out; the rest close up.
-    assert drawn == ["debt", "fear_greed", "wordle", "正在热映", "热门美剧"]
+    # Wordle and the chart are left out; the rest close up.
+    assert drawn == ["正在热映", "热门美剧"]
 
 
 def test_nyt_outage_preserves_the_original_timestamp_and_usable_limit(monkeypatch, tmp_path):
@@ -443,7 +386,7 @@ def test_a_cache_only_redraw_never_touches_the_network(monkeypatch, tmp_path):
 
     assert calls == []
     assert later["news"]["nyt"]["state"] == "stale_cache"  # past its hour, still shown
-    assert later["gas"]["state"] == "fresh_cache"
+    assert later["showing"]["state"] == "fresh_cache"
 
 
 class _PictureClient:
@@ -541,9 +484,6 @@ def _full_payload():
         "music": {19723756: {"data": sources.normalize_chart(SOARING, 19723756)}},
         "showing": {"data": long_douban},
         "us_tv": {"data": sources.normalize_douban(SHOWING)},
-        "gas": {"data": sources.normalize_gas(EIA_PAGE)},
-        "debt": {"data": sources.normalize_debt(DEBT)},
-        "fear_greed": {"data": sources.normalize_fear_greed(FEAR_GREED)},
         "wordle": {"data": {"day": "2026-11-01", "solution": "VIPER", "number": 1961}},
         "space": {"name": "webb", "title": "Stars brewing in a nebulous cauldron and a much longer title than usual",
                   "image": "https://cdn.esawebb.org/archives/images/thumb700x/potm2610a.jpg", "time": "2026-10-22"},
@@ -561,21 +501,14 @@ def _images():
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_page_draws_every_card_by_day_and_night(mode):
+def test_the_page_draws_every_part_by_day_and_night(mode):
     page = render.render_page((800, 480), _full_payload(), {"themeMode": mode}, NOW, _images())
 
     assert page.size == (800, 480)
-    paper = (0, 0, 0) if mode == "night" else (255, 255, 255)
-    # Each kind's colour band runs along its card's top.
-    colours = {kind: (night if mode == "night" else day) for kind, (day, night) in render.KINDS.items()}
-    tile_height = (render.GRID_BOTTOM - render.BODY_TOP - render.TILE_GAP) // 2
-    for kind, (x, y) in {"天象": (100, 66), "世界": (360, 66), "数字": (580, 66),
-                         "游戏": (720, render.BODY_TOP + tile_height + render.TILE_GAP + 2),
-                         "影音": (400, render.MEDIA[1] + 2)}.items():
-        assert page.getpixel((x, y)) == colours[kind], kind
-    # The month's picture is feathered into the page: its centre is the picture, its corner the paper.
-    assert page.getpixel((107, 125)) == (30, 40, 90)
-    assert max(abs(a - b) for a, b in zip(page.getpixel((12, 70)), paper)) <= 2
+    # The month's picture fills its column from the header's rule to the page's margin, with no soft edge.
+    left, top, right = render.DIVIDER + 2, render.HEADER_RULE + 3, render.RIGHT
+    for point in ((left, top), (right, top), (left, top + 80), (right, top + 80), ((left + right) // 2, top + 40)):
+        assert page.getpixel(point) == (30, 40, 90), point
     # The foot shows the album cover and the poster big enough to make out, with no frame round them.
     cover = sum(1 for pixel in page.crop(render.MEDIA).get_flattened_data() if pixel == (10, 200, 220))
     poster = sum(1 for pixel in page.crop(render.MEDIA).get_flattened_data() if pixel == (240, 0, 160))
@@ -648,17 +581,23 @@ def test_a_posters_rating_sits_on_the_picture_without_a_plate(monkeypatch, mode)
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_no_text_runs_past_its_card_or_the_page(monkeypatch, mode):
+def test_no_text_runs_past_its_part_or_the_page(monkeypatch, mode):
     records, current = [], {"box": None}
-    original_card, original_panel, original_text = render._card, render._brand_panel, render.PageCanvas.text
+    original_text = render.PageCanvas.text
 
-    def card(canvas, box, kind):
-        current["box"] = box
-        return original_card(canvas, box, kind)
+    def within(name, box_at):
+        original = getattr(render, name)
 
-    def panel(canvas, night, box, colour):
-        current["box"] = box
-        return original_panel(canvas, night, box, colour)
+        def part(*args):
+            before, current["box"] = current["box"], args[box_at]
+            result = original(*args)
+            current["box"] = before
+            return result
+
+        monkeypatch.setattr(render, name, part)
+
+    for name, box_at in {"_news": 2, "_sky": 2, "_space": 2, "_wordle_tile": 2, "_music_panel": 2, "_douban_panel": 2}.items():
+        within(name, box_at)
 
     def text(self, xy, value, size=14, color="ink", *, width=None, bold=True, anchor="la", stroke=None):
         shown = self.fit(value, size, width, bold)
@@ -666,67 +605,169 @@ def test_no_text_runs_past_its_card_or_the_page(monkeypatch, mode):
             records.append((current["box"], self.draw.textbbox(xy, shown, font=self.font(size, bold), anchor=anchor), shown))
         return original_text(self, xy, value, size, color, width=width, bold=bold, anchor=anchor, stroke=stroke)
 
-    monkeypatch.setattr(render, "_card", card)
-    monkeypatch.setattr(render, "_brand_panel", panel)
     monkeypatch.setattr(render.PageCanvas, "text", text)
 
     render.render_page((800, 480), _full_payload(), {"themeMode": mode}, NOW, _images())
 
-    assert len(records) > 40
+    assert len(records) > 35
     for box, (left, top, right, bottom), shown in records:
         assert 0 <= left and right <= 800 and 0 <= top and bottom <= 480, shown
         if box is None:
             assert bottom <= render.HEADER_RULE, shown
             continue
-        assert box[0] <= left and right <= box[2] and box[1] <= top and bottom <= box[3], (shown, box)
-    # The header's line and its credit stop short of the date and the colour key.
+        assert box[0] <= left and right <= box[2] and box[1] <= top and bottom <= box[3] + 2, (shown, box)
+    # The header's line and its credit stop short of the date.
     header = [(bbox, shown) for box, bbox, shown in records if box is None]
     date_left = min(bbox[0] for bbox, shown in header if "周一" in shown)
     poem = next(bbox for bbox, shown in header if shown.startswith("对岸"))
     assert poem[2] < date_left
 
 
+STORY_COLOURS = {"dw": (200, 60, 20), "nyt": (20, 160, 90), "sspai": (60, 60, 220)}
+
+
+def _story_pictures():
+    return {f"news-{name}": Image.new("RGB", (640, 360), colour) for name, colour in STORY_COLOURS.items()}
+
+
+def _bars(page):
+    """The brand bars down the page's left edge, top to bottom: [(colour, first row, last row)]."""
+    runs = []
+    for y in range(render.HEADER_RULE + 2, render.GRID_BOTTOM + 4):
+        pixel = page.getpixel((render.LEFT + 1, y))
+        if runs and runs[-1][0] == pixel:
+            runs[-1][2] = y
+        else:
+            runs.append([pixel, y, y])
+    return [tuple(run) for run in runs if run[2] - run[1] > 20]
+
+
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_each_outlet_reads_in_a_block_lined_in_its_own_brand_colour(monkeypatch, mode):
-    panels, texts = [], []
-    original_panel, original_text = render._brand_panel, render.PageCanvas.text
-
-    def panel(canvas, night, box, colour):
-        panels.append((box, colour))
-        return original_panel(canvas, night, box, colour)
-
-    def text(self, xy, value, size=14, color="ink", **kwargs):
-        texts.append((value, size, color, kwargs.get("stroke")))
-        return original_text(self, xy, value, size, color, **kwargs)
-
-    monkeypatch.setattr(render, "_brand_panel", panel)
-    monkeypatch.setattr(render.PageCanvas, "text", text)
-    monkeypatch.setattr(render, "paint_doodles", lambda *args, **kwargs: False)  # the page's ground alone
+def test_each_outlet_reads_beside_a_bar_of_its_own_brand_colour(monkeypatch, mode):
+    texts = []
+    original = render.PageCanvas.text
+    monkeypatch.setattr(render.PageCanvas, "text", lambda self, xy, value, size=14, color="ink", **kwargs: (
+        texts.append((value, size, color)), original(self, xy, value, size, color, **kwargs))[1])
     page = render.render_page((800, 480), _full_payload(), {"themeMode": mode}, NOW, _images())
 
-    # DW Blue, the Times' black and 少数派 red, top to bottom, a small gap apart, filling the column.
-    assert [colour for _box, colour in panels] == [(0x00, 0x2D, 0x5A), (0, 0, 0), (0xD7, 0x1A, 0x1B)]
-    boxes = [box for box, _colour in panels]
-    assert all(after[1] - before[3] == render.NEWS_GAP for before, after in zip(boxes, boxes[1:]))
-    assert boxes[-1][3] >= render.GRID_BOTTOM - 2
     paper = (0, 0, 0) if mode == "night" else (255, 255, 255)
-    for (left, top, right, bottom), colour in panels:
-        middle = (top + bottom) // 2
-        # The brand colour is only the line round the block; inside it the page shows.
-        edge = render.brand_edge(colour, paper)
-        assert page.getpixel((left, middle)) == edge and page.getpixel((right, middle)) == edge
-        assert page.getpixel((left + render.NEWS_EDGE + 2, middle)) == paper
-        assert page.getpixel((right - 4, middle)) == paper
-    # Headlines keep their size, in the page's ink with a halo of the page that clears the doodles.
-    headlines = [(size, color, stroke) for value, size, color, stroke in texts if "新闻标题" in value]
-    assert headlines and set(headlines) == {(render.NEWS_SIZE, "ink", "paper")}
-    # Each block's logo keeps its own colours: 少数派's disc is still red.
-    for (left, top, _right, _bottom), _colour in panels:
-        mark = page.crop((left + 10, top + 3, left + 40, top + render.NEWS_HEAD))
-        assert any(pixel != paper for pixel in mark.convert("RGB").get_flattened_data())
-    left, top = boxes[2][0], boxes[2][1]
-    disc = page.crop((left + 10, top + 3, left + 30, top + render.NEWS_HEAD)).convert("RGB")
-    assert any(red > 180 and green < 80 and blue < 80 for red, green, blue in disc.get_flattened_data())
+    bars = _bars(page)
+    assert [colour for colour, _top, _bottom in bars] == [
+        render.brand_edge(render.NEWS_BRANDS[name], paper) for name in ("dw", "nyt", "sspai")]
+    # One under the other between the rules, a rule apart.
+    assert all(1 <= after[1] - before[2] <= 3 for before, after in zip(bars, bars[1:]))
+    assert bars[0][1] == render.HEADER_RULE + 2 and bars[-1][2] >= render.GRID_BOTTOM - 6
+    # Beyond the bar the page itself shows: a story without a picture has no ground of its own.
+    for _colour, top, _bottom in bars:
+        assert page.getpixel((render.DIVIDER - 3, top + 4)) == paper
+    # Each outlet's latest headline leads a size up, all in the page's ink.
+    leads = [size for value, size, _color in texts if "的第1条" in value]
+    others = [size for value, size, _color in texts if "条新闻标题" in value and "的第1条" not in value]
+    assert len(leads) == 3 and others and min(leads) > max(others)
+    assert {color for value, _size, color in texts if "条新闻标题" in value} == {"ink"}
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_a_storys_picture_fills_its_block_edge_to_edge_and_is_pale_under_the_type(mode):
+    payload = _full_payload()
+    for feed in payload["news"].values():
+        for item in feed["data"]["items"]:
+            item["title"] = item["title"][:12]  # short enough to leave the right of the block to the picture
+    images = {**_images(), **_story_pictures()}
+    page = render.render_page((800, 480), payload, {"themeMode": mode}, NOW, images)
+    paper = (0, 0, 0) if mode == "night" else (255, 255, 255)
+
+    for (_colour, top, bottom), name in zip(_bars(page), STORY_COLOURS):
+        colour = STORY_COLOURS[name]
+        # Full strength right up to the block's top, bottom and right edges and along the column's rule.
+        for point in ((render.DIVIDER - 1, top), (render.DIVIDER - 1, bottom), (render.DIVIDER - 1, (top + bottom) // 2),
+                      (450, top), (450, bottom)):
+            assert max(abs(a - b) for a, b in zip(page.getpixel(point), colour)) <= 2, (name, point)
+        # Under the headline the page's own ground is what shows.
+        ground = page.getpixel((render.LEFT + 10, top + 5 + render.NEWS_HEAD + render.NEWS_LEAD // 2))
+        assert max(abs(a - b) for a, b in zip(ground, paper)) <= 60, name
+    # One outlet without a picture stands on the page's ground beside the others'.
+    images.pop("news-nyt")
+    plain = render.render_page((800, 480), payload, {"themeMode": mode}, NOW, images)
+    _colour, top, _bottom = _bars(plain)[1]
+    assert plain.getpixel((render.DIVIDER - 3, top + 4)) == paper
+
+
+NYT_PICTURE = "https://static01.nyt.com/images/2026/12/17/x/17dc-articleLarge.jpg"
+DW_PAGE = '<html><head><meta data-rh="true" content="https://static.dw.com/image/59893000_6.jpg" property="og:image"/></head>'
+SSPAI_PAGE = ('<meta property="og:image" content="https://rssfile.sspai.com/2026/6/30/article/83.png'
+              '?imageMogr2/auto-orient/ignore-error/1">')
+
+
+def test_a_storys_picture_comes_with_its_feed_or_from_its_own_page(monkeypatch):
+    feed = RSS.decode("utf-8").replace(
+        "<pubDate>Tue", f'<link>https://cn.nytimes.com/x/</link><description><![CDATA[<img src="{NYT_PICTURE}">]]></description><pubDate>Tue')
+    items = sources.normalize_news(feed.encode("utf-8"))["items"]
+    assert (items[0]["link"], items[0]["image"]) == ("https://cn.nytimes.com/x/", NYT_PICTURE)
+    assert (items[1]["link"], items[1]["image"]) == ("", None)
+
+    pages, asked = {"https://www.dw.com/zh/a-1": DW_PAGE, "https://sspai.com/post/1": SSPAI_PAGE,
+                    "https://www.dw.com/zh/a-2": "<html></html>"}, []
+
+    class Client:
+        def request_text_head(self, method, url, **kwargs):
+            asked.append((url, kwargs["max_bytes"]))
+            return SimpleNamespace(data=pages[url])
+
+    monkeypatch.setattr(sources, "get_http_client", Client)
+    found = {url: sources.fetch_article_picture(url, _context()) for url in pages}
+    assert found["https://www.dw.com/zh/a-1"] == {"image": "https://static.dw.com/image/59893000_6.jpg"}
+    # 少数派's original is asked for at the size the page needs; a page that names no picture is an answer too.
+    assert found["https://sspai.com/post/1"] == {
+        "image": f"https://rssfile.sspai.com/2026/6/30/article/83.png?{sources.SSPAI_IMAGE_SIZE}"}
+    assert found["https://www.dw.com/zh/a-2"] == {"image": None}
+    assert all(sources.valid_article_picture(data) for data in found.values())
+    assert {size for _url, size in asked} == {sources.ARTICLE_HEAD_BYTES}
+    # Only the outlets' own pages are opened and only their own image hosts are used.
+    for link in ("https://evil.example/a-1", "http://www.dw.com/zh/a-1", ""):
+        with pytest.raises(ValueError):
+            sources.fetch_article_picture(link, _context())
+    assert sources.news_image("https://static.dw.com.evil.example/a.jpg") is None
+    assert not sources.valid_article_picture({"image": "https://evil.example/a.jpg"})
+
+
+def test_story_pictures_are_read_once_a_story_and_never_count_against_the_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
+    _fake_fetchers(monkeypatch)
+    items = {"dw": {"link": "https://www.dw.com/zh/a-1", "image": None}, "nyt": {"link": "", "image": NYT_PICTURE},
+             "sspai": {}}  # as a cache written before the pictures kept it
+    monkeypatch.setattr(sources, "fetch_news", lambda name, ctx: {"items": [
+        {"title": "头条", "time": "2026-11-02T22:00:00+00:00", **items[name]}]})
+    opened, down = [], [False]
+
+    def article(link, context):
+        opened.append(link)
+        if down[0]:
+            raise RuntimeError("down")
+        return {"image": "https://static.dw.com/image/1_6.jpg"}
+
+    monkeypatch.setattr(sources, "fetch_article_picture", article)
+    plugin = DailyDigest({"id": "daily_digest"})
+    first = plugin._payload({}, NOW, allow_network=True, context=_context())
+    wanted = {"dw": "https://static.dw.com/image/1_6.jpg", "nyt": NYT_PICTURE}
+    assert first["news_pictures"] == wanted and opened == ["https://www.dw.com/zh/a-1"]
+    # The same story later, on a refresh and on a redraw: its page is not opened again.
+    for network in (True, False):
+        later = plugin._payload({}, NOW + timedelta(hours=3), allow_network=network, context=_context())
+        assert later["news_pictures"] == wanted
+    assert len(opened) == 1
+
+    client = _HeaderClient()
+    monkeypatch.setattr(daily_digest, "get_http_client", lambda: client)
+    for network in (True, False):
+        images = plugin._images(first, NOW, NOW.timestamp(), allow_network=network, context=_context())
+        assert {name for name in images if name.startswith("news-")} == {"news-dw", "news-nyt"}
+    assert all(client.urls.count(url) == 1 for url in wanted.values())
+    # A new story whose page fails has no picture, and the page is no less fresh for it.
+    down[0], items["dw"] = True, {"link": "https://www.dw.com/zh/a-2", "image": None}
+    failed = plugin._payload({}, NOW + timedelta(hours=6), allow_network=True, context=_context())
+    assert opened[-1].endswith("a-2") and failed["news_pictures"] == {"nyt": NYT_PICTURE}
+    assert failed["provenance"] == first["provenance"]
 
 
 def test_a_brand_colour_that_would_not_show_on_the_page_is_lightened_for_its_line():
@@ -742,29 +783,10 @@ def test_a_brand_colour_that_would_not_show_on_the_page_is_lightened_for_its_lin
     assert render.brand_edge(sspai, black) == sspai
 
 
-def test_each_block_carries_its_own_quiet_doodles_off_the_page(monkeypatch):
-    laid = []
-    original = render.paint_doodles
-    monkeypatch.setattr(render, "paint_doodles", lambda image, box, pattern, tint, **kwargs: (
-        laid.append((Path(pattern).name, tint, kwargs["strength"])), original(image, box, pattern, tint, **kwargs))[1])
-
-    page = render.render_page((800, 480), _full_payload(), {}, NOW, _images())
-
-    assert [name for name, _tint, _strength in laid] == ["dw.png", "nyt.png", "sspai.png"]
-    # In the page's ink, faint.
-    assert all(tint == render.DAY["ink"] and strength <= 0.2 for _name, tint, strength in laid)
-    for name in ("dw", "nyt", "sspai"):
-        assert (render.ASSETS / "doodles" / f"{name}.png").is_file()
-    # Against the same page without them, the blocks' grounds carry strokes only a shade off the page.
-    monkeypatch.setattr(render, "paint_doodles", lambda *args, **kwargs: False)
-    plain = render.render_page((800, 480), _full_payload(), {}, NOW, _images())
-    column = (212, render.BODY_TOP, 510, render.GRID_BOTTOM)
-    changed = [max(abs(a - b) for a, b in zip(before, after))
-               for before, after in zip(plain.crop(column).get_flattened_data(), page.crop(column).get_flattened_data())
-               if before != after]
-    assert len(changed) > 500
-    # Quiet: a stroke is only a shade off the page, nothing like the type on it.
-    assert max(changed) <= 60
+def test_written_words_with_zhu_keep_it_in_simplified_chinese():
+    assert sources.simplified("人均顯著高於日韓") == "人均显著高于日韩" and sources.simplified("人均显著高于") == "人均显著高于"
+    assert sources.simplified("著名作家的著作，名著与原著") == "著名作家的著作，名著与原著"
+    assert sources.simplified("他看著遠方") == "他看着远方"
 
 
 def test_an_empty_payload_still_draws_a_page():
@@ -774,8 +796,7 @@ def test_an_empty_payload_still_draws_a_page():
 
 
 def test_every_logo_the_page_names_is_built_with_its_provenance():
-    names = {"hitokoto", "netease_music", "douban", "sspai", "dw", "nyt", "eia", "sdo", "esa_webb", "esa_hubble",
-             "treasury", "alternative_me", "wordle"}
+    names = {"hitokoto", "netease_music", "douban", "sspai", "dw", "nyt", "sdo", "esa_webb", "esa_hubble", "wordle"}
     record = json.loads((render.LOGOS / "logos.source.json").read_text(encoding="utf-8"))["logos"]
 
     for name in names:

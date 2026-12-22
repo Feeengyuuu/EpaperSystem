@@ -1,6 +1,6 @@
-"""世界赔率榜: what the prediction markets are pricing. Polymarket's busiest event of the day
-leads with its outcomes, each category's busiest beneath it; Kalshi's US-economy markets (the
-Fed's next decision, recession, CPI, GDP, jobs, gas and the S&P's year end) fill the right side.
+"""世界赔率榜: what the prediction markets make of people and events. Polymarket's busiest question of the
+day leads with its outcomes' whole race, each subject's busiest beneath it, and the questions whose odds
+moved most in a month stand on the right. The odds of money itself are on 资金雷达.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import logging
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import FRESH_CACHE, LIVE, STALE_CACHE, Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
@@ -25,18 +25,23 @@ from . import sources
 logger = logging.getLogger(__name__)
 PLUGIN_ID = "world_odds"
 CACHE_SCHEMA = 1
-# Polymarket, Kalshi, two week charts and two month sparklines, with room for yesterday's tokens.
-CACHE_BUDGET = CacheBudget(7 * 86400, 12, 2 * 1024 * 1024)
+# The events, the movers and their dozen histories, with room for yesterday's tokens.
+CACHE_BUDGET = CacheBudget(7 * 86400, 40, 3 * 1024 * 1024)
+# The events' cache file keeps the name of the tags it first held: a new one would leave the page without
+# odds until its next refresh.
+EVENTS_IDENTITY = {"tags": ["politics", "geopolitics", "economy", "tech", "crypto"]}
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 50
 # Prices move through the day; a reading still shows the shape of the odds for two.
 FRESH_SECONDS = 30 * 60
 USABLE_SECONDS = 2 * 86400
-# A month of daily closes gains one point a day.
-SPARK_FRESH_SECONDS = 3 * 3600
+# The daily histories gain one point a day.
+HISTORY_FRESH_SECONDS = 3 * 3600
+MOVERS_FRESH_SECONDS = 3600
 THUMB_PIXELS = (320, 320)
-# The lead's likeliest outcomes whose week of prices the page charts.
-CHARTED_OUTCOMES = 2
+# The lead's likeliest outcomes, whose whole race the page charts, and the movers it lists.
+CHARTED_OUTCOMES = 4
+SHOWN_MOVERS = 5
 
 
 def _checkpoint(context):
@@ -67,76 +72,38 @@ class WorldOdds(BasePlugin):
         book = SourceBook(self._cache_subdir("sources"), CACHE_BUDGET, schema=CACHE_SCHEMA, max_bytes=512 * 1024,
                           checkpoint=_checkpoint)
 
-        def fetch_kalshi(ctx):
-            return sources.carry_failed_series(sources.fetch_kalshi(ctx), kept, now, USABLE_SECONDS)
+        def load(name, identity, fetch, fresh_seconds, validate, timeout_seconds):
+            return book.load(Source(name, identity, fetch, fresh_seconds=fresh_seconds, usable_seconds=USABLE_SECONDS,
+                                    validate=validate, timeout_seconds=timeout_seconds),
+                             now, allow_network=allow_network, context=context, force=force)
 
-        kalshi = Source("kalshi", {"series": [row[0] for row in sources.KALSHI_SERIES]}, fetch_kalshi,
-                        fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
-                        validate=sources.valid_kalshi, timeout_seconds=30)
-        kept = book.read(kalshi)
-        results = {
-            "polymarket": book.load(Source("polymarket", {"tags": list(sources.CATEGORIES)}, sources.fetch_polymarket,
-                                           fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
-                                           validate=sources.valid_polymarket, timeout_seconds=30),
-                                    now, allow_network=allow_network, context=context, force=force),
-            "kalshi": book.load(kalshi, now, allow_network=allow_network, context=context, force=force, kept=kept),
-        }
-        lead, tiles = sources.lead_and_categories(sources.quoted_events(results["polymarket"].get("data")))
+        polymarket = load("polymarket", EVENTS_IDENTITY, sources.fetch_polymarket, FRESH_SECONDS,
+                          sources.valid_polymarket, 30)
+        lead, tiles = sources.lead_and_categories(sources.quoted_events(polymarket.get("data")))
+        # The movers and the histories are extras: without one its line or column is left out, and none
+        # of them makes the page stale.
+        listed = load("movers", {"order": "month"}, sources.fetch_movers, MOVERS_FRESH_SECONDS, sources.valid_movers, 15)
+        shown = {event["id"] for event in [lead, *tiles] if event}
+        movers = [mover for mover in sources.readable_movers(listed.get("data"))
+                  if mover.get("event") not in shown][:SHOWN_MOVERS]
+        wanted = [(outcome.get("token"), "max") for outcome in ((lead or {}).get("outcomes") or [])[:CHARTED_OUTCOMES]]
+        wanted += [(subject.get("token"), "1m") for subject in [*(tile["outcomes"][0] for tile in tiles), *movers]]
         histories = {}
-        history_delayed = False
-        for outcome in ((lead or {}).get("outcomes") or [])[:CHARTED_OUTCOMES]:
-            token = outcome.get("token")
-            if not token:
-                continue
-            result = book.load(Source("history", {"token": token}, lambda ctx, token=token: sources.fetch_history(token, ctx),
-                                      fresh_seconds=FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
-                                      validate=sources.valid_history, timeout_seconds=10),
-                               now, allow_network=allow_network, context=context, force=force)
-            if (result.get("data") or {}).get("points"):
-                histories[token] = result["data"]["points"]
-                history_delayed |= result["state"] == STALE_CACHE
-        data = results["kalshi"].get("data") or {}
-        board = {series: row for series, row in sources.quoted_board(data).items()
-                 if sources.row_usable(row, now, USABLE_SECONDS)}
-        if board:
-            dropped = data["board"].keys() - board.keys()
-            failed = data.get("failed_series")
-            if isinstance(failed, list):
-                dropped.update(key for key in failed if isinstance(key, str))
-            results["kalshi"]["data"] = {**data, "board": board, "failed_series": sorted(dropped)}
-            if dropped and results["kalshi"]["state"] in (LIVE, FRESH_CACHE):
-                # A board with an old or missing row is not a live one.
-                results["kalshi"]["state"] = STALE_CACHE
-        return {**results, "lead": lead, "tiles": tiles, "histories": histories, "board": board,
-                "history_delayed": history_delayed,
-                "sparks": self._sparks(book, board, now, allow_network=allow_network, context=context, force=force),
-                "provenance": combined_provenance(results.values())}
-
-    @staticmethod
-    def _sparks(book, board, now, *, allow_network, context, force):
-        """A month of daily odds for the board's headline markets (the Fed's likeliest decision,
-        CPI's pivot threshold): {series: {"points", "ticker", ...}}; a series without them is left out."""
-        sparks = {}
-        for series in sources.SPARK_SERIES:
-            market = sources.spark_market(series, board.get(series))
-            if market is None:
-                continue
-            result = book.load(Source("candles", {"series": series, "ticker": market["ticker"]},
-                                      lambda ctx, series=series, ticker=market["ticker"]: sources.fetch_candles(
-                                          series, ticker, ctx, now),
-                                      fresh_seconds=SPARK_FRESH_SECONDS, usable_seconds=USABLE_SECONDS,
-                                      validate=sources.valid_history, timeout_seconds=10),
-                               now, allow_network=allow_network, context=context, force=force)
+        for token, span in dict.fromkeys(pair for pair in wanted if pair[0]):
+            result = load("history", {"token": token, "span": span},
+                          lambda ctx, token=token, span=span: sources.fetch_history(token, span, ctx),
+                          HISTORY_FRESH_SECONDS, sources.valid_history, 8)
             points = (result.get("data") or {}).get("points")
             if points:
-                sparks[series] = {**market, "points": points}
-        return sparks
+                histories[token] = points
+        return {"polymarket": polymarket, "lead": lead, "tiles": tiles, "movers": movers, "histories": histories,
+                "provenance": combined_provenance([polymarket])}
 
     def _images(self, payload, *, allow_network, context):
-        """The events' pictures, and their shown outcomes' own (a portrait, a party's or company's mark)."""
+        """The questions' pictures, and the lead's outcomes' own (a portrait, a party's or company's mark)."""
         urls = [event.get("image") for event in [payload["lead"], *payload["tiles"]] if event]
         urls += [outcome.get("image") for outcome in ((payload["lead"] or {}).get("outcomes") or [])]
-        urls += [outcome.get("image") for tile in payload["tiles"] for outcome in tile["outcomes"][:2]]
+        urls += [mover.get("image") for mover in payload["movers"]]
         return load_thumbnails([url for url in urls if url], self._cache_subdir("pictures"),
                                cached_only=not allow_network, size=THUMB_PIXELS, http=get_http_client(),
                                context=context, safe_url=sources.safe_image_url, user_agent=sources.USER_AGENT,

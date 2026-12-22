@@ -153,15 +153,16 @@ def _supercharger_news_offline(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _money_radar_rotating_feeds_offline(monkeypatch):
-    """Money Radar's rotating feeds (calendar, CBOE, China, IPOs, chatter, wire) never reach the
-    network in tests: their one request fails, which leaves the page as it was, unless a test
-    stands in for it."""
-    from plugins.money_radar import extras
+    """Money Radar's optional feeds (CBOE, China, chatter, Kalshi, the slow public figures) never reach
+    the network in tests: their requests fail, which leaves the page as it was, unless a test
+    stands in for them."""
+    from plugins.money_radar import extras, kalshi, public_figures
 
     def offline(*_args, **_kwargs):
-        raise RuntimeError("Money Radar's rotating feeds are offline in tests")
+        raise RuntimeError("Money Radar's optional feeds are offline in tests")
 
-    monkeypatch.setattr(extras, "_get", offline)
+    for module in (extras, kalshi, public_figures):
+        monkeypatch.setattr(module, "_get", offline)
 
 
 @pytest.fixture(autouse=True)

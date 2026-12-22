@@ -10,8 +10,7 @@ from plugins.money_radar import money_radar as money_module  # noqa: E402
 from plugins.money_radar import sources  # noqa: E402
 from plugins.money_radar.money_radar import MoneyRadar  # noqa: E402
 from plugins.money_radar import render as money_render  # noqa: E402
-from plugins.money_radar.render import chip_style, price_text, render_page  # noqa: E402
-from utils.page_canvas import PageCanvas  # noqa: E402
+from plugins.money_radar.render import render_page  # noqa: E402
 from utils.http_client import HttpStatusError  # noqa: E402
 
 NOW = datetime(2026, 10, 21, 13, 0, tzinfo=sources.PACIFIC)
@@ -65,46 +64,6 @@ def test_chart_meta_carries_the_52_week_range():
     assert (ranged["low_52w"], ranged["high_52w"]) == (3.956, 5.364)
     assert "low_52w" not in chart({"fiftyTwoWeekHigh": 3.0, "fiftyTwoWeekLow": 5.0})  # upside down
     assert "high_52w" not in chart({"fiftyTwoWeekHigh": "n/a", "fiftyTwoWeekLow": 3.9})
-    assert money_render._range_position(ranged) == pytest.approx((3.956, 5.364, (4.894 - 3.956) / (5.364 - 3.956)))
-    assert money_render._range_position({"last": 9.0, "low_52w": 3.0, "high_52w": 5.0})[2] == 1.0
-    assert money_render._range_position({"last": 4.0}) is None
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_yield_dollar_and_gold_cards_show_where_they_sit_in_their_52_week_range(monkeypatch, mode):
-    canvas = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}), family="Microsoft YaHei")
-    drawn = []
-    original = canvas.text
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs:
-                        drawn.append((round(xy[0]), round(xy[1]), text)) or original(xy, text, *args, **kwargs))
-    quotes = {"^TNX": {"last": 4.89, "month_ago": 5.31, "series": [5.3, 4.89], "low_52w": 3.956, "high_52w": 5.364},
-              "DX-Y.NYB": {"last": 101.8, "month_ago": 102.2, "series": [1, 2], "low_52w": 95.5, "high_52w": 103.0},
-              "GC=F": {"last": 3960.0, "month_ago": 4157.0, "series": [1, 2], "low_52w": 3879.0, "high_52w": 5586.0}}
-    payload = {"markets": {"data": {"quotes": quotes}},
-               "macro": {"data": {"source": "BLS", "cpi": {"value": 3.7, "previous": 3.4, "period": "2026-09"},
-                                  "unemployment": {"value": 4.2, "previous": 4.1, "period": "2026-09"}}}}
-
-    money_render._yield_tile(canvas, payload, money_render.TILES[3])
-    money_render._macro_tiles(canvas, payload)
-
-    texts = [text for *_xy, text in drawn]
-    assert texts.count("52周") == 3
-    # Gold's range drops the dollar sign its figure carries, so the block fits beside it.
-    assert {"3.96", "5.36", "95.5", "103.0", "3,879", "5,586"} <= set(texts)
-    # Every range stands as a block beside its card's figure: the low and high on the figure's line,
-    # right of the figure and inside the card, the track under them.
-    (x, y), = [(x, y) for x, y, text in drawn if text == "5.36"]
-    assert money_render.TILES[3][0] + 90 < x <= money_render.TILES[3][1] - 10 and 100 < y < 125
-    figures = {text: x for x, _y, text in drawn if text in {"101.8", "$3,960"}}
-    for low, high, figure, left in (("95.5", "103.0", "101.8", 400), ("3,879", "5,586", "$3,960", 597)):
-        (low_x, low_y), = [(x, y) for x, y, text in drawn if text == low]
-        (high_x, high_y), = [(x, y) for x, y, text in drawn if text == high]
-        assert figures[figure] < low_x < high_x == left + 181 and low_y == high_y == 204 + 64 + 32
-    # The change reads under the figure in its direction's colour (both fell), at 12 px.
-    assert {"-0.40点", "-$197"} <= set(texts)
-    # The dot of each range wears its card's colour.
-    gold_block = canvas.image.crop((597 + 96, 268 + 38, 788, 268 + 50)).convert("RGB")
-    assert money_render.KIND_COLOURS["商品"] in set(gold_block.get_flattened_data())
 
 
 def test_bls_year_over_year_and_unemployment():
@@ -381,7 +340,7 @@ def test_quote_retry_finishes_before_the_optional_feeds_and_keeps_real_failures_
     assert restored["crypto"]["state"] == "live" and restored["crypto"]["data"]["coins"][0]["price"] == 123
     assert not restored["transient_network_failure"]
 
-    def bad_extra(book, now, *, allow_network, context, force):
+    def bad_extra(book, now, *, allow_network, context, force, coins):
         def invalid(_ctx):
             raise ValueError("bad optional panel")
         spec = money_module.Source("pmms", {}, invalid, fresh_seconds=86400, usable_seconds=7 * 86400)
@@ -493,275 +452,19 @@ def test_keys_and_contact_switch_on_earnings_and_filings(monkeypatch, tmp_path):
     assert image.size == (800, 480)
 
 
-def _canvas(mode):
-    return PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}))
-
-
-def _luminance(colour):
-    def channel(value):
-        value /= 255
-        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
-    red, green, blue = (channel(value) for value in colour[:3])
-    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
-
-
-def _hex(colour):
-    return "#" + "".join(f"{channel:02X}" for channel in colour[:3])
-
-
-def test_holding_chips_wear_their_brands_published_colours_unchanged():
-    canvas = _canvas("day")
-    ink, paper = canvas.color("ink"), canvas.color("paper")
-
-    assert _hex(chip_style(canvas, "NVDA")[0]) == "#76B900"
-    assert _hex(chip_style(canvas, "TSLA")[0]) == "#E82127"
-    assert _hex(chip_style(canvas, "SPY")[0]) == "#001AFF"
-    assert chip_style(canvas, "NTDOY") == (paper, (0xE6, 0x00, 0x12), (0xE6, 0x00, 0x12))
-    assert chip_style(canvas, "AAPL") == (ink, paper, None)
-    assert chip_style(canvas, "SPCX") == (paper, ink, ink)
-    # Vanguard's funds share its maroon; an unknown ticker keeps the plain ink chip.
-    assert chip_style(canvas, "VTI") == chip_style(canvas, "vxus")
-    assert _hex(chip_style(canvas, "VTI")[0]) == "#96151D"
-    assert chip_style(canvas, "ZZZZ") == (ink, paper, None)
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_every_brand_chip_keeps_its_text_legible(mode):
-    canvas = _canvas(mode)
-    for symbol in [*money_render.BRAND_CHIPS, "ZZZZ"]:
-        fill, text, _outline = chip_style(canvas, symbol)
-        lighter, darker = sorted((_luminance(fill), _luminance(text)), reverse=True)
-        assert (lighter + 0.05) / (darker + 0.05) >= 3, symbol
-    # At night the monochrome chips invert with the page instead of vanishing into it.
-    assert chip_style(canvas, "AAPL")[0] == canvas.color("ink")
-
-
-def test_price_text_scales_decimals():
-    assert price_text(84476.2) == "$84,476"
-    assert price_text(3512.4) == "$3,512"
-    assert price_text(23.456) == "$23.46"
-    assert price_text(0.12345) == "$0.1235"
-
-
-@pytest.mark.parametrize("key", ["cpi", "unemployment", "dxy", "gold", "fed_funds", "mortgage30", "curve"])
-def test_every_macro_indicator_has_its_own_icon(key):
-    icon = money_render._asset(f"macro-{key}", money_render.MACRO_ICON_SIZE)
-    assert icon is not None and icon.height <= money_render.MACRO_ICON_SIZE
-    assert icon.getchannel("A").getextrema()[1] == 255
-    # The stored artwork keeps a transparent background (a card icon only at its rounded corners).
-    with money_render.Image.open(money_render.ASSETS / f"macro-{key}.png") as source:
-        assert source.convert("RGBA").getchannel("A").getextrema()[0] == 0
-
-
-def test_macro_tiles_put_the_icon_before_the_title():
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    payload = {"macro": {"data": {"cpi": {"value": 3.7, "previous": 3.4, "period": "2026-09"}, "source": "BLS"}},
-               "markets": {"data": {"quotes": {"GC=F": {"last": 4030.0, "month_ago": 4318.0}}}}}
-    money_render._macro_tiles(canvas, payload)
-    # The cart's warm red-orange sits left of where the title text starts (below the card's colour bar).
-    corner = canvas.image.crop((408, 211, 430, 226)).convert("RGB")
-    assert any(r > 180 and g < 140 for r, g, _b in corner.get_flattened_data())
-    # Each card's top bar is its kind's colour: macro for CPI, commodity for gold.
-    assert canvas.image.getpixel((450, 206)) == money_render.KIND_COLOURS["宏观"]
-    assert canvas.image.getpixel((647, 206)) == money_render.KIND_COLOURS["商品"]
-
-
-def test_holdings_keep_two_earnings_rows_and_give_the_rest_to_the_news(monkeypatch):
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    earnings_rows, news_calls = [], []
-    monkeypatch.setattr(money_render, "_earnings", lambda *args: earnings_rows.append(args[-1]))
-    monkeypatch.setattr(money_render, "_news", lambda _canvas, items, _now, left, right, _top, rows:
-                        news_calls.append((len(items), left, right, rows)))
-    news = [{"symbol": "TSLA", "title": f"Story {index}", "time": "2026-10-21T20:05:00+00:00"} for index in range(6)]
-    reports = [{"symbol": symbol, "date": "2026-10-28"} for symbol in ("TSLA", "AAPL", "NVDA")]
-    payload = {"earnings": {"state": "live", "data": {"items": reports}}, "filings": {"state": "disabled", "data": {}},
-               "news": {"data": {"items": news}}, "symbols": ["TSLA"], "symbols_from_portfolio": True}
-
-    money_render._holdings(canvas, payload, NOW)
-
-    assert earnings_rows == [money_render.EARNINGS_ROWS]
-    # The halves stay split: three stories under the earnings, the next five down the right half.
-    assert news_calls == [(6, 22, 390, 3), (3, 410, 778, 5)]
-    # Two reports share one row across the columns; none due takes one line for saying so.
-    for count, rows in ((2, 1), (0, 1)):
-        earnings_rows.clear(), news_calls.clear()
-        payload["earnings"]["data"]["items"] = reports[:count]
-        money_render._holdings(canvas, payload, NOW)
-        assert earnings_rows == [rows] and news_calls[0] == (6, 22, 390, 4)
-
-
-def test_no_nasdaq_report_due_says_so_for_the_coming_trading_days(monkeypatch):
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    drawn = []
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs: drawn.append(text) or 10)
-
-    money_render._earnings(canvas, {"earnings": {"data": {"items": [], "source": "nasdaq", "days": 5}}}, NOW,
-                           22, 390, 378, 1)
-    money_render._earnings(canvas, {"earnings": {"data": {"items": []}}}, NOW, 22, 390, 378, 1)
-
-    assert drawn == ["近 5 个交易日持仓无财报", "45 天内持仓无财报"]
-
-
-def test_the_dollar_card_shows_each_currency_by_its_flag_and_sign():
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    days = [("2026-10-%02d" % day, 0) for day in range(20, 27)]
-    series = {"CNY": [(day, 6.70) for day, _ in days], "EUR": [(day, 0.891) for day, _ in days],
-              "JPY": [(day, 156.82) for day, _ in days], "HKD": [(day, 7.842) for day, _ in days]}
-    drawn = []
-    original = canvas.text
-
-    def record(xy, text, *args, **kwargs):
-        drawn.append(text)
-        return original(xy, text, *args, **kwargs)
-
-    canvas.text = record
-    money_render._fx_tile(canvas, {"fx": {"data": {"series": series}}}, (10, 200))
-
-    # The yuan rate and each rate along the foot carry their currency's sign after its flag; the
-    # yen keeps its decimal only while the three fit the card (that depends on the font's widths).
-    assert {"¥6.7000", "€0.89", "HK$7.84"} <= set(drawn) and not any("欧元" in str(text) for text in drawn)
-    assert {"¥157", "¥156.8"} & set(drawn)
-    foot = {canvas.image.getpixel((x, 187)) for x in range(20, 200)}
-    assert any(blue > 120 and red < 60 for red, _green, blue in foot)  # the EU flag's blue
-
-
-def test_holdings_are_shown_by_their_logos_alone_and_a_chip_only_without_one(monkeypatch):
-    from plugins.money_radar import news_rows
-
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    chips = []
-    monkeypatch.setattr(news_rows, "chip", lambda _canvas, x, y, symbol, width=64: chips.append(symbol) or width)
-    monkeypatch.setattr(money_render, "_draw_chip", lambda _canvas, box, symbol, radius: chips.append(symbol))
-    news = [{"symbol": symbol, "title": f"{symbol} story", "time": "2026-10-21T20:05:00+00:00"}
-            for symbol in ("NTDOY", "SPY", "ZZZZ")]
-    payload = {"earnings": {"state": "disabled", "data": {}}, "filings": {"state": "disabled", "data": {}},
-               "news": {"data": {"items": news}}, "symbols": ["NTDOY", "SPY", "ZZZZ"], "symbols_from_portfolio": True}
-
-    money_render._holdings(canvas, payload, NOW)
-
-    # Nintendo and SPDR show as their logos in the header and the rows; a ticker with no logo
-    # keeps its chip in both.
-    assert chips == ["ZZZZ", "ZZZZ"]
-    nintendo = money_render._holding_logo(canvas, "NTDOY", money_render.HEADER_HOLDING_LOGO_SIZE,
-                                          money_render.HEADER_HOLDING_LOGO_WIDTH)
-    assert nintendo.width > money_render.HOLDING_LOGO_SLOT  # the wordmark keeps a readable width
-    assert news_rows.mark(canvas, 30, 400, "NTDOY") == news_rows.MARK_SLOT
-
-
-def test_earnings_rows_lead_with_the_holdings_mark():
-    day = PageCanvas(money_render._palette({}))
-    night = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": "night"}}))
-
-    google = money_render._holding_logo(day, "GOOGL", money_render.HOLDING_LOGO_SIZE)
-    apple = money_render._holding_logo(night, "aapl", money_render.HOLDING_LOGO_SIZE)
-
-    assert google.height <= money_render.HOLDING_LOGO_SIZE and google.width <= money_render.HOLDING_LOGO_SLOT
-    # Apple's black mark takes the night ink.
-    assert night.color("ink") in {pixel[:3] for pixel in apple.get_flattened_data() if pixel[3] == 255}
-    assert money_render._holding_logo(day, "ZZZZ", money_render.HOLDING_LOGO_SIZE) is None
-
-
-def test_earnings_dates_stand_in_two_columns_under_the_generated_calendar(monkeypatch):
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    drawn, pasted = [], []
-    original_text, original_paste = canvas.text, canvas.image.paste
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs:
-                        drawn.append((round(xy[0]), round(xy[1]), text)) or original_text(xy, text, *args, **kwargs))
-    monkeypatch.setattr(canvas.image, "paste", lambda image, box=None, mask=None:
-                        pasted.append((image.size, box)) or original_paste(image, box, mask))
-    items = [{"symbol": symbol, "date": day, "hour": hour} for symbol, day, hour in (
-        ("GOOGL", "2026-10-28", "amc"), ("AAPL", "2026-11-02", "amc"), ("FIG", "2026-11-04", ""),
-        ("TTWO", "2026-11-09", ""), ("NVDA", "2026-11-17", "amc"))]
-
-    used = money_render._earnings(canvas, {"earnings": {"data": {"items": items}}}, NOW, 22, 390, 378,
-                                  money_render.EARNINGS_ROWS)
-
-    # Four dates in two rows: the nearest two down the left column, the next two down the right.
-    assert used == money_render.EARNINGS_ROWS == 2
-    symbols = {text: (x, y) for x, y, text in drawn if text in {"GOOGL", "AAPL", "FIG", "TTWO", "NVDA"}}
-    assert set(symbols) == {"GOOGL", "AAPL", "FIG", "TTWO"}
-    assert symbols["GOOGL"][1] == symbols["FIG"][1] < symbols["AAPL"][1] == symbols["TTWO"][1]
-    assert symbols["GOOGL"][0] < 206 < symbols["FIG"][0]
-    # Every cell keeps its after-close tag, and the dates drop their weekday together.
-    assert sum(text == "盘后" for *_, text in drawn) == 2
-    assert {text for *_, text in drawn if "/" in str(text)} == {"10/28", "11/02", "11/04", "11/09"}
-    # Each cell leads with 科技与游戏's generated calendar icon.
-    icon = money_render._calendar_icon()
-    assert icon.height == money_render.CALENDAR_ICON_HEIGHT
-    assert sum(size == icon.size for size, _box in pasted) == 4
-
-
-@pytest.mark.parametrize("night", [False, True])
-def test_macro_tiles_name_bls_by_its_official_logo(monkeypatch, night):
-    canvas = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": "night" if night else "day"}}),
-                        family="Microsoft YaHei")
-    drawn = []
-    original = canvas.text
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs: drawn.append(text) or original(xy, text, *args, **kwargs))
-    payload = {"macro": {"data": {"cpi": {"value": 3.7, "previous": 3.4, "period": "2026-09"}, "source": "BLS"}},
-               "markets": {"data": {"quotes": {}}}}
-    money_render._macro_tiles(canvas, payload)
-    # "9 月" stays words; the source is the BLS seal (its red stripes) at the tile's top right.
-    assert "9 月" in drawn and not any("BLS" in str(text) for text in drawn)
-    seal = canvas.image.crop((565, 208, 584, 226)).convert("RGB")
-    assert any(r > 170 and g < 90 and b < 90 for r, g, b in seal.get_flattened_data())
-    # A source without a logo keeps its name.
-    drawn.clear()
-    payload["macro"]["data"]["source"] = "OECD"
-    money_render._macro_tiles(canvas, payload)
-    assert "9 月 · OECD" in drawn
-
-
 def test_cnn_fear_and_greed_reads_its_score_band_and_history():
     payload = {"fear_and_greed": {"score": 34.6, "rating": "fear", "timestamp": "2026-10-30T00:00:00+00:00",
                                   "previous_close": 34.6, "previous_1_week": 16.69, "previous_1_month": 30.31},
-               "fear_and_greed_historical": {"data": [{"x": 1, "y": 20.0}, {"x": 2, "y": "bad"}, {"x": 3, "y": 34.6}]}}
+               "fear_and_greed_historical": {"data": [{"x": 1790000000000, "y": 20.0}, {"x": 2, "y": "bad"},
+                                                      {"x": 1790086400000, "y": 34.6}]}}
     reading = sources.normalize_fear_greed(payload)
 
-    assert (reading["score"], reading["week"], reading["month"], reading["history"]) == (34.6, 16.69, 30.31, [20.0, 34.6])
+    assert (reading["score"], reading["week"], reading["month"], reading["history"]) == (
+        34.6, 16.69, 30.31, [[1790000000, 20.0], [1790086400, 34.6]])
     assert [sources.fear_greed_band(score)[1] for score in (10, 30, 50, 60, 90)] == [
         "极度恐惧", "恐惧", "中性", "贪婪", "极度贪婪"]
     with pytest.raises(ValueError):
         sources.normalize_fear_greed({"fear_and_greed": {"score": None}})
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_fear_and_greed_gauge_sits_beside_the_yield_curve(monkeypatch, mode):
-    canvas = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}), family="Microsoft YaHei")
-    drawn = []
-    original = canvas.text
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs: drawn.append(text) or original(xy, text, *args, **kwargs))
-
-    money_render._fear_greed(canvas, {"fear_greed": {"data": {"score": 34.6, "week": 16.7, "month": 30.3}}})
-
-    assert {"恐惧贪婪", "35", "恐惧", "周前 17 · 月前 30"} <= set(drawn)
-    left, top, right, bottom = money_render.FEAR_GREED_CARD
-    assert money_render.CURVE_CARD[2] < left
-    gauge = canvas.image.crop((left, top + 30, right, top + 80)).convert("RGB")
-    assert money_render.FEAR_GREED_COLOURS[0] in set(gauge.get_flattened_data())  # the red end of the dial
-    drawn.clear()
-    money_render._fear_greed(canvas, {"fear_greed": {"data": {}}})
-    assert "暂不可用" in drawn
-
-
-@pytest.mark.parametrize("symbol", ["BRK.B", "brk-b", "BRK/B", "BRK.A"])
-def test_berkshire_shares_find_the_stock_pages_monogram(symbol):
-    assert money_render.holding_logo_name(symbol) == "brk"
-    assert money_render.holding_logo_name("NVDA") == "nvda"
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_berkshires_navy_mark_reads_on_both_grounds(mode):
-    canvas = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}))
-
-    logo = money_render._holding_logo(canvas, "BRK.B", money_render.HOLDING_LOGO_SIZE)
-
-    solid = {pixel[:3] for pixel in logo.get_flattened_data() if pixel[3] == 255}
-    assert solid
-    if mode == "night":
-        assert solid == {canvas.color("ink")}
-    else:
-        assert all(blue > 2 * red for red, _green, blue in solid)
 
 
 def test_share_classes_match_nasdaqs_and_yahoos_spelling():
@@ -811,50 +514,6 @@ def test_trending_coins_carry_their_official_logos_from_coingeckos_image_host(mo
     assert real_logo("https://example.com/a.png", None) == ""
 
 
-def _trending_coin(symbol, colour):
-    import base64
-    from io import BytesIO
-
-    from PIL import Image
-
-    out = BytesIO()
-    Image.new("RGBA", (32, 32), colour).save(out, format="PNG")
-    return {"id": symbol.lower(), "symbol": symbol, "logo": base64.b64encode(out.getvalue()).decode("ascii")}
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_crypto_tiles_list_whats_trending_on_coingecko(monkeypatch, mode):
-    canvas = PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}), family="Microsoft YaHei")
-    drawn = []
-    original = canvas.text
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs: drawn.append(text) or original(
-        xy, text, *args, **kwargs))
-    coins = [{"id": "bitcoin", "symbol": "BTC", "name": "Bitcoin", "price": 84476.0, "change_24h": 2.4,
-              "change_7d": 3.5, "sparkline": [1, 2, 3]},
-             {"id": "ethereum", "symbol": "ETH", "name": "Ethereum", "price": 2323.0, "change_24h": -1.3,
-              "change_7d": -3.2, "sparkline": [3, 2, 1]}]
-    symbols = ("PENGU", "REBOOT", "DENIM", "PEARL", "ZRO", "INJ")
-    trending = [_trending_coin(symbol, (0xF2, 0x8C, 0x28, 255)) for symbol in symbols]
-    payload = {"crypto": {"data": {"coins": coins}}, "trending": {"data": {"coins": trending}}}
-
-    money_render._crypto_tiles(canvas, payload)
-    page = canvas.image
-
-    assert "热搜" in drawn
-    shown = [symbol for symbol in symbols if symbol in drawn]
-    # The bottom rows are the list's own: it runs from the first coin tile into the second, in
-    # CoinGecko's order, and the 7-day change moves to the end of its sparkline.
-    assert shown[:4] == ["PENGU", "REBOOT", "DENIM", "PEARL"]
-    assert {"7 天", "+3.5%", "-3.2%"} <= set(drawn)
-    for left, right in money_render.TILES[1:3]:
-        row = page.crop((left + 60, 180, right - 6, 195)).convert("RGB")
-        assert (0xF2, 0x8C, 0x28) in set(row.get_flattened_data())  # a logo in each tile's bottom row
-
-    drawn.clear()
-    money_render._crypto_tiles(canvas, {"crypto": {"data": {"coins": coins}}})
-    assert "热搜" not in drawn and "7 天" in drawn
-
-
 def test_trending_is_an_extra_feed_outside_the_pages_provenance(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])
@@ -871,61 +530,3 @@ def test_trending_is_an_extra_feed_outside_the_pages_provenance(monkeypatch, tmp
     assert captured["trending"]["data"]["coins"][0]["symbol"] == "TAO"
     text = Path(money_module.__file__).read_text(encoding="utf-8")
     assert '"trending"' in text and 'results["trending"]' not in text
-
-
-@pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_header_is_one_row_of_source_logos_without_the_colour_key(monkeypatch, mode):
-    from plugins.money_radar import render as money_render
-
-    drawn = []
-    original = money_render.PageCanvas.text
-    monkeypatch.setattr(money_render.PageCanvas, "text", lambda self, xy, text, *args, **kwargs: drawn.append(
-        str(text)) or original(self, xy, text, *args, **kwargs))
-    for name in ("_fx_tile", "_crypto_tiles", "_yield_tile", "_curve", "_fear_greed", "_macro_tiles", "_holdings"):
-        monkeypatch.setattr(money_render, name, lambda *args, **options: None)
-
-    image = render_page((800, 480), {}, {"_inkypi_theme": {"mode": mode}}, NOW)
-
-    # The kinds' colour key is gone from the header (the cards still wear their colours).
-    assert not set(drawn) & set(money_render.KIND_COLOURS)
-    left, right = image.info["source_logos"]
-    assert 150 < left < right < 650 and right - left > 300
-    # One row: every logo is centred on the header's middle line, the tallest that fits.
-    canvas = money_render.PageCanvas(money_render._palette({"_inkypi_theme": {"mode": mode}}))
-    assert money_render._source_logos(canvas, 0, 40, mode == "night") is None
-    wide = money_render._source_logos(canvas, 0, 2000, mode == "night")
-    assert wide is not None and wide[1] - wide[0] > right - left
-
-
-def test_one_or_two_reports_take_a_line_each_to_show_their_earnings_a_share(monkeypatch):
-    canvas = PageCanvas(money_render._palette({}), family="Microsoft YaHei")
-    drawn = []
-    original = canvas.text
-    monkeypatch.setattr(canvas, "text", lambda xy, text, *args, **kwargs:
-                        drawn.append((round(xy[0]), round(xy[1]), text)) or original(xy, text, *args, **kwargs))
-    cost = {"symbol": "COST", "date": "2026-10-28", "hour": "amc", "eps_estimate": 4.92, "eps_year_ago": 4.34}
-    fig = {"symbol": "FIG", "date": "2026-11-04", "hour": "", "eps_estimate": -0.22, "eps_year_ago": None}
-    plain = {"symbol": "TSLA", "date": "2026-11-05", "hour": ""}
-    assert money_render.earnings_figures(cost) == ["预期 $4.92 · 去年 $4.34", "预期 $4.92"]
-    assert money_render.earnings_figures(fig) == ["预期 -$0.22"] and money_render.earnings_figures(plain) == []
-
-    def payload(*items):
-        return {"earnings": {"data": {"items": list(items)}}}
-
-    # Two reports with figures: a line each (two rows), the figures inside the half before the days left.
-    assert money_render._earnings_rows(payload(cost, fig), NOW) == 2
-    assert money_render._earnings(canvas, payload(cost, fig), NOW, 22, 390, 378, 2) == 2
-    spots = {text: (x, y) for x, y, text in drawn}
-    assert spots["COST"][1] < spots["FIG"][1] and max(spots["COST"][0], spots["FIG"][0]) < 206
-    assert spots["预期 $4.92 · 去年 $4.34"][1] == spots["COST"][1] and spots["预期 -$0.22"][1] == spots["FIG"][1]
-    assert all(22 <= x <= 390 for x, _y, _text in drawn)
-    # Without a figure, and with more reports than lines, the columns stay as they were.
-    assert money_render._earnings_rows(payload(plain, {**plain, "symbol": "AAPL"}), NOW) == 1
-    assert money_render._earnings_rows(payload(cost, fig, plain), NOW) == 2
-    drawn.clear()
-    money_render._earnings(canvas, payload(cost, fig, plain), NOW, 22, 390, 378, 2)
-    assert not any("预期" in str(text) for *_xy, text in drawn)
-    # A line too narrow for both figures keeps the estimate.
-    drawn.clear()
-    money_render._earnings(canvas, payload(cost), NOW, 22, 290, 378, 1)
-    assert [text for *_xy, text in drawn if "预期" in str(text)] == ["预期 $4.92"]

@@ -1,4 +1,4 @@
-"""万象速览's sources: twelve small keyless feeds, each fetched and cached on its own.
+"""万象速览's sources: small keyless feeds, each fetched and cached on its own.
 
 - 一言 (v1.hitokoto.cn, category i): a line of classical poetry, its work and poet.
 - NetEase Cloud Music's soaring, new, original and hot charts: each chart's top three songs with their
@@ -8,13 +8,10 @@
 - Douban's mobile collections (m.douban.com/rexxar): films now showing in Chinese cinemas and the
   American series people are watching, with their Douban ratings and posters (the 270 px copies,
   about 17 KB each). Douban and its image CDN answer only with its own mobile page as the Referer.
-- Headlines from DW 中文 (rss.dw.com), 纽约时报中文网 (cn.nytimes.com) and 少数派 (sspai.com).
-- EIA's weekly California retail prices (the dnav table page, 19 KB): regular gasoline's last six
-  weeks. EIA's keyless download of the series is an Excel file; this page is the same series as HTML.
+- Headlines from DW 中文 (rss.dw.com), 纽约时报中文网 (cn.nytimes.com) and 少数派 (sspai.com), and the
+  picture of each one's latest story: the Times' feed carries it, the others' article page names it.
 - ESA/Webb's and ESA/Hubble's pictures of the month (their listing pages, each picture's 700 px copy).
-- Fiscal Data's Debt to the Penny: the total public debt outstanding on its last two record days.
-- Alternative.me's crypto Fear & Greed Index over the last seven days.
-- NYT Games' Wordle answer for yesterday, never today's.
+- NYT Games' Wordle answer for yesterday, never today's, and today's xkcd.
 
 Every fetcher returns a small normalised dict and raises on anything it cannot read, so a failing
 provider only loses its own card. The live sun (SDO) is a picture, fetched by the plugin.
@@ -27,7 +24,7 @@ import html
 import logging
 import re
 import unicodedata
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -63,20 +60,18 @@ DOUBAN_IMAGE_HOST = re.compile(r"^img\d+\.doubanio\.com$")
 DOUBAN_POSTER_SIZE = "s_ratio_poster"
 NEWS_FEEDS = {"dw": "https://rss.dw.com/rdf/rss-chi-all", "nyt": "https://cn.nytimes.com/rss/",
               "sspai": "https://sspai.com/feed"}
-EIA_CALIFORNIA = "https://www.eia.gov/dnav/pet/pet_pri_gnd_dcus_sca_w.htm"
-# California regular gasoline, dollars per gallon including taxes, weekly.
-EIA_SERIES = "EMM_EPMR_PTE_SCA_DPG"
+# A story's page names its picture within its first 48 KB (DW's at 11 KB, 少数派's at 5 KB).
+ARTICLE_HOSTS = ("www.dw.com", "cn.nytimes.com", "sspai.com")
+ARTICLE_HEAD_BYTES = 48 * 1024
+NEWS_IMAGE_HOST = re.compile(r"^(static\.dw\.com|static01\.nyt\.com|(?:cdn|cdnfile|rssfile)\.sspai\.com)$")
+# 少数派's image host scales its originals (some run to several MB) on request.
+SSPAI_IMAGE_SIZE = "imageMogr2/auto-orient/thumbnail/640x/format/jpg"
 # The Picture of the Month pages (10-17 KB). Their RSS feeds went stale on 2026-11-02 (Webb's
 # listed nothing, Hubble's served its 2025 Picture of the Week), the pages did not.
 SPACE_PAGES = {"webb": "https://esawebb.org/images/potm/", "hubble": "https://esahubble.org/images/potm/"}
 SPACE_IMAGE_HOSTS = ("cdn.esawebb.org", "cdn.esahubble.org")
 # Each picture's 700 px copy (80-140 KB), a fifth of its 1280 px "screen" copy.
 SPACE_IMAGE_SIZE = "thumb700x"
-DEBT = ("https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od/debt_to_penny"
-        "?sort=-record_date&page%5Bsize%5D=2")
-FEAR_GREED = "https://api.alternative.me/fng/?limit=7"
-FEAR_GREED_NAMES = {"extreme fear": "极度恐惧", "fear": "恐惧", "neutral": "中性", "greed": "贪婪",
-                    "extreme greed": "极度贪婪"}
 WORDLE = "https://www.nytimes.com/svc/wordle/v2/{day}.json"
 SUN = "https://sdo.gsfc.nasa.gov/assets/img/latest/latest_512_0193.jpg"
 SUN_HOST = "sdo.gsfc.nasa.gov"
@@ -86,7 +81,6 @@ NEWS_ITEMS = 6
 MEDIA_ITEMS = 6
 SPACE_ITEMS = 3
 TRACKS = 3
-GAS_PRICE_RANGE = (1.0, 15.0)
 
 
 def local_now(now=None, zone=PACIFIC):
@@ -102,6 +96,9 @@ def device_zone(name):
         return PACIFIC
 
 
+_WRITTEN_ZHU = re.compile("(?<=[显顯卓昭名土原专專编編译譯巨])著|著(?=[名作称稱述者录錄])")
+
+
 def simplified(text):
     """``text`` in Simplified Chinese, one line, without invisible format marks (a stray U+200E)."""
     value = html.unescape(str(text or ""))
@@ -109,7 +106,9 @@ def simplified(text):
     value = " ".join(value.split())
     for traditional, replacement in TRADITIONAL_PHRASE_REPLACEMENTS:
         value = value.replace(traditional, replacement)
-    return value.translate(TRADITIONAL_TO_SIMPLIFIED)
+    # 著 is 着 only as the particle ("看著"); in 显著, 著名 and their like it is the simplified word already.
+    parts = _WRITTEN_ZHU.split(value)
+    return "著".join(part.translate(TRADITIONAL_TO_SIMPLIFIED) for part in parts)
 
 
 def _clean(text, limit):
@@ -344,6 +343,43 @@ def _entry_time(entry):
     return datetime.fromtimestamp(calendar.timegm(stamp), timezone.utc).isoformat() if stamp else ""
 
 
+_INLINE_IMAGE = re.compile(r"<img\b[^>]*\bsrc=[\"']([^\"']+)[\"']", re.I)
+_PAGE_IMAGE = re.compile(r"<meta\b(?=[^>]*\bproperty=[\"']og:image[\"'])[^>]*\bcontent=[\"']([^\"']+)[\"']", re.I)
+
+
+def safe_news_image(value):
+    parts = urlsplit(str(value or ""))
+    return value if parts.scheme == "https" and NEWS_IMAGE_HOST.fullmatch(parts.netloc or "") else None
+
+
+def news_image(value):
+    """A story's picture on its outlet's own image host, at a size the page needs; None for any other."""
+    url = safe_news_image(html.unescape(str(value or "").strip()))
+    if url and urlsplit(url).netloc.endswith("sspai.com"):
+        url = f"{url.split('?')[0]}?{SSPAI_IMAGE_SIZE}"
+    return url
+
+
+def _article_link(value):
+    parts = urlsplit(str(value or ""))
+    return parts.scheme == "https" and parts.netloc in ARTICLE_HOSTS
+
+
+def fetch_article_picture(link, context):
+    """{"image": the picture a story's own page names, or None when it names none}."""
+    if not _article_link(link):
+        raise ValueError("not a known outlet's story")
+    context.raise_if_cancelled()
+    page = get_http_client().request_text_head("GET", link, max_bytes=ARTICLE_HEAD_BYTES, timeout=REQUEST_TIMEOUT,
+                                               context=context, headers={"User-Agent": USER_AGENT}).data
+    found = _PAGE_IMAGE.search(str(page or ""))
+    return {"image": news_image(found.group(1)) if found else None}
+
+
+def valid_article_picture(data):
+    return isinstance(data, dict) and "image" in data and (data["image"] is None or bool(safe_news_image(data["image"])))
+
+
 def normalize_news(content):
     feed = feedparser.parse(content)
     items, seen = [], set()
@@ -352,7 +388,10 @@ def normalize_news(content):
         if not title or title in seen:
             continue
         seen.add(title)
-        items.append({"title": title, "time": _entry_time(entry)})
+        link = str(entry.get("link") or "")
+        found = _INLINE_IMAGE.search(str(entry.get("summary") or ""))
+        items.append({"title": title, "time": _entry_time(entry), "link": link if _article_link(link) else "",
+                      "image": news_image(found.group(1)) if found else None})
     if not items:
         raise ValueError("feed returned no headlines")
     items.sort(key=lambda item: item["time"], reverse=True)
@@ -376,37 +415,7 @@ def fetch_news(name, context):
     return normalize_news(content)
 
 
-# --- EIA California gasoline -------------------------------------------------------------------
-
-_WEEK = re.compile(r'<th[^>]*class="Series5"[^>]*>\s*(\d{2})/(\d{2})/(\d{2})\s*</th>', re.I)
-_CELL = re.compile(r'<td[^>]*class="(?:DataB|Current2|Data)"[^>]*>\s*([^<]*?)\s*</td>', re.I)
-
-
-def normalize_gas(page):
-    """California regular gasoline's weeks on EIA's table page, oldest first: [{"week", "price"}]."""
-    weeks = [date(2000 + int(year), int(month), int(day)).isoformat() for month, day, year in _WEEK.findall(page or "")]
-    row = next((chunk for chunk in re.split(r'<tr[^>]*class="DataRow"[^>]*>', page or "", flags=re.I)
-                if re.search(rf"s={EIA_SERIES}(?:&|&amp;)", chunk)), None)
-    if row is None or not weeks:
-        raise ValueError("EIA page has no California regular gasoline row")
-    # The row's figures run up to its history link (its stub holds a nested table of its own).
-    prices = [_number(cell) for cell in _CELL.findall(re.split(r'class="DataHist"', row, flags=re.I)[0])]
-    series = [{"week": week, "price": round(price, 3)} for week, price in zip(weeks, prices)
-              if price is not None and GAS_PRICE_RANGE[0] < price < GAS_PRICE_RANGE[1]]
-    if len(series) < 2:
-        raise ValueError("EIA page has too few California prices")
-    return {"weeks": series}
-
-
-def fetch_gas(context):
-    return normalize_gas(_get(EIA_CALIFORNIA, context, kind="text", max_bytes=JSON_MAX_BYTES))
-
-
-def valid_gas(data):
-    return isinstance(data, dict) and len(data.get("weeks") or []) >= 2
-
-
-# --- ESA/Webb and ESA/Hubble ---------------------------------------------------------------------
+# --- pictures of the month ----------------------------------------------------------------------------
 
 def safe_space_image(value):
     url = str(value or "").strip()
@@ -459,60 +468,6 @@ def space_pick(webb, hubble, today):
         if found[name]:
             return name, found[name]
     return None, None
-
-
-# --- Debt to the Penny ---------------------------------------------------------------------------
-
-def normalize_debt(payload):
-    rows = [row for row in (payload or {}).get("data") or [] if isinstance(row, dict)]
-    readings = []
-    for row in rows:
-        total = _number(row.get("tot_pub_debt_out_amt"))
-        if total and row.get("record_date"):
-            readings.append({"date": str(row["record_date"])[:10], "total": total,
-                             "public": _number(row.get("debt_held_public_amt")),
-                             "intragov": _number(row.get("intragov_hold_amt"))})
-    if not readings:
-        raise ValueError("Fiscal Data returned no debt total")
-    readings.sort(key=lambda reading: reading["date"], reverse=True)
-    latest = readings[0]
-    previous = readings[1] if len(readings) > 1 else None
-    return {**latest, "previous_total": previous["total"] if previous else None,
-            "previous_date": previous["date"] if previous else None}
-
-
-def fetch_debt(context):
-    return normalize_debt(_get(DEBT, context))
-
-
-def valid_debt(data):
-    return isinstance(data, dict) and bool(data.get("total"))
-
-
-# --- Fear & Greed -------------------------------------------------------------------------------
-
-def normalize_fear_greed(payload):
-    days = []
-    for row in (payload or {}).get("data") or []:
-        value = _number((row or {}).get("value"))
-        stamp = _number((row or {}).get("timestamp"))
-        if value is None or not 0 <= value <= 100 or stamp is None:
-            continue
-        label = str(row.get("value_classification") or "").strip().lower()
-        days.append({"value": int(round(value)), "name": FEAR_GREED_NAMES.get(label, ""),
-                     "day": datetime.fromtimestamp(stamp, timezone.utc).date().isoformat()})
-    if not days:
-        raise ValueError("Alternative.me returned no index")
-    days.sort(key=lambda day: day["day"], reverse=True)
-    return {"days": days[:7]}
-
-
-def fetch_fear_greed(context):
-    return normalize_fear_greed(_get(FEAR_GREED, context))
-
-
-def valid_fear_greed(data):
-    return isinstance(data, dict) and bool(data.get("days"))
 
 
 # --- Wordle -----------------------------------------------------------------------------------------

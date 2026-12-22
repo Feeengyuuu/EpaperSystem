@@ -1,0 +1,131 @@
+{
+ "source": "Tabler Icons 3.52.0 (https://tabler.io/icons), outline set, from https://cdn.jsdelivr.net/npm/@tabler/icons@3.52.0/icons/outline/",
+ "licence": "MIT, TABLER-LICENSE.txt",
+ "rendered": "PyMuPDF, stroke 2.25 on the 24-unit grid, white on transparent, 96 px",
+ "icons": {
+  "activity": {
+   "svg_sha256": "73df47b691a55224346158f5b4c791fa699de2fd91ff225508a0db27a6b63010",
+   "sha256": "b4d1b68fbf18801102bbbe21ce3c4db6186e0638f21b8f3537bf40bb276cd983"
+  },
+  "brain": {
+   "svg_sha256": "865a8acb8e424a7724e42dedd48c73398d197d9b9742cd982227f1c2a40bb7b5",
+   "sha256": "42211ee46879ae7f690af311f985e3258d99bfb627a79263e915c2c2f06e2033"
+  },
+  "briefcase": {
+   "svg_sha256": "8a19072f902ab86d006c58fa89b7a7e2b4a0c14b10f43da293065e543241b024",
+   "sha256": "89ea704982f93c5531119a4ffc016bb9ce27c502062955f9a41b872f0f0d52e4"
+  },
+  "building-bank": {
+   "svg_sha256": "e1e0562364007ab878d2293bd51e7371c9a1f79cee1b3d2cc10f3114b912149b",
+   "sha256": "aad1e3a205a738420894b827f64d7e0594a34980f81fc9cfacd758114c68a2c2"
+  },
+  "calendar-event": {
+   "svg_sha256": "6c850db40540ec777a7b7b02903926a54d8edfaba08386c11f258a58f1472f7d",
+   "sha256": "7717dca06c267d35d5ab1b4474b5148abe189c9686f4d830e0f309777377e522"
+  },
+  "cash": {
+   "svg_sha256": "9876dbe13c0d866d8314f9c4bca04866bd09bdfc25de35eac8f9ef89da142838",
+   "sha256": "804b1848b51682d5dd0c27af0a142fc5463fbc04ed4c9793ee811dcc7bb7cb0e"
+  },
+  "chart-line": {
+   "svg_sha256": "55d02e68e62f3fc5e2346fc7aef8a61da37e4022c2066e0f48dce028b3b8df7e",
+   "sha256": "39bb91132277a950b2e1fde7e9f6669bc7af115e5aefc1b1e165e9b5736e0677"
+  },
+  "chart-pie": {
+   "svg_sha256": "a244b5e6605e8815d91b9ef19f917378bec480708b0e942fef924e887833a356",
+   "sha256": "ba45b01c2d4f044d3aa148cb278266b0f64b62a807d2ed470d370118913ae5bb"
+  },
+  "clock": {
+   "svg_sha256": "bb93c8284b6da432fafa0c9d210df3d43e4cc3b537aaf85cb4a2351933cd43b1",
+   "sha256": "c15a546f3463bd0e5ac1d144ce789a6d4cda728cfdeee3c1b87b7c12fa39334b"
+  },
+  "coins": {
+   "svg_sha256": "83b890e4d6e41d9b72304b9f07bb5077034efe76a652e5ffca8f7f064ce5e51b",
+   "sha256": "9ae8e758d68bbf78cad980cfdfc7088fdbacbb52ea237d83bd13a248bb00dde6"
+  },
+  "cpu": {
+   "svg_sha256": "0d7f49173c8b2053c5299977925a6e908ac5bc0d67717e146df02c2f3f9787e7",
+   "sha256": "78ae8a5bc45b0a854995a06402568fbd7252831f68bd8c23b966eca4ed564fca"
+  },
+  "currency-bitcoin": {
+   "svg_sha256": "c58e216197f600c43a22d6dbf6913ef151c356e8c54aae6b6348bdad2f52e497",
+   "sha256": "9ae68d3de286139fe9d4a61b4153f130ce789d3e372a94a46c0a88ef4e379b12"
+  },
+  "flame": {
+   "svg_sha256": "79132f59cc962ad34e7cc863def86b8b1e425058dc80dd10dd231b2c02379b5e",
+   "sha256": "8bf325d79b3bea52959c9c62656996013573066b6faee4717ea70e172565bdbd"
+  },
+  "gauge": {
+   "svg_sha256": "37a907803ec36ca8e085352d12aa1155686a2fb51388bb57062417affd6844ee",
+   "sha256": "0a6341e1986335b4e9b0ce9de5666aeef6bf0dce3cc74fd5a6c17a515171636f"
+  },
+  "gift": {
+   "svg_sha256": "2d6e7bf8f1306d591082a4237f2540515fbad3f186c8468cfb73e92d67449482",
+   "sha256": "fcb0c18f9c52647aebbf05b4861ea308a4feae4f8ee24d6f1d814eb4052c19b8"
+  },
+  "heart-rate-monitor": {
+   "svg_sha256": "7b6d1c79a4733a184528bb0f7dc7db113379e3d5a2e9ad1965cbfdb248fcda5e",
+   "sha256": "ade669efd0c636b20cf4af16df00db03bcf3dd2a4d7bf5cdf10e58c4c8bf2ee2"
+  },
+  "home-dollar": {
+   "svg_sha256": "522e72aba2628f85d7715202af1d99c76ff7f861f5054f2a97f0e7f420e9fcce",
+   "sha256": "5a4cb2acecf415b6cd5b5321900a3e86795a49b40abd7e63bddc8334c6ee7532"
+  },
+  "message-2": {
+   "svg_sha256": "c17d3c91f77f51eaf9cf9174f724c6508fec8e7000cec32c3df8f57471fa8716",
+   "sha256": "c069318a6cbae2b6cb1ce2ee5182be9ec9609df3c68f252279b90bbf2d5ff9a7"
+  },
+  "message-circle": {
+   "svg_sha256": "5ceee2b67520bdeadbb44e53a6180859d6016ae21ec1ce4ae93a643f6ba2bf5c",
+   "sha256": "8b6f86a983e1ec5d8ed29d55664a2bd6ba6eb6668571726ee152da5b79c6b54c"
+  },
+  "moon-stars": {
+   "svg_sha256": "15b86404807ec8c05b18dcaf70fc2e143bb8281785906ee5857ed1f1ebbe22c7",
+   "sha256": "6fa82c8af99cff55fc513d4327f28fd16a7bc4b7ae1325bd582427a55a86e173"
+  },
+  "news": {
+   "svg_sha256": "192a019a944067a6b3b19fac189e9ccbe8fb74bef669715e32166556d9bddabd",
+   "sha256": "87a91fe3ee5df7d4a6538a9fcc20d65c0f7854ae9cc18e72552045b7695beb6b"
+  },
+  "receipt-tax": {
+   "svg_sha256": "6f3b1561c87811c3a3946b7459ed98eca20bd9b5fb5d0f4980faa53408bcc1b2",
+   "sha256": "048d316be61f1599631af4de5b5a2b67e7ef6b9a97032f35d40fbf6b628beab7"
+  },
+  "report-money": {
+   "svg_sha256": "0680ba5b2de2243386af5a085c4cee8d86f686a7d838b62d34a1f5157cee2157",
+   "sha256": "9b2576637f45c442a321e89ad1cc1d72c4c86782201fed9b87dc09d7484139fc"
+  },
+  "rocket": {
+   "svg_sha256": "fc760a34bb274135f13f698f2c5fa07becda6715194230fd38e978589e62d859",
+   "sha256": "01e53cd927e3f664d6cbdbfeea7875ed5192dce0ea27631ae1ea28441e9845d9"
+  },
+  "star": {
+   "svg_sha256": "9903f4359966f48225710d78088db8fdfbc30eb82596a4bb28bc49b56399465d",
+   "sha256": "c7424b887064776c88bd4eec0e9498c77a25fb623a51e5cc9d96c0469575b772"
+  },
+  "sun": {
+   "svg_sha256": "1753d34d4c09f4a0e32afbb417defeded055a88f8ac33963556570a53a76dfa9",
+   "sha256": "4246aa13cda776cc74ae091bc34049554d5ad8b023bda469630452f7d4803fec"
+  },
+  "sunrise": {
+   "svg_sha256": "d8a1d0fe1234c36e36a3c495140afd18492a839594333a4d6bbdd6ec4a89a37e",
+   "sha256": "afa734591898e311449969f05f92a681ee44a942ba064b9cf6f6876689121a2d"
+  },
+  "target-arrow": {
+   "svg_sha256": "10ce9252031adacbf2baff807dfb45e7bac1905491ca19ef810e3951311cca2b",
+   "sha256": "b9cfd32554d387ec47963ca54f28d837eb0e7e1cad560bac2cc5d7b9f30d070f"
+  },
+  "trending-up": {
+   "svg_sha256": "0ed25ee7f2fd35b3af937f3ab150257269dd7730f8fc39cfe11241410203487a",
+   "sha256": "806f3c8e1ae34e41a4c1985658d10155a6203c5ef360b6469e2aed71b2d8c8e4"
+  },
+  "wallet": {
+   "svg_sha256": "de5c729db96bd38c4b37ad65c4f0e8ed7bf4f45b70352736d0d544ac54b6d71e",
+   "sha256": "c6febe3ec06861fa8138f8f0551b250996628766b02b680dc6f08a2674dff2ce"
+  },
+  "world": {
+   "svg_sha256": "25fd225860a3fefe84a028c0dc88b9335c9fca1d8e4b72f5f441f2e9c81c4a68",
+   "sha256": "5ff6f0acaea0e4cc88a5800ad31cd42c453ac23a77f3902839a201ef745dc3e7"
+  }
+ }
+}

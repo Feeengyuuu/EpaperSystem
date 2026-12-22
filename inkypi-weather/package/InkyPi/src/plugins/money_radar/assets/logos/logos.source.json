@@ -110,6 +110,95 @@
         64
       ],
       "sha256": "7173cddac610e86ef9314f35ceef2611f540f71ab7c4e98c753f9d06695ef5bd"
+    },
+    "kalshi": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/Kalshi-logo-2026.svg/500px-Kalshi-logo-2026.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:Kalshi-logo-2026.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "aaab336c11ca83f686154ae6046cf545fa55389745e07467371c798bc08fc217",
+      "size": [
+        218,
+        64
+      ],
+      "sha256": "14dc636dacf929f5e3d6e58fe991b299c11d96b6e6e593702d07bbd41f38eec3"
+    },
+    "nber": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/2/2f/NBER_Logo.gif",
+      "page": "https://commons.wikimedia.org/wiki/File:NBER_Logo.gif",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "919dfbe70bb2b28876dccd98460f6e1c17e4c435db371bbf0ac1fec09c827792",
+      "processing": "the white ground cleared",
+      "size": [
+        48,
+        64
+      ],
+      "sha256": "07b9486cf7b8770aea500eba65dacb366e5a253da7f3f4a46923f547fae9d231"
+    },
+    "bea": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/e/ef/US-BureauOfEconomicAnalysis-Logo.svg/500px-US-BureauOfEconomicAnalysis-Logo.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:US-BureauOfEconomicAnalysis-Logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "b994a48c729dd25bf3f0f90abcb6fbcded70e0a9e3cfd62fac7be8bfb432280d",
+      "size": [
+        169,
+        64
+      ],
+      "sha256": "45e5cecb4011c37e8dcd4cd9072f56da1e2192dfa49cf30bcc88f4473f00b990"
+    },
+    "aaa": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/d/d4/American-Automobile-Association-Logo.svg/500px-American-Automobile-Association-Logo.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:American-Automobile-Association-Logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "abba92d403844ffe5a3e449f639485d7bf7a13f1be5ba75a44d28175c280f687",
+      "size": [
+        106,
+        64
+      ],
+      "sha256": "961d804bdce0142bc7ef94daa0a844c585cf1d1d5ab0e3f3c82c8247a0f7ad78"
+    },
+    "spdji": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/c4/S%26P_Dow_Jones_Indices_logo.svg/500px-S%26P_Dow_Jones_Indices_logo.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:S&P_Dow_Jones_Indices_logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "8daf4a02a0551112441d4c589b39cd326dd9b077344c1bb68d6d85b3d32eebc3",
+      "size": [
+        162,
+        64
+      ],
+      "sha256": "0e9b9bec3134abc5b13b96e54569c73f6f535b733549c78c80a0c6c9fbce8896"
+    },
+    "eia": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1f/Energy_Information_Administration_logo.svg/500px-Energy_Information_Administration_logo.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:Energy_Information_Administration_logo.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "5675b3a82c52547ab5f2831a545cc81cb1baaa5c76fe269c8626be57b4da4a00",
+      "size": [
+        87,
+        64
+      ],
+      "sha256": "98555c90040c0407c430e8b570c2e76805d52d98cd6b8fa93c509e87929b5101"
+    },
+    "treasury": {
+      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/cb/Seal_of_the_United_States_Department_of_the_Treasury.svg/500px-Seal_of_the_United_States_Department_of_the_Treasury.svg.png",
+      "page": "https://commons.wikimedia.org/wiki/File:Seal_of_the_United_States_Department_of_the_Treasury.svg",
+      "licence": "Public domain (Wikimedia Commons)",
+      "source_sha256": "0e08dab1fd727fb4e0c933f8b9b64a87305882753067c671967751bfb9a97550",
+      "size": [
+        64,
+        64
+      ],
+      "sha256": "17b607396b76551d0e4579f7488e86bc48ed2252aa6e252519fb3bc89fea645e"
+    },
+    "alternative_me": {
+      "source": "https://alternative.me/images/alternative-me-logo.png",
+      "page": "https://alternative.me/crypto/fear-and-greed-index/",
+      "licence": "Alternative.me's logo from its own site header, shown to name the source",
+      "source_sha256": "f2a1bd37a6d768ca7249bf503ce4530c6583b78fcb3762692a3b69c128835dc3",
+      "size": [
+        68,
+        64
+      ],
+      "sha256": "f4b115d07d919c02ca8cdc004a3361f9aa68ecf09bc9d484535fa7473ce8f60d"
     }
   }
 }

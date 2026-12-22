@@ -32,8 +32,9 @@ WRITTEN = datetime(2026, 11, 11, 21, 13, 34, tzinfo=timezone.utc)
 KEPT = {XKCD_FILE: {"schema": 2, "identity": {"kind": "xkcd"}, "fetched_at": WRITTEN.isoformat(), "data": COMIC},
         CHESS_FILE: {"schema": 2, "identity": {"kind": "chess"}, "fetched_at": WRITTEN.isoformat(), "data": CHESS}}
 NOW = datetime(2026, 11, 11, 13, 0, tzinfo=sources.PACIFIC)
-BELOW_HEADER = (0, render.BODY_TOP, 800, 480)
+BELOW_HEADER = (0, render.HEADER_RULE + 2, 800, 480)
 BLUE = (40, 90, 200)
+LABEL = "今日漫画 #3323"
 CHESS_WORDS = {"每日棋题", "白先", "黑先", CHESS["title"]}
 
 
@@ -48,8 +49,7 @@ def _off(*_args):
 def _plugin(monkeypatch, tmp_path, xkcd, wordle=_off):
     """The plugin with every feed off but xkcd (and Wordle, when it is given one)."""
     monkeypatch.setenv("DAILY_DIGEST_CACHE_DIR", str(tmp_path))
-    for name in ("fetch_poem", "fetch_gas", "fetch_debt", "fetch_fear_greed", "fetch_billboard", "fetch_news",
-                 "fetch_chart", "fetch_douban", "fetch_space"):
+    for name in ("fetch_poem", "fetch_billboard", "fetch_news", "fetch_chart", "fetch_douban", "fetch_space"):
         monkeypatch.setattr(sources, name, _off)
     monkeypatch.setattr(sources, "fetch_wordle", wordle)
     monkeypatch.setattr(sources, "fetch_xkcd", xkcd)
@@ -90,20 +90,17 @@ def _picture(size=(400, 500)):
 
 
 def _page(reading, hour, mode="day", wordle=True, picture=None, key="xkcd"):
-    """The page with its three 数字 tiles, Wordle unless told otherwise, and ``reading`` under ``key``."""
-    payload = {"debt": {"data": {"total": 3.9e13, "date": "2026-11-10"}},
-               "fear_greed": {"data": {"days": [{"value": 40, "name": "恐惧"}]}},
-               "gas": {"data": {"weeks": [{"week": "2026-11-02", "price": 4.6}, {"week": "2026-11-09", "price": 4.5}]}},
-               "wordle": {"data": {"day": "2026-11-10", "solution": "VIPER", "number": 1970}} if wordle else {},
+    """The page with a sun, Wordle unless told otherwise, and ``reading`` under ``key``."""
+    payload = {"wordle": {"data": {"day": "2026-11-10", "solution": "VIPER", "number": 1970}} if wordle else {},
                key: {"data": reading} if reading else {}}
-    images = {} if picture is None else {"xkcd": picture}
+    images = {"sun": Image.new("RGB", (320, 320), (200, 120, 30)), **({} if picture is None else {"xkcd": picture})}
     return render.render_page((800, 480), payload, {"_inkypi_theme": {"mode": mode}}, NOW.replace(hour=hour), images)
 
 
 def _comic_middle(box):
     """A point in the middle of the comic's room in the tile ``box``."""
     left, top, right, bottom = box
-    return (left + right) // 2, (top + render.COMIC_BODY_TOP + bottom - 20) // 2
+    return (left + right) // 2, (top + render.COMIC_BODY_TOP + bottom - 18) // 2
 
 
 def test_xkcd_keeps_its_number_title_and_a_picture_only_from_its_own_host():
@@ -215,14 +212,14 @@ def test_the_game_tile_is_xkcd_on_every_days_odd_hours_and_never_a_chess_board(m
         assert "daily_digest_xkcd" not in _refresh(plugin, odd.replace(hour=14))[0].info
     # One request and the same tile each day; Wordle on the even hours; no chess board on any.
     assert asked == ["xkcd"] * 4 and len(set(tiles)) == 1
-    assert {"xkcd", "今日漫画", "#3323 Meteor Fear", "Wordle 昨日"} <= set(drawn) and not CHESS_WORDS & set(drawn)
+    assert {"xkcd", LABEL, "Meteor Fear", "Wordle 昨日"} <= set(drawn) and not CHESS_WORDS & set(drawn)
     assert "puzzle-xkcd" in read and "puzzle-chess" not in read and client.urls.count(COMIC["image"]) == 1
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
 def test_xkcd_takes_the_wordle_tiles_turn_on_odd_hours(drawn, mode):
     odd = _page(COMIC, 13, mode, picture=_picture())
-    assert "xkcd" in drawn and "今日漫画" in drawn and "Wordle 昨日" not in drawn
+    assert "xkcd" in drawn and LABEL in drawn and "Wordle 昨日" not in drawn
     drawn.clear()
     even = _page(COMIC, 14, mode, picture=_picture())
     assert "Wordle 昨日" in drawn and "xkcd" not in drawn
@@ -230,8 +227,8 @@ def test_xkcd_takes_the_wordle_tiles_turn_on_odd_hours(drawn, mode):
     assert "daily_digest_xkcd" not in even.info
     # Under the header (its clock shows the hour) only that tile differs between the two hours.
     changed = ImageChops.difference(odd.crop(BELOW_HEADER), even.crop(BELOW_HEADER)).getbbox()
-    assert changed and box[0] <= changed[0] and box[1] <= changed[1] + render.BODY_TOP
-    assert changed[2] <= box[2] + 1 and changed[3] + render.BODY_TOP <= box[3] + 1
+    assert changed and box[0] <= changed[0] and box[1] <= changed[1] + render.HEADER_RULE + 2
+    assert changed[2] <= box[2] + 1 and changed[3] + render.HEADER_RULE + 2 <= box[3] + 1
     # Every odd hour is xkcd's and every even hour Wordle's.
     for hour in (1, 23):
         assert _page(COMIC, hour, mode, picture=_picture()).crop(box).tobytes() == odd.crop(box).tobytes()
@@ -256,18 +253,18 @@ def test_a_chess_puzzle_in_the_tiles_reading_is_never_drawn(drawn, key):
             page = _page(puzzle, 13, mode, picture=_picture(), key=key)
             assert "daily_digest_xkcd" not in page.info
             assert page.crop(BELOW_HEADER).tobytes() == _page(None, 13, mode).crop(BELOW_HEADER).tobytes()
-    assert "Wordle 昨日" in drawn and not (CHESS_WORDS | {"xkcd", "今日漫画"}) & set(drawn)
-    # Without Wordle the game tile is left out and the three 数字 tiles stand alone.
+    assert "Wordle 昨日" in drawn and not (CHESS_WORDS | {"xkcd", LABEL}) & set(drawn)
+    # Without Wordle the game is left out and the sun stands alone.
     drawn.clear()
     bare = _page(CHESS, 13, wordle=False, picture=_picture(), key=key)
-    assert "daily_digest_xkcd" not in bare.info and "美国国债" in drawn
-    assert not (CHESS_WORDS | {"xkcd", "今日漫画", "Wordle 昨日"}) & set(drawn)
+    assert "daily_digest_xkcd" not in bare.info and any(text.startswith("太阳") for text in drawn)
+    assert not (CHESS_WORDS | {"xkcd", LABEL, "Wordle 昨日"}) & set(drawn)
 
 
 def test_xkcd_is_scaled_whole_into_the_tile_and_a_wide_strip_shows_its_first_panel(drawn):
     tall = _picture((400, 500))
     page = _page(COMIC, 13, picture=tall)
-    assert "xkcd" in drawn and any(text.startswith("#3323") for text in drawn)
+    assert "xkcd" in drawn and LABEL in drawn
     # By day the comic is pasted as it is, in the middle of its room.
     assert page.getpixel(_comic_middle(tuple(page.info["daily_digest_xkcd"]["box"]))) == BLUE
     assert render.comic_view(tall, (116, 66)).size[1] == 66 and render.comic_view(tall, (116, 66)).size[0] <= 116

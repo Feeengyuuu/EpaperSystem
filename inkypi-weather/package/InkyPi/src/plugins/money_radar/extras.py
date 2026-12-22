@@ -1,16 +1,19 @@
-"""Money Radar's rotating feeds: small keyless extras that take turns on the yield-curve card.
+"""Money Radar's optional feeds: the panels that take turns, and the figures always on the page.
 
-The card takes turns with CBOE's positioning (the VIX futures curve under the day's put/call
+The yield curve's place takes turns with CBOE's positioning (the VIX futures curve under the day's put/call
 ratios), China's markets (five indices and the yuan's central parity) and the household numbers
 (household.py: mortgage, bill, loan prime and posted dollar rates, petrol and gold), moving on one
-place every SLOT_SECONDS; a panel without its data gives its turn to the next. The central parity also
-stands on the dollar/yuan card. The holdings card's right half takes turns, on the same clock,
-between the holdings news and r/wallstreetbets' most mentioned tickers, each with its logo. (For a
+place every SLOT_SECONDS; a panel without its data gives its turn to the next. The place under the
+holdings' earnings takes turns, on the same clock, between the holdings news and r/wallstreetbets' most mentioned tickers, each with its logo. (For a
 day it also took turns with a market wire, the week's releases and IPO pricings; the owner did not
 want those.)
 
-Every feed is optional: it has its own cache and life, a refresh fetches at most one of them (the
-ones on show first), and a failure only leaves the page as it was.
+The standing feeds (STEADY) are drawn whatever the slots show: Kalshi's expectations and the Fed
+odds' history (kalshi.py), and the public figures and long price histories of public_figures.py.
+
+Every feed is optional: it has its own cache and life, a refresh fetches at most one rotating feed
+(the ones on show first) and one standing feed (STEADY_CATCH_UP while some have never been read),
+and a failure only leaves the page as it was.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ import base64
 import html
 import io
 import re
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -28,30 +32,36 @@ from plugins.base_plugin.source_book import CLOCK_SKEW_SECONDS, LIVE, Source
 from utils.http_client import HttpClientError, HttpStatusError, get_http_client
 from utils.safe_image import ImageLimits, safe_open_image
 
-from . import household
+from . import household, kalshi, public_figures
 from .sources import REQUEST_TIMEOUT, USER_AGENT, _finite, parse_time
 
 
 EASTERN = ZoneInfo("America/New_York")
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HOUR = 3600
-# What takes turns on the yield-curve card, one place on every SLOT_SECONDS.
+# What takes turns in the yield curve's place, one place on every SLOT_SECONDS.
 SLOT_SECONDS = 3 * HOUR
 SLOT_A = ("curve", "volatility", "china", "household")
-# And in the holdings card's right half ("news" is the holdings' own news).
+# And under the holdings' earnings ("news" is the holdings' own news).
 SLOT_B = ("chatter", "news")
 ALWAYS_READY = frozenset({"curve", "news"})
-# The feeds each panel reads (the first is the one it cannot do without); the parity is also on
-# the dollar/yuan card whatever the slots show.
+# The feeds each panel reads (the first is the one it cannot do without).
 PANEL_FEEDS = {"volatility": ("vix_curve", "put_call"), "china": ("cn_indices", "parity"), "chatter": ("chatter",),
                "household": household.FEEDS}
-ALWAYS_SHOWN = ("parity",)
+STEADY = ("kalshi", "fed_history", "decade", "coin_years", "debt", "gas", "crypto_mood")
+STEADY_CATCH_UP = 3
 FEEDS = ("put_call", "vix_curve", "cn_indices", "parity", "chatter", *household.FEEDS)
 # How long each reading is current, and how long a kept one may still be shown.
 FRESH_SECONDS = {"put_call": 6 * HOUR, "vix_curve": 6 * HOUR, "cn_indices": HOUR, "parity": 6 * HOUR,
-                 "chatter": 2 * HOUR, **household.FRESH_SECONDS}
+                 "chatter": 2 * HOUR, "kalshi": HOUR, "fed_history": 6 * HOUR, "decade": 3 * 86400,
+                 "coin_years": 86400, "debt": 12 * HOUR, "gas": 12 * HOUR, "crypto_mood": 6 * HOUR,
+                 **household.FRESH_SECONDS}
 USABLE_SECONDS = {"put_call": 6 * 86400, "vix_curve": 6 * 86400, "cn_indices": 4 * 86400, "parity": 6 * 86400,
-                  "chatter": 2 * 86400, **household.USABLE_SECONDS}
+                  "chatter": 2 * 86400, "kalshi": 2 * 86400, "fed_history": 4 * 86400, "decade": 30 * 86400,
+                  "coin_years": 7 * 86400, "debt": 14 * 86400, "gas": 21 * 86400, "crypto_mood": 3 * 86400,
+                  **household.USABLE_SECONDS}
+# Kalshi's board is seven small requests; the histories are three.
+TIMEOUT_SECONDS = {"kalshi": 20}
 # A feed that is not on show is refreshed no more often than this; one that failed waits this long.
 HIDDEN_FRESH_SECONDS = 3 * HOUR
 RETRY_SECONDS = 2 * HOUR
@@ -372,7 +382,7 @@ def slot_index(now):
 
 
 def slot_panel(now):
-    """The panel this slot schedules on the yield-curve card."""
+    """The panel this slot schedules in the yield curve's place."""
     return SLOT_A[slot_index(now) % len(SLOT_A)]
 
 
@@ -397,7 +407,7 @@ def panel_ready(panel, loaded, now):
 
 
 def shown_panel(loaded, now):
-    """The panel to draw on the yield-curve card: the scheduled one, else the next in turn that is
+    """The panel to draw in the yield curve's place: the scheduled one, else the next in turn that is
     ready (the yield curve always is)."""
     index = slot_index(now)
     for step in range(len(SLOT_A)):
@@ -408,12 +418,12 @@ def shown_panel(loaded, now):
 
 
 def list_panel(now):
-    """What this slot schedules in the holdings card's right half."""
+    """What this slot schedules under the holdings' earnings."""
     return SLOT_B[slot_index(now) % len(SLOT_B)]
 
 
 def shown_list(loaded, now):
-    """What to draw in the holdings card's right half: the scheduled list when it has its data,
+    """What to draw under the holdings' earnings: the scheduled list when it has its data,
     else the holdings news."""
     panel = list_panel(now)
     return panel if panel_ready(panel, loaded, now) else "news"
@@ -451,12 +461,13 @@ def _write_state(book, state, now):
         pass  # without the note a failing feed is only asked again sooner
 
 
-def _sources(read, now, state):
+def _sources(read, now, state, coins):
     """Each feed's Source; the dated CBOE feeds get their kept reading and their missing days.
     ``read`` gives a feed's kept file."""
     def source(name, fetch, validate):
         return Source(name, {"feed": name}, fetch, fresh_seconds=FRESH_SECONDS[name],
-                      usable_seconds=USABLE_SECONDS[name], validate=validate, timeout_seconds=10)
+                      usable_seconds=USABLE_SECONDS[name], validate=validate,
+                      timeout_seconds=TIMEOUT_SECONDS.get(name, 10))
 
     def dated(name, validate):
         spec = source(name, None, validate)
@@ -477,7 +488,44 @@ def _sources(read, now, state):
                                                                                                valid_chatter))),
                           valid_chatter),
         **home,
+        **_steady_sources(read, now, coins, source),
     }
+
+
+def _steady_sources(read, now, coins, source):
+    """The standing feeds' Sources; Kalshi's board carries over the rows of the series that failed,
+    and the histories the lines of the symbols that did."""
+    board = source("kalshi", None, kalshi.valid_board)
+
+    def fetch_board(context):
+        return kalshi.carry_failed(kalshi.fetch_board(context), read(board), now, USABLE_SECONDS["kalshi"])
+
+    outcome = kalshi.likeliest(kalshi.readable_rows(_kept(read, board)).get(kalshi.FED_SERIES)) or {}
+    ticker = outcome.get("ticker")
+
+    def lines(name, identity, fetch):
+        spec = Source(name, {"feed": name, **identity}, None, fresh_seconds=FRESH_SECONDS[name],
+                      usable_seconds=USABLE_SECONDS[name], validate=public_figures.valid_lines, timeout_seconds=12)
+        return replace(spec, fetch=lambda context: fetch(context, _kept(read, spec)))
+
+    quoted = [coin for coin in coins if coin in public_figures.COIN_SYMBOLS]
+    feeds = {
+        "kalshi": replace(board, fetch=fetch_board),
+        "decade": lines("decade", {}, lambda context, known: public_figures.fetch_decade(context, known)),
+        "debt": source("debt", lambda context: public_figures.fetch_debt(context), public_figures.valid_debt),
+        "gas": source("gas", lambda context: public_figures.fetch_gas(context), public_figures.valid_gas),
+        "crypto_mood": source("crypto_mood", lambda context: public_figures.fetch_crypto_mood(context),
+                              public_figures.valid_crypto_mood),
+    }
+    if ticker:
+        feeds["fed_history"] = Source(
+            "fed_history", {"feed": "fed_history", "ticker": ticker},
+            lambda context: kalshi.fetch_history(ticker, now, context), fresh_seconds=FRESH_SECONDS["fed_history"],
+            usable_seconds=USABLE_SECONDS["fed_history"], validate=kalshi.valid_history, timeout_seconds=10)
+    if quoted:
+        feeds["coin_years"] = lines("coin_years", {"coins": quoted},
+                                    lambda context, known: public_figures.fetch_coin_years(quoted, context, known))
+    return feeds
 
 
 def _kept(read, spec):
@@ -486,9 +534,9 @@ def _kept(read, spec):
 
 
 def shown_feeds(now):
-    """The feeds whose panels this slot schedules, and the ones always on the page."""
+    """The feeds whose panels this slot schedules, and the standing ones."""
     return {feed for panel in (slot_panel(now), list_panel(now)) for feed in PANEL_FEEDS.get(panel, ())} \
-        | set(ALWAYS_SHOWN)
+        | set(STEADY)
 
 
 def _due(read, sources, state, now, force):
@@ -512,9 +560,28 @@ def _due(read, sources, state, now, force):
     return best[1] if best else None
 
 
-def load(book, now, *, allow_network, context, force=False):
+def _steady_due(read, sources, state, now, force):
+    """The standing feeds this refresh may fetch: the most overdue one, or up to STEADY_CATCH_UP of the
+    ones that have never been read."""
+    standing = {name: source for name, source in sources.items() if name in STEADY}
+    due = []
+    while len(due) < STEADY_CATCH_UP:
+        name = _due(read, standing, state, now, force)
+        if name is None:
+            break
+        source = standing.pop(name)
+        unread = _kept(read, source) is None
+        if due and not unread:
+            break
+        due.append(name)
+        if not unread:
+            break
+    return due
+
+
+def load(book, now, *, allow_network, context, force=False, coins=()):
     """Every feed's result ({data, state, error, fetched_at}) from its cache; with the network, at
-    most one of them is fetched first."""
+    most one rotating feed is fetched first, and the standing ones ``_steady_due`` names."""
     state = _read_state(book)
     kept = {}
 
@@ -524,19 +591,23 @@ def load(book, now, *, allow_network, context, force=False):
             kept[spec.name] = book.read(spec)
         return kept[spec.name]
 
-    sources = _sources(read, now, state)
-    due = _due(read, sources, state, now, force) if allow_network else None
+    sources = _sources(read, now, state, coins)
+    due = []
+    if allow_network:
+        rotating = _due(read, {name: source for name, source in sources.items() if name not in STEADY}, state, now, force)
+        due = _steady_due(read, sources, state, now, force) + ([rotating] if rotating else [])
     missed_before = {name: dict(days) for name, days in state["missed"].items()}
-    loaded = {name: book.load(source, now, allow_network=name == due, context=context, force=name == due,
+    loaded = {name: book.load(source, now, allow_network=name in due, context=context, force=name in due,
                               kept=read(source))
               for name, source in sources.items()}
-    if due is not None:
+    if due:
         failed_before = dict(state["failed"])
-        if loaded[due]["state"] == LIVE:
-            state["failed"].pop(due, None)
-        elif loaded[due]["error"] != "deadline_budget":
-            # A refresh that ran out of time before the feed's turn says nothing about the feed.
-            state["failed"][due] = now.isoformat()
+        for name in due:
+            if loaded[name]["state"] == LIVE:
+                state["failed"].pop(name, None)
+            elif loaded[name]["error"] != "deadline_budget":
+                # A refresh that ran out of time before the feed's turn says nothing about the feed.
+                state["failed"][name] = now.isoformat()
         if state["failed"] != failed_before or state["missed"] != missed_before:
             _write_state(book, state, now)
     return loaded

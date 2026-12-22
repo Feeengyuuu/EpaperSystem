@@ -1,10 +1,10 @@
-"""Bounded keyless prediction-market feeds for 世界赔率榜: Polymarket's busiest events by category
-and Kalshi's US-economy markets.
+"""Bounded keyless Polymarket feeds for 世界赔率榜: the busiest questions about people and events, the
+whole history of an outcome's price, and the questions whose odds moved most in a month.
 
 Polymarket's Gamma API lists events by 24-hour volume within a tag; each event's markets are its
-outcomes. Kalshi's public trade API lists a series' open events with their markets: the Fed's next
-decision (one market per outcome), and thresholds ("CPI above 3.0%") whose middle the page reads as
-the market's median expectation. Every fetcher returns a small normalised dict.
+outcomes. It also lists every market by its month's move. Prices of money (the Fed, CPI, coins,
+stocks) belong to 资金雷达 and sports to the sports page: both are left out here. Every fetcher
+returns a small normalised dict.
 """
 
 from __future__ import annotations
@@ -13,12 +13,11 @@ import json
 import logging
 import math
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from itertools import pairwise
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from plugins.base_plugin.source_book import parse_utc
 from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_client
 
@@ -28,52 +27,43 @@ PACIFIC = ZoneInfo("America/Los_Angeles")
 USER_AGENT = "InkyPi WorldOdds/1.0 (personal e-paper display)"
 REQUEST_TIMEOUT = (3, 12)
 POLYMARKET_EVENTS = "https://gamma-api.polymarket.com/events"
-KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
-KALSHI_EVENTS = f"{KALSHI_API}/events"
+POLYMARKET_MARKETS = "https://gamma-api.polymarket.com/markets"
 PRICE_HISTORY = "https://data-api.polymarket.com/v2/prices-history"
-# A week of an outcome's price at one point every three hours.
-HISTORY_BUCKET_SECONDS = 3 * 3600
+# One point a day; an outcome younger than YOUNG_POINTS days is read every three hours instead.
+DAY_SECONDS = 86400
+YOUNG_POINTS, YOUNG_BUCKET_SECONDS = 14, 3 * 3600
+HISTORY_SPANS = ("max", "1m")
 # Polymarket tags in the page's order, with their Chinese names.
-CATEGORIES = {"politics": "政治", "geopolitics": "地缘", "economy": "经济", "tech": "科技", "crypto": "加密"}
+CATEGORIES = {"politics": "政治", "geopolitics": "地缘", "tech": "科技", "pop-culture": "文娱"}
+# A mover's subject by the first of these tags it carries.
+MOVER_KINDS = {"geopolitics": "地缘", "space": "航天", "pandemics": "健康", "fda": "健康", "vaccine": "健康", "tech": "科技",
+               "ai": "科技", "movies": "文娱", "music": "文娱", "pop-culture": "文娱", "politics": "政治", "elections": "政治"}
+# Money's own questions, sports, the weather and bets on other bets.
+OTHER_PAGES_TAGS = frozenset((
+    "crypto", "crypto-prices", "token-launch", "pre-market", "fed", "fed-rates", "fomc", "economy", "inflation",
+    "stocks", "treasuries", "commodities", "real-estate", "privates", "sports", "soccer", "nfl", "nba", "mlb", "nhl",
+    "football", "esports", "climate", "weather-science", "daily-temperature", "parlays", "derivatives"))
+OTHER_PAGES = re.compile(r"\bFed\b|\bFOMC\b|\bCPI\b|inflation|recession|interest rate|rate (?:cut|hike)|\bbps\b"
+                         r"|treasury yield|rental price|market cap|\bBitcoin\b|\bEthereum\b", re.I)
+# Questions nobody needs on the wall: counts of posts, and private lives.
+IDLE = re.compile(r"# (?:of )?(?:tweets|posts)|\baffairs?\b|divorc|pregnan|\bdating\b|\bengaged\b", re.I)
 # A tag's listing comes without markets (about 6 KB an event); only the events the page shows are
 # then read whole, one at a time, since one event's markets can run to 600 KB.
-EVENTS_PER_TAG = 6
+EVENTS_PER_TAG = 12
 LIST_MAX_BYTES = 256 * 1024
 EVENT_MAX_BYTES = 1024 * 1024
 # The busiest events tried for the lead, and each category's tried for its tile, when one fails.
 LEAD_TRIES = 2
-TILE_TRIES = 2
+TILE_TRIES = 3
 EVENT_ID = re.compile(r"\d{1,12}")
 MAX_OUTCOMES = 5
-ON_THE_BOARD = re.compile(r"\bFed\b|\bFOMC\b|\bCPI\b|inflation|recession|rate (?:cut|hike)", re.I)
-MONTHS = {name: number for number, name in enumerate(
-    ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), start=1)}
-QUARTERS = {"1": "一", "2": "二", "3": "三", "4": "四"}
+# An outcome this likely has settled in all but name.
+DECIDED = 0.97
+# A month's movers: from markets with a real book and trades today, one an event.
+MOVERS_LISTED, MOVERS_KEPT = 40, 12
+MOVER_MIN_TRADED, MOVER_MIN_LIQUIDITY, MOVER_MIN_24H = 50_000, 5_000, 500
+MOVERS_MAX_BYTES = 1024 * 1024
 IMAGE_HOSTS = ("polymarket-upload.s3.us-east-2.amazonaws.com",)
-# Kalshi series on the page: (series, Chinese label, how a value reads).
-KALSHI_SERIES = (
-    ("KXFEDDECISION", "美联储议息", "decision"),
-    ("KXRECSSNBER", "年内经济衰退", "yes"),
-    ("KXCPIYOY", "CPI 同比", "percent"),
-    ("KXGDP", "GDP 年化增速", "percent"),
-    ("KXPAYROLLS", "非农新增就业", "jobs"),
-    ("KXAAAGASM", "月底全美油价", "gas"),
-    ("KXINXY", "标普 500 年末", "index"),
-    ("KXBTCD", "比特币中位预期", "btc"),
-)
-# A threshold or range row keeps at most this many points for its little distribution chart.
-LADDER_POINTS = 40
-# Kalshi's Fed outcomes, in Chinese, from the deepest cut to the steepest hike.
-FED_OUTCOMES = {"Cut >25bps": "降息>25", "Cut 25bps": "降息25", "Fed maintains rate": "维持", "Hike 0bps": "维持",
-                "Hike 25bps": "加息25", "Hike >25bps": "加息>25"}
-FED_ORDER = ("降息>25", "降息25", "维持", "加息25", "加息>25")
-# The series whose headline market gets a month of daily closes: the Fed's likeliest decision, and
-# for CPI the threshold the market is least sure of (nearest even odds).
-SPARK_SERIES = ("KXFEDDECISION", "KXCPIYOY")
-SPARK_DAYS = 30
-# An untraded market's bid and ask count as its price when they are no further apart than this.
-QUOTE_WIDTH = 0.10
-KALSHI_TICKER = re.compile(r"[A-Z0-9][A-Z0-9.\-]{2,63}")
 
 
 def local_now(now=None):
@@ -195,21 +185,26 @@ def _valid_point(stamp, price):
     return type(stamp) is int and 0 < stamp < 10**10 and valid_chance(price)
 
 
-def fetch_history(token, context):
-    """An outcome's price over the past week: [[unix seconds, chance], ...], oldest first."""
-    payload = _get(PRICE_HISTORY, context, max_bytes=128 * 1024,
-                   params={"token_id": token, "interval": "1w", "bucket_seconds": HISTORY_BUCKET_SECONDS})
+def _history_points(token, context, interval, bucket):
+    payload = _get(PRICE_HISTORY, context, max_bytes=256 * 1024,
+                   params={"token_id": token, "interval": interval, "bucket_seconds": bucket})
     # The latest quote can have resolution_seconds=0. Keep it alongside the regular buckets.
     points = {}
     for row in (payload or {}).get("data") or []:
-        if not isinstance(row, dict):
-            continue
-        stamp, price = row.get("timestamp"), row.get("price")
-        if _valid_point(stamp, price):
-            points[stamp] = price
+        if isinstance(row, dict) and _valid_point(row.get("timestamp"), row.get("price")):
+            points[row["timestamp"]] = row["price"]
+    return [[stamp, points[stamp]] for stamp in sorted(points)]
+
+
+def fetch_history(token, span, context):
+    """An outcome's daily price over ``span`` ("max": since it opened; "1m"): [[unix seconds, chance],
+    ...], oldest first. An outcome only days old is read every three hours."""
+    points = _history_points(token, context, span, DAY_SECONDS)
+    if span == "max" and len(points) < YOUNG_POINTS:
+        points = _history_points(token, context, span, YOUNG_BUCKET_SECONDS) or points
     if len(points) < 2:
         raise ValueError("Polymarket returned no price history")
-    return {"points": [[stamp, points[stamp]] for stamp in sorted(points)]}
+    return {"points": points}
 
 
 def valid_history(data):
@@ -239,12 +234,26 @@ def _list_tag(tag, context):
                    params={"tag_slug": tag, "order": "volume24hr", "ascending": "false", "closed": "false",
                            "limit": EVENTS_PER_TAG, "include_markets": "false"})
     return [row for row in payload if isinstance(row, dict) and EVENT_ID.fullmatch(str(row.get("id") or ""))
-            and _clean(row.get("title"), 90)] if isinstance(payload, list) else []
+            and _belongs(row.get("title"), row)] if isinstance(payload, list) else []
+
+
+def _tags(row):
+    return {str(tag.get("slug") or "").lower() for tag in row.get("tags") or [] if isinstance(tag, dict)}
+
+
+def _belongs(title, row):
+    """Whether a question is this page's: about people and events, not money, sports or gossip."""
+    title = _clean(title, 160)
+    return bool(title) and not (OTHER_PAGES.search(title) or IDLE.search(title) or _tags(row) & OTHER_PAGES_TAGS)
+
+
+def undecided(event):
+    return bool(event["outcomes"]) and event["outcomes"][0]["chance"] <= DECIDED
 
 
 def fetch_polymarket(context):
     """The events the page shows, with their outcomes, by 24-hour volume: the busiest of all (the
-    lead) and each category's busiest that Kalshi's board does not price (its tile).
+    lead) and each category's busiest still open (its tile).
 
     Each tag is listed without markets (about 40 KB where the full listing ran to 750 KB), then only
     those events are read whole. A tag or an event that fails is left out and the others stand; a
@@ -264,16 +273,16 @@ def fetch_polymarket(context):
         raw = _isolated(f"event {event_id}", lambda: _get(f"{POLYMARKET_EVENTS}/{event_id}", context,
                                                           max_bytes=EVENT_MAX_BYTES))
         event = normalize_polymarket_event(raw, category) if isinstance(raw, dict) else None
-        if event is not None:
-            events.append(event)
-        return event is not None
+        if event is None or not undecided(event):
+            return False
+        events.append(event)
+        return True
 
     for category, row in listed[:LEAD_TRIES]:
         if read(category, row):
             break
     for category in CATEGORIES.values():
-        candidates = [row for owner, row in listed if owner == category and str(row["id"]) not in tried
-                      and not ON_THE_BOARD.search(str(row.get("title") or ""))]
+        candidates = [row for owner, row in listed if owner == category and str(row["id"]) not in tried]
         for row in candidates[:TILE_TRIES]:
             if read(category, row):
                 break
@@ -319,278 +328,70 @@ def valid_polymarket(data):
 
 
 def lead_and_categories(events):
-    """The busiest event of all, then each other category's busiest (no event twice). The tiles
-    leave out what Kalshi's board already prices (the Fed, CPI, recession)."""
-    events = sorted(events or [], key=lambda event: event["volume_24h"], reverse=True)
+    """The busiest event of all, then each category's busiest other one. A reading kept from before
+    the page left money to 资金雷达 still holds its events: they are passed over."""
+    events = sorted((event for event in events or [] if event["category"] in CATEGORIES.values()
+                     and not OTHER_PAGES.search(event["title"]) and not IDLE.search(event["title"])),
+                    key=lambda event: event["volume_24h"], reverse=True)
     if not events:
         return None, []
-    lead, seen, tiles = events[0], {events[0]["id"]}, []
+    lead, tiles = events[0], []
     for category in CATEGORIES.values():
-        pick = next((event for event in events if event["category"] == category and event["id"] not in seen
-                     and not ON_THE_BOARD.search(event["title"])), None)
+        pick = next((event for event in events[1:] if event["category"] == category and event["id"] != lead["id"]), None)
         if pick is not None:
-            seen.add(pick["id"])
             tiles.append(pick)
     return lead, tiles
 
 
-# --- Kalshi ----------------------------------------------------------------------------------------
+# --- A month's movers -------------------------------------------------------------------------------
 
-def _kalshi_price(market):
-    """A market's chance: its last trade, else the middle of its bid and ask; None without a price.
-
-    Kalshi reports a market that has never traded with a last price of 0 (its lowest real price
-    is one cent), which is no price rather than a 0% chance: a deep rung of a ladder nobody has
-    needed to trade is quoted 0.99 bid / 1.00 ask. Such a market is read from its quote when the
-    two sides are close enough to be a price (an empty side reads 0 or 1), and has none otherwise."""
-    last = _float(market.get("last_price_dollars"), -1)
-    if 0 < last <= 1:
-        return last
-    bid, ask = _float(market.get("yes_bid_dollars"), -1), _float(market.get("yes_ask_dollars"), -1)
-    if not (0 <= bid <= ask <= 1) or ask - bid > QUOTE_WIDTH:
+def normalize_mover(market):
+    """{"id", "event", "title", "category", "chance", "month", "volume_24h", "image", "token"} of a market
+    whose odds moved over the month; None for one that is not this page's, settled or untraded."""
+    if not isinstance(market, dict):
         return None
-    return (bid + ask) / 2
-
-
-def _kalshi_change(market, price):
-    """A market's move since its previous price; 0 where it had none (Kalshi reports that as 0 too)."""
-    previous = _float(market.get("previous_price_dollars"), -1)
-    return price - previous if 0 < previous <= 1 else 0.0
-
-
-def median_of_thresholds(markets):
-    """The value a set of "above X" markets puts at even odds: between the last strike the market
-    gives 50% or more and the next, in proportion. None without a crossing."""
-    points = sorted((_float(market.get("floor_strike")), _kalshi_price(market)) for market in markets
-                    if market.get("strike_type") == "greater" and _kalshi_price(market) is not None)
-    for (low, p_low), (high, p_high) in zip(points, points[1:]):
-        if p_low >= 0.5 > p_high:
-            return low + (high - low) * (p_low - 0.5) / max(1e-9, p_low - p_high)
-    if points and points[0][1] < 0.5:
-        return points[0][0]
-    return points[-1][0] if points else None
-
-
-def _ticker(market):
-    ticker = str(market.get("ticker") or "")
-    return ticker if KALSHI_TICKER.fullmatch(ticker) else None
-
-
-def _notional(markets, field):
-    """The markets' total of a contract count (Kalshi's fixed-point strings) in dollars at each
-    contract's notional value ($1)."""
-    return sum(max(0.0, _float(market.get(field))) * _float(market.get("notional_value_dollars"), 1.0)
-               for market in markets)
-
-
-def pivot_market(markets):
-    """The "above x" market nearest even odds (where the market is least sure), as
-    {"ticker", "strike", "chance"}; None without one."""
-    priced = [(market, _kalshi_price(market)) for market in markets
-              if market.get("strike_type") == "greater" and _ticker(market)]
-    priced = [(market, price) for market, price in priced if price is not None]
-    if not priced:
+    events = [event for event in market.get("events") or [] if isinstance(event, dict)]
+    event = events[0] if events else {}
+    chance, month = next(iter(_prices(market)), None), _move(market.get("oneMonthPriceChange"))
+    volume, tags = _float(market.get("volume24hr")), _tags(market)
+    category = next((name for tag, name in MOVER_KINDS.items() if tag in tags), None)
+    if category is None or chance is None or month is None or not 1 - DECIDED <= chance <= DECIDED \
+            or not 0 <= chance - month <= 1 or volume < MOVER_MIN_24H or not _belongs(market.get("question"), market) \
+            or not _belongs(event.get("title") or market.get("question"), market):
         return None
-    market, price = min(priced, key=lambda pair: abs(pair[1] - 0.5))
-    return {"ticker": _ticker(market), "strike": _float(market.get("floor_strike")), "chance": price}
+    return {"id": str(market.get("id") or market.get("question")), "event": str(event.get("id") or market.get("id") or ""),
+            "title": _clean(market.get("question"), 120), "category": category, "chance": chance, "month": month,
+            "volume_24h": volume, "token": _token(market, 0),
+            "image": safe_image_url(market.get("image") or market.get("icon")) or safe_image_url(event.get("image"))}
 
 
-def normalize_kalshi_event(event, kind):
-    """One Kalshi event read for the page: its title, settle date and value (by ``kind``), and
-    its markets' 24-hour volume and open interest in dollars."""
-    markets = [market for market in event.get("markets") or [] if isinstance(market, dict)]
-    base = {"title": _clean(event.get("title"), 60), "when": _clean(event.get("sub_title"), 40),
-            "date": str(event.get("strike_date") or "")[:10],
-            "volume_24h": _notional(markets, "volume_24h_fp"), "open_interest": _notional(markets, "open_interest_fp")}
-    if kind == "decision":
-        outcomes = {}
-        for market in markets:
-            label = FED_OUTCOMES.get(str(market.get("yes_sub_title") or ""))
-            price = _kalshi_price(market)
-            if label and price is not None:
-                outcomes[label] = {"chance": price, "change": _kalshi_change(market, price), "ticker": _ticker(market)}
-        if not outcomes:
-            return None
-        return {**base, "outcomes": [{"name": name, **outcomes[name]} for name in FED_ORDER if name in outcomes]}
-    if kind == "yes":
-        price = _kalshi_price(markets[0]) if markets else None
-        if price is None:
-            return None
-        return {**base, "chance": price, "change": _kalshi_change(markets[0], price)}
-    if any(market.get("strike_type") == "between" for market in markets):
-        # Mutually exclusive ranges: the likeliest one.
-        ranged = [market for market in markets if market.get("strike_type") == "between"
-                  and _kalshi_price(market) is not None]
-        if not ranged:
-            return None
-        best = max(ranged, key=_kalshi_price)
-        ranges = sorted([_float(market.get("floor_strike")), _kalshi_price(market)] for market in ranged)
-        return {**base, "low": _float(best.get("floor_strike")), "high": _float(best.get("cap_strike")),
-                "chance": _kalshi_price(best), "ranges": ranges[:LADDER_POINTS]}
-    median = median_of_thresholds(markets)
-    ladder = sorted([_float(market.get("floor_strike")), _kalshi_price(market)] for market in markets
-                    if market.get("strike_type") == "greater" and _kalshi_price(market) is not None)
-    if len(ladder) > LADDER_POINTS:
-        step = len(ladder) / LADDER_POINTS
-        ladder = [ladder[int(index * step)] for index in range(LADDER_POINTS)]
-    return None if median is None else {**base, "median": median, "ladder": ladder, "pivot": pivot_market(markets)}
+def fetch_movers(context):
+    """The markets whose odds rose and fell most in a month (Gamma sorts them), the largest move first,
+    one an event."""
+    listed = []
+    for ascending in ("false", "true"):
+        payload = _isolated("movers", lambda order=ascending: _get(
+            POLYMARKET_MARKETS, context, max_bytes=MOVERS_MAX_BYTES,
+            params={"order": "oneMonthPriceChange", "ascending": order, "closed": "false", "limit": MOVERS_LISTED,
+                    "volume_num_min": MOVER_MIN_TRADED, "liquidity_num_min": MOVER_MIN_LIQUIDITY, "include_tag": "true"}))
+        listed.extend(payload if isinstance(payload, list) else [])
+    movers, events = [], set()
+    for mover in sorted(filter(None, map(normalize_mover, listed)), key=lambda mover: abs(mover["month"]), reverse=True):
+        if mover["event"] not in events:
+            events.add(mover["event"])
+            movers.append(mover)
+    if not movers:
+        raise ValueError("Polymarket returned no movers")
+    return {"movers": movers[:MOVERS_KEPT]}
 
 
-def spark_market(series, reading):
-    """The headline market of a series on the board whose month of odds the page charts: the
-    Fed's likeliest decision ({"ticker", "name"}) or CPI's pivot ({"ticker", "strike"}); None
-    for any other series or without one."""
-    if series not in SPARK_SERIES or not reading:
-        return None
-    if reading.get("kind") == "decision":
-        outcomes = [outcome for outcome in reading.get("outcomes") or [] if outcome.get("ticker")]
-        best = max(outcomes, key=lambda outcome: outcome["chance"], default=None)
-        return {"ticker": best["ticker"], "name": best["name"]} if best else None
-    pivot = reading.get("pivot") or {}
-    return {"ticker": pivot["ticker"], "strike": pivot.get("strike")} if pivot.get("ticker") else None
+def readable_movers(data):
+    """The kept movers whose figures can be shown."""
+    movers = data.get("movers") if isinstance(data, dict) else None
+    return [mover for mover in movers if isinstance(mover, dict) and valid_chance(mover.get("chance"))
+            and _number(mover.get("month")) and isinstance(mover.get("title"), str) and mover["title"]
+            and isinstance(mover.get("category"), str)] if isinstance(movers, list) else []
 
 
-def _candle_price(candle):
-    """A daily candle's closing chance: its last trade, else the middle of its closing bid and ask."""
-    close = _float((candle.get("price") or {}).get("close_dollars"), -1)
-    if 0 <= close <= 1:
-        return close
-    bid = _float((candle.get("yes_bid") or {}).get("close_dollars"), -1)
-    ask = _float((candle.get("yes_ask") or {}).get("close_dollars"), -1)
-    return (bid + ask) / 2 if 0 <= bid <= 1 and 0 <= ask <= 1 else None
-
-
-def fetch_candles(series, ticker, context, now=None):
-    """A Kalshi market's daily closing chance over the past SPARK_DAYS days (about 14 KB):
-    {"points": [[unix seconds, chance], ...]}, oldest first."""
-    if series not in SPARK_SERIES or not KALSHI_TICKER.fullmatch(str(ticker or "")):
-        raise ValueError("not a charted Kalshi market")
-    end = int((now or utc_now()).timestamp())
-    payload = _get(f"{KALSHI_API}/series/{series}/markets/{ticker}/candlesticks", context, max_bytes=128 * 1024,
-                   params={"start_ts": end - SPARK_DAYS * 86400, "end_ts": end, "period_interval": 1440})
-    candles = payload.get("candlesticks") if isinstance(payload, dict) else None
-    points = []
-    for candle in candles if isinstance(candles, list) else []:
-        if not isinstance(candle, dict):
-            continue
-        when, price = int(_float(candle.get("end_period_ts"))), _candle_price(candle)
-        if when > 0 and price is not None:
-            points.append([when, price])
-    if len(points) < 2:
-        raise ValueError("Kalshi returned no candles")
-    return {"points": sorted(points)}
-
-
-def fetch_kalshi(context):
-    """Each series' next open event, read as the page shows it."""
-    board, failed = {}, []
-    for index, (series, label, kind) in enumerate(KALSHI_SERIES):
-        try:
-            payload = _get(KALSHI_EVENTS, context, max_bytes=512 * 1024,
-                           params={"series_ticker": series, "status": "open", "with_nested_markets": "true", "limit": 1})
-            events = payload.get("events") if isinstance(payload, dict) else None
-            if not isinstance(events, list) or (events and not isinstance(events[0], dict)):
-                raise ValueError("Invalid Kalshi event list")
-            reading = normalize_kalshi_event(events[0], kind) if events else None
-        except TaskCancelled:
-            raise
-        except Exception as error:
-            status = getattr(error, "status", None)
-            logger.warning("Kalshi %s skipped (%s%s)", series, type(error).__name__,
-                           f", HTTP {status}" if status else "")
-            failed.append(series)
-            if status in (401, 403, 429):
-                failed.extend(row[0] for row in KALSHI_SERIES[index + 1:])
-                break
-            continue
-        if reading is not None:
-            board[series] = {**reading, "label": label, "kind": kind}
-    if not board:
-        raise ValueError("Kalshi returned no open events")
-    return {"board": board, "failed_series": failed}
-
-
-def quoted_board(data):
-    board = data.get("board") if isinstance(data, dict) else None
-    if not isinstance(board, dict):
-        return {}
-    available = {}
-    for series, row in board.items():
-        if not isinstance(row, dict) or not isinstance(row.get("label"), str):
-            continue
-        kind = row.get("kind")
-        if kind == "decision":
-            outcomes = [item for item in _quoted_outcomes(row) if item["name"] in FED_ORDER]
-            if not outcomes:
-                continue
-            row = {**row, "outcomes": outcomes}
-        elif kind in ("yes", "index") and not valid_chance(row.get("chance")):
-            continue
-        elif kind == "index":
-            if not _number(row.get("low")) or (row.get("high") is not None and not _number(row["high"])):
-                continue
-        elif kind != "yes" and not _number(row.get("median")):
-            continue
-        # A damaged chart point must not hide a valid independently stored headline value.
-        for key in ("ranges", "ladder"):
-            if key in row:
-                points = row[key] if isinstance(row[key], list) else []
-                row = {**row, key: [pair for pair in points if isinstance(pair, list) and len(pair) == 2
-                                    and _number(pair[0]) and valid_chance(pair[1])]}
-        available[series] = row
-    return available
-
-
-def carry_failed_series(data, kept, now, usable_seconds):
-    """A new Kalshi reading with the last row of each series that failed this time, taken from the
-    ``kept`` cache file. A carried row names the refresh that really fetched it (``fetched_at``) and
-    is passed on until it is ``usable_seconds`` old."""
-    rows = quoted_board((kept or {}).get("data"))
-    carried = {}
-    for series in data.get("failed_series") or []:
-        if series in rows:
-            row = {**rows[series], "fetched_at": rows[series].get("fetched_at") or kept.get("fetched_at")}
-            if row_usable(row, now, usable_seconds):
-                carried[series] = row
-    return {**data, "board": {**data["board"], **carried}} if carried else data
-
-
-def row_usable(row, now, usable_seconds):
-    """Whether a board row may still be shown; one read with its board stands as long as the board."""
-    if row.get("fetched_at") is None:
-        return True
-    fetched = parse_utc(row["fetched_at"])
-    return fetched is not None and (now - fetched).total_seconds() <= usable_seconds
-
-
-def valid_kalshi(data):
-    return bool(quoted_board(data))
-
-
-def utc_now():
-    return datetime.now(timezone.utc)
-
-
-def chinese_when(text):
-    """Kalshi's settle phrase in Chinese: "In Nov 2026" -> "2026年11月", "In Q3 2026" -> "2026年第三季度",
-    "On Oct 31, 2026" -> "10月31日", "… at 4pm EST" -> "…收盘", "… at 9pm EST" -> "… 美东21时",
-    "In 2026" -> "2026年"."""
-    text = str(text or "").strip()
-    match = re.fullmatch(r"In Q([1-4]) (\d{4})", text)
-    if match:
-        return f"{match.group(2)}年第{QUARTERS[match.group(1)]}季度"
-    match = re.fullmatch(r"In ([A-Z][a-z]{2}) (\d{4})", text)
-    if match and match.group(1) in MONTHS:
-        return f"{match.group(2)}年{MONTHS[match.group(1)]}月"
-    match = re.fullmatch(r"In (\d{4})", text)
-    if match:
-        return f"{match.group(1)}年"
-    match = re.match(r"On ([A-Z][a-z]{2}) (\d{1,2}), \d{4}(?: at (.*))?$", text)
-    if match and match.group(1) in MONTHS:
-        day = f"{MONTHS[match.group(1)]}月{int(match.group(2))}日"
-        # Only 4pm Eastern is the stock market's close; bitcoin settles on any hour.
-        hour = re.fullmatch(r"(\d{1,2})(am|pm) E[SD]T", match.group(3) or "")
-        if hour and hour.groups() != ("4", "pm"):
-            return f"{day} 美东{int(hour.group(1)) % 12 + (12 if hour.group(2) == 'pm' else 0)}时"
-        return day + ("收盘" if match.group(3) else "")
-    return text
+def valid_movers(data):
+    return bool(readable_movers(data))

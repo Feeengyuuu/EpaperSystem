@@ -1,12 +1,11 @@
-"""万象速览: one calm page of twelve small public feeds. A line of poetry heads it; the live sun and
-the month's Webb or Hubble picture stand on the left, DW 中文, 纽约时报中文网 and 少数派 headlines in
-the middle, the US public debt, California's gasoline price, the crypto Fear & Greed Index and
-yesterday's Wordle answer on the right, and along the foot a NetEase chart's top songs with their
-album covers (soaring, new, original or hot, by the hour), and Douban's films now showing and its
-American series with their posters and ratings.
+"""万象速览: one calm page of the world and the day off, from small public feeds. A line of poetry heads
+it; the headlines of DW 中文, 纽约时报中文网 and 少数派 have the room at the left, the month's Webb or
+Hubble picture, the live sun and xkcd or yesterday's Wordle answer stand at the right, and along the foot
+a music chart's top songs with their album covers, and Douban's films now showing and its American
+series with their posters and ratings.
 
 Each feed keeps its own cache and freshness (sources.py): one that fails or runs late only hides its
-own card, and the rest of the page draws from what is at hand.
+own part, and the rest of the page draws from what is at hand.
 """
 
 from __future__ import annotations
@@ -33,28 +32,30 @@ logger = logging.getLogger(__name__)
 PLUGIN_ID = "daily_digest"
 # 2: the Douban lists carry their posters and NetEase is read chart by chart.
 CACHE_SCHEMA = 2
-CACHE_BUDGET = CacheBudget(21 * 86400, 32, 2 * 1024 * 1024)
+CACHE_BUDGET = CacheBudget(21 * 86400, 48, 2 * 1024 * 1024)
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 50
 HOUR, DAY = 3600, 86400
 # (fresh, usable) seconds per feed: how long a reading stands, and how long it may stand in when
-# its provider fails. Headlines move hourly; charts, ratings, the debt and the index daily; the
-# gasoline survey weekly (EIA publishes Monday evenings); the pictures of the month monthly.
+# its provider fails. Headlines move hourly; charts and ratings daily; the
+# pictures of the month monthly.
 # The page sorts headlines by time, so an outage's old ones sink; cn.nytimes.com once timed out for
 # 20 hours (2026-12-19), near the end of the day its headlines were kept then.
 FRESHNESS = {
     "poem": (HOUR, 30 * DAY),
     "news": (HOUR, 2 * DAY),
+    # The picture a story's page names, or that it names none.
+    "news_picture": (3 * DAY, 7 * DAY),
     "music": (6 * HOUR, 3 * DAY),
     "billboard": (12 * HOUR, 14 * DAY),
     "douban": (6 * HOUR, 3 * DAY),
-    "gas": (12 * HOUR, 21 * DAY),
     "space": (12 * HOUR, 62 * DAY),
-    "debt": (6 * HOUR, 7 * DAY),
-    "fear_greed": (3 * HOUR, 3 * DAY),
     "wordle": (7 * DAY, 7 * DAY),
     "xkcd": (6 * HOUR, DAY),
 }
+# The pictures behind the three outlets' stories.
+NEWS_PIXELS = (560, 420)
+NEWS_BUDGET = CacheBudget(5 * 86400, 12, 4 * 1024 * 1024)
 # xkcd's comic, kept small for its tile.
 COMIC_PIXELS = (480, 360)
 # The sun is fetched once per slot and an older slot's copy stands in for up to SUN_USABLE.
@@ -140,14 +141,10 @@ class DailyDigest(BasePlugin):
                             lambda ctx: sources.fetch_douban("showing", ctx), sources.valid_items),
             "us_tv": load("douban-us-tv", "douban", {"collection": "us_tv"},
                           lambda ctx: sources.fetch_douban("us_tv", ctx), sources.valid_items),
-            "gas": load("gas", "gas", {"series": sources.EIA_SERIES}, sources.fetch_gas, sources.valid_gas),
             "webb": load("space-webb", "space", {"page": "webb"}, lambda ctx: sources.fetch_space("webb", ctx),
                          sources.valid_items),
             "hubble": load("space-hubble", "space", {"page": "hubble"},
                            lambda ctx: sources.fetch_space("hubble", ctx), sources.valid_items),
-            "debt": load("debt", "debt", {"series": "debt_to_penny"}, sources.fetch_debt, sources.valid_debt),
-            "fear_greed": load("fear-greed", "fear_greed", {"days": 7}, sources.fetch_fear_greed,
-                               sources.valid_fear_greed),
             "wordle": load("wordle", "wordle", {"day": wordle_day},
                            lambda ctx: sources.fetch_wordle(wordle_day, ctx), sources.valid_wordle, timeout=5),
         }
@@ -164,6 +161,18 @@ class DailyDigest(BasePlugin):
         # holds stays in use.
         payload["xkcd"] = load("puzzle-xkcd", "xkcd", {"kind": "xkcd"}, sources.fetch_xkcd, sources.valid_xkcd,
                                timeout=6)
+        # Each outlet's latest story with the picture it carries, or the one its page names. An extra as
+        # well: without it the headlines stand on the page's own ground.
+        payload["news_pictures"] = {}
+        for name, result in payload["news"].items():
+            lead = next(iter((result.get("data") or {}).get("items") or []), {})
+            picture = lead.get("image")
+            if not picture and lead.get("link"):
+                picture = (load(f"news-picture-{name}", "news_picture", {"link": lead["link"]},
+                                lambda ctx, link=lead["link"]: sources.fetch_article_picture(link, ctx),
+                                sources.valid_article_picture).get("data") or {}).get("image")
+            if picture:
+                payload["news_pictures"][name] = picture
         book.log_summary(PLUGIN_ID, context)
         payload["provenance"] = combined_provenance(results)
         return payload
@@ -216,6 +225,10 @@ class DailyDigest(BasePlugin):
                 if picture["image"] in found:
                     images["space"] = found[picture["image"]]
             payload["space"] = {"name": name, **(picture or {})} if picture else None
+            wanted = payload.get("news_pictures") or {}
+            found = load_thumbnails(wanted.values(), self._cache_subdir("news"), cached_only=not allow_network,
+                                    size=NEWS_PIXELS, budget=NEWS_BUDGET, safe_url=sources.safe_news_image, **options)
+            images.update({f"news-{name}": found[url] for name, url in wanted.items() if url in found})
             images.update(self._art(payload, now, allow_network=allow_network, options=options))
             comic = ((payload.get("xkcd") or {}).get("data") or {}).get("image")
             if comic:

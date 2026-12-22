@@ -37,11 +37,14 @@
 - 全网热搜 (cn_hot_search): Baidu's logo from its own home page and Weibo's from its site
   navigation; Toutiao's, Zhihu's and Douyin's from Commons (public domain); Baidu Tieba's from its
   own site header, for its 热议榜 card.
-- 世界赔率榜 (world_odds): Kalshi's and Polymarket's logos from Commons (public domain).
+- 世界赔率榜 (world_odds): Polymarket's logo from Commons (public domain).
 - NASA Pics × Space Weather: JPL's logo from Commons (public domain), for the near-Earth objects.
 - AI 论文日报 (ai_papers): Hugging Face's logo, with and without its name, and arXiv's, from Commons.
 - 资金雷达's Fear & Greed gauge: CNN's logo from Commons (public domain); its keyless earnings
   calendar: Nasdaq's logo from Commons (public domain).
+- 资金雷达's strip of expectations: Kalshi's logo and those of what its markets settle on (NBER, BEA, AAA
+  and S&P Dow Jones Indices), and its public figures: EIA's logo and the Treasury's seal (Fiscal Data is
+  its Bureau of the Fiscal Service's), all from Commons (public domain); Alternative.me's from its site.
 - 美剧热播榜 (us_tv_hot_shows): Douban's logo (its Chinese names and ratings) and JustWatch's (the
   streaming services TMDB lists, which TMDB asks to credit to JustWatch), both from Commons
   (public domain).
@@ -52,10 +55,9 @@
 - Orbital Signal's space-news line: each news site's own mark (NASA's, ESA's and Ars Technica's from
   Commons; SpaceNews', NASASpaceflight's, Spaceflight Now's and European Spaceflight's from their own
   sites) and the Spaceflight News API's logo from its site.
-- 万象速览 (daily_digest), one logo per card: Douban's, Deutsche Welle's DW symbol, The New York
-  Times', EIA's, the Solar Dynamics Observatory's insignia, the Treasury's seal (Fiscal Data is its
-  Bureau of the Fiscal Service's) and NYT Games' Wordle icon from Commons (public domain); NetEase
-  Cloud Music's and 少数派's site icons, ESA/Webb's, ESA/Hubble's and Alternative.me's header logos
+- 万象速览 (daily_digest), one logo per source: Douban's, Deutsche Welle's DW symbol, The New York
+  Times', the Solar Dynamics Observatory's insignia and NYT Games' Wordle icon from Commons (public domain); NetEase
+  Cloud Music's and 少数派's site icons, ESA/Webb's and ESA/Hubble's header logos
   from their own sites; Hitokoto's (一言) logo, its open-source organisation's avatar, its white
   ground cleared.
 - The sports page's NHL panel: the league's shield from Commons (public domain).
@@ -259,7 +261,7 @@ LOGOS = {
     "soop": (("https://res.sooplive.com/images/svg/soop_logo.svg", "https://www.sooplive.com/",
               "SOOP's logo from its own site header, shown to name the stream's platform"), [PLATFORM_LOGOS], 1.0),
     "kalshi": ((COMMONS.format(path="b/b8/Kalshi-logo-2026.svg", name="Kalshi-logo-2026.svg"),
-                COMMONS_FILE.format(name="Kalshi-logo-2026.svg"), PUBLIC_DOMAIN), [ODDS], 1.0),
+                COMMONS_FILE.format(name="Kalshi-logo-2026.svg"), PUBLIC_DOMAIN), [MONEY], 1.0),
     "polymarket": ((COMMONS.format(path="e/ec/Polymarket.svg", name="Polymarket.svg"),
                     COMMONS_FILE.format(name="Polymarket.svg"), PUBLIC_DOMAIN), [ODDS], 1.0),
     # The marks of the sources Kalshi's US-economy markets settle on, one beside each board row.
@@ -268,16 +270,14 @@ LOGOS = {
                             name="Seal_of_the_United_States_Federal_Reserve_System.svg"),
              COMMONS_FILE.format(name="Seal_of_the_United_States_Federal_Reserve_System.svg"), PUBLIC_DOMAIN), [SHARED], 1.0),
     "nber": (("https://upload.wikimedia.org/wikipedia/commons/2/2f/NBER_Logo.gif",
-              COMMONS_FILE.format(name="NBER_Logo.gif"), PUBLIC_DOMAIN), [ODDS], "white_ground"),
-    "bls": ((COMMONS.format(path="7/76/Bureau_of_Labor_Statistics_logo.svg", name="Bureau_of_Labor_Statistics_logo.svg"),
-             COMMONS_FILE.format(name="Bureau_of_Labor_Statistics_logo.svg"), PUBLIC_DOMAIN), [ODDS], 1.0),
+              COMMONS_FILE.format(name="NBER_Logo.gif"), PUBLIC_DOMAIN), [MONEY], "white_ground"),
     "bea": ((COMMONS.format(path="e/ef/US-BureauOfEconomicAnalysis-Logo.svg", name="US-BureauOfEconomicAnalysis-Logo.svg"),
-             COMMONS_FILE.format(name="US-BureauOfEconomicAnalysis-Logo.svg"), PUBLIC_DOMAIN), [ODDS], 1.0),
+             COMMONS_FILE.format(name="US-BureauOfEconomicAnalysis-Logo.svg"), PUBLIC_DOMAIN), [MONEY], 1.0),
     "aaa": ((COMMONS.format(path="d/d4/American-Automobile-Association-Logo.svg",
                             name="American-Automobile-Association-Logo.svg"),
-             COMMONS_FILE.format(name="American-Automobile-Association-Logo.svg"), PUBLIC_DOMAIN), [ODDS], 1.0),
+             COMMONS_FILE.format(name="American-Automobile-Association-Logo.svg"), PUBLIC_DOMAIN), [MONEY], 1.0),
     "spdji": ((COMMONS.format(path="c/c4/S%26P_Dow_Jones_Indices_logo.svg", name="S%26P_Dow_Jones_Indices_logo.svg"),
-               COMMONS_FILE.format(name="S&P_Dow_Jones_Indices_logo.svg"), PUBLIC_DOMAIN), [ODDS], 1.0),
+               COMMONS_FILE.format(name="S&P_Dow_Jones_Indices_logo.svg"), PUBLIC_DOMAIN), [MONEY], 1.0),
     "bitcoin": ((COMMONS.format(path="4/46/Bitcoin.svg", name="Bitcoin.svg"),
                  COMMONS_FILE.format(name="Bitcoin.svg"), PUBLIC_DOMAIN), [SHARED], 1.0),
     # The launch page's markets: a market's subject by its own mark on its tag.
@@ -517,7 +517,7 @@ LOGOS = {
              PUBLIC_DOMAIN), [DIGEST], 1.0),
     "eia": ((COMMONS.format(path="1/1f/Energy_Information_Administration_logo.svg",
                             name="Energy_Information_Administration_logo.svg"),
-             COMMONS_FILE.format(name="Energy_Information_Administration_logo.svg"), PUBLIC_DOMAIN), [DIGEST], 1.0),
+             COMMONS_FILE.format(name="Energy_Information_Administration_logo.svg"), PUBLIC_DOMAIN), [MONEY], 1.0),
     "sdo": ((COMMONS.format(path="e/ec/Solar_Dynamics_Observatory_insignia.svg", name="Solar_Dynamics_Observatory_insignia.svg"),
              COMMONS_FILE.format(name="Solar_Dynamics_Observatory_insignia.svg"), PUBLIC_DOMAIN), [DIGEST], 1.0),
     "esa_webb": (("https://esawebb.org/assets/images/esa-jwst-logo.png", "https://esawebb.org/",
@@ -527,9 +527,9 @@ LOGOS = {
     "treasury": ((COMMONS.format(path="c/cb/Seal_of_the_United_States_Department_of_the_Treasury.svg",
                                  name="Seal_of_the_United_States_Department_of_the_Treasury.svg"),
                   COMMONS_FILE.format(name="Seal_of_the_United_States_Department_of_the_Treasury.svg"), PUBLIC_DOMAIN),
-                 [DIGEST], 1.0),
+                 [MONEY], 1.0),
     "alternative_me": (("https://alternative.me/images/alternative-me-logo.png", "https://alternative.me/crypto/fear-and-greed-index/",
-                        "Alternative.me's logo from its own site header, shown to name the source"), [DIGEST], 1.0),
+                        "Alternative.me's logo from its own site header, shown to name the source"), [MONEY], 1.0),
     "wordle": ((COMMONS.format(path="a/a7/The_New_York_Times_Wordle.svg", name="The_New_York_Times_Wordle.svg"),
                 COMMONS_FILE.format(name="The_New_York_Times_Wordle.svg"), PUBLIC_DOMAIN), [DIGEST], 1.0),
     "billboard": ((COMMONS.format(path="9/95/Billboard_logo.svg", name="Billboard_logo.svg"),

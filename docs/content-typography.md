@@ -37,7 +37,7 @@ matched to the old UI face using `8H`; nominal font size alone is misleading.
 | Plugin | Change | Preserved boundaries |
 | --- | --- | --- |
 | `cn_hot_search` | Restored the existing Microsoft YaHei chain through `PageCanvas` at the owner's request | Source logos, rank geometry, story selection and explicit nondefault `fontFamily` |
-| `daily_digest` | News pair through `ContentCanvas` | Content cards, image area, poem text and explicit nondefault `fontFamily` |
+| `daily_digest` | News pair through `ContentCanvas` | Headline blocks and their pictures, image area, poem text and explicit nondefault `fontFamily` |
 | `ai_papers` | Restored the existing Microsoft YaHei regular/bold chain through `PageCanvas` at the owner's request | Original English, Chinese translation, abstract, figures, image ranks and explicit nondefault `fontFamily` |
 | `tech_play` | Restored the existing Microsoft YaHei chain through `PageCanvas` at the owner's request; body and small labels retain bold | Service state, game/paper blocks, image ranks and explicit nondefault `fontFamily` |
 | `telegram_digest` | News pair at the existing `_font` boundary | Curation, source/age fields, lead/list wrapping and picture placement |

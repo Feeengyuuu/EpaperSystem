@@ -1,16 +1,5 @@
 {
   "logos": {
-    "alternative_me": {
-      "source": "https://alternative.me/images/alternative-me-logo.png",
-      "page": "https://alternative.me/crypto/fear-and-greed-index/",
-      "licence": "Alternative.me's logo from its own site header, shown to name the source",
-      "source_sha256": "f2a1bd37a6d768ca7249bf503ce4530c6583b78fcb3762692a3b69c128835dc3",
-      "size": [
-        68,
-        64
-      ],
-      "sha256": "f4b115d07d919c02ca8cdc004a3361f9aa68ecf09bc9d484535fa7473ce8f60d"
-    },
     "douban": {
       "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/aa/Douban_logo.svg/500px-Douban_logo.svg.png",
       "page": "https://commons.wikimedia.org/wiki/File:Douban_logo.svg",
@@ -32,17 +21,6 @@
         64
       ],
       "sha256": "ff2fa4047d858040f67b7ec2336ded07109dc5732dd628aa09f5907b2676e069"
-    },
-    "eia": {
-      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1f/Energy_Information_Administration_logo.svg/500px-Energy_Information_Administration_logo.svg.png",
-      "page": "https://commons.wikimedia.org/wiki/File:Energy_Information_Administration_logo.svg",
-      "licence": "Public domain (Wikimedia Commons)",
-      "source_sha256": "5675b3a82c52547ab5f2831a545cc81cb1baaa5c76fe269c8626be57b4da4a00",
-      "size": [
-        87,
-        64
-      ],
-      "sha256": "98555c90040c0407c430e8b570c2e76805d52d98cd6b8fa93c509e87929b5101"
     },
     "esa_hubble": {
       "source": "https://esahubble.org/assets/images/logo.9ab14af4d8f2.png",
@@ -121,17 +99,6 @@
         50
       ],
       "sha256": "8b52eba9e1ebca63efb7a643d80d0a9984a03f16b2ae5aad28eba2cc577bdd3b"
-    },
-    "treasury": {
-      "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/c/cb/Seal_of_the_United_States_Department_of_the_Treasury.svg/500px-Seal_of_the_United_States_Department_of_the_Treasury.svg.png",
-      "page": "https://commons.wikimedia.org/wiki/File:Seal_of_the_United_States_Department_of_the_Treasury.svg",
-      "licence": "Public domain (Wikimedia Commons)",
-      "source_sha256": "0e08dab1fd727fb4e0c933f8b9b64a87305882753067c671967751bfb9a97550",
-      "size": [
-        64,
-        64
-      ],
-      "sha256": "17b607396b76551d0e4579f7488e86bc48ed2252aa6e252519fb3bc89fea645e"
     },
     "wordle": {
       "source": "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a7/The_New_York_Times_Wordle.svg/500px-The_New_York_Times_Wordle.svg.png",

@@ -45,17 +45,21 @@ FEAR_GREED_URL = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata
 BROWSER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
 # CNN's five bands of its 0-100 score, in Chinese.
 FEAR_GREED_BANDS = ((25, "极度恐惧"), (45, "恐惧"), (55, "中性"), (75, "贪婪"), (101, "极度贪婪"))
-FEAR_GREED_HISTORY = 60
+FEAR_GREED_HISTORY = 260
 # Nasdaq's public earnings calendar, one day per request (about 107 KB, 20 KB gzipped): the
 # keyless source of this week's reports when no Finnhub key is set.
 NASDAQ_EARNINGS_URL = "https://api.nasdaq.com/api/calendar/earnings"
 NASDAQ_EARNINGS_DAYS = 5
 NASDAQ_HOURS = {"time-pre-market": "bmo", "time-after-hours": "amc"}
 FX_CURRENCIES = ("CNY", "EUR", "JPY", "HKD")
+# A year of dollar/yuan, with room for the days the ECB does not fix.
+FX_DAYS = 372
 DEFAULT_COINS = ("bitcoin", "ethereum")
 DEFAULT_SYMBOLS = ("AAPL", "NVDA", "TSLA", "GOOGL", "MSFT")
-# Yahoo symbols: 13-week bill, 5/10/30-year Treasury yields, dollar index, gold.
-MARKET_SYMBOLS = ("^IRX", "^FVX", "^TNX", "^TYX", "DX-Y.NYB", "GC=F")
+# Yahoo symbols: 13-week bill, 5/10/30-year Treasury yields, dollar index, gold, and the S&P 500.
+MARKET_SYMBOLS = ("^IRX", "^FVX", "^TNX", "^TYX", "DX-Y.NYB", "GC=F", "^GSPC")
+# The figures that take turns as the page's focus keep every close of the year, dated.
+DATED_SYMBOLS = ("DX-Y.NYB", "GC=F", "^TNX")
 CURVE_POINTS = (("^IRX", "3月"), ("^FVX", "5年"), ("^TNX", "10年"), ("^TYX", "30年"))
 MAX_SYMBOLS = 12
 MAX_NEWS = 12
@@ -156,11 +160,13 @@ def normalize_fx(payload):
                 series[currency].append([day, round(value, 5)])
     if len(series["CNY"]) < 2:
         raise ValueError("Frankfurter returned too few CNY rates")
+    # Only the yuan's year is drawn; the others show their latest rate.
+    series = {currency: rows if currency == "CNY" else rows[-1:] for currency, rows in series.items()}
     return {"base": "USD", "series": series, "date": series["CNY"][-1][0]}
 
 
 def fetch_fx(now, context):
-    start = (now.date() - timedelta(days=40)).isoformat()
+    start = (now.date() - timedelta(days=FX_DAYS)).isoformat()
     url = FX_URL.format(start=start, end="")
     payload = _get("GET", url, context, max_bytes=256 * 1024,
                    params={"from": "USD", "to": ",".join(FX_CURRENCIES)})
@@ -273,7 +279,8 @@ def valid_trending(data):
 
 # --- Yields, dollar index and gold (Yahoo chart) ----------------------------------------------
 
-def normalize_chart(payload):
+def chart_points(payload):
+    """A Yahoo chart's closes, [(unix seconds, close), ...] oldest first."""
     result = (((payload or {}).get("chart") or {}).get("result") or [None])[0]
     if not isinstance(result, dict):
         raise ValueError("Yahoo chart returned no result")
@@ -282,16 +289,25 @@ def normalize_chart(payload):
     points = [(int(stamp), _finite(close)) for stamp, close in zip(stamps, closes) if _finite(close) is not None]
     if len(points) < 2:
         raise ValueError("Yahoo chart returned too few closes")
-    meta = result.get("meta") or {}
+    return points
+
+
+def normalize_chart(payload, *, dated=False):
+    """A symbol's last price, where it stood a month and a year ago, its 52-week range and its year as
+    a line; with ``dated`` also every close with its time."""
+    points = chart_points(payload)
+    meta = payload["chart"]["result"][0].get("meta") or {}
     last = _finite(meta.get("regularMarketPrice")) or points[-1][1]
     cutoff = points[-1][0] - 30 * 86400
     month_ago = next((value for stamp, value in points if stamp >= cutoff), points[0][1])
-    quote = {"last": round(last, 4), "month_ago": round(month_ago, 4),
+    quote = {"last": round(last, 4), "month_ago": round(month_ago, 4), "year_ago": round(points[0][1], 4),
              "series": [round(value, 4) for value in downsample([value for _stamp, value in points])]}
     # The meta block carries the 52-week range whatever chart range was asked for.
     low, high = _finite(meta.get("fiftyTwoWeekLow")), _finite(meta.get("fiftyTwoWeekHigh"))
     if low is not None and high is not None and 0 < low < high:
         quote["low_52w"], quote["high_52w"] = round(low, 4), round(high, 4)
+    if dated:
+        quote["days"] = [[stamp, round(value, 4)] for stamp, value in points]
     return quote
 
 
@@ -300,8 +316,8 @@ def fetch_markets(context):
     for symbol in MARKET_SYMBOLS:
         try:
             payload = _get("GET", YAHOO_CHART_URL.format(symbol=symbol), context, max_bytes=256 * 1024,
-                           params={"range": "3mo", "interval": "1d"})
-            quotes[symbol] = normalize_chart(payload)
+                           params={"range": "1y", "interval": "1d"})
+            quotes[symbol] = normalize_chart(payload, dated=symbol in DATED_SYMBOLS)
         except (HttpClientError, ValueError, KeyError, TypeError):
             continue  # one unavailable symbol leaves the others standing
     if "^TNX" not in quotes:
@@ -329,12 +345,13 @@ def normalize_fear_greed(payload):
     score = _finite(reading.get("score"))
     if score is None or not 0 <= score <= 100:
         raise ValueError("CNN returned no Fear & Greed score")
-    history = [_finite(point.get("y")) for point in ((payload.get("fear_and_greed_historical") or {}).get("data") or [])
-               if isinstance(point, dict)]
+    history = [[int(_finite(point.get("x")) or 0) // 1000, _finite(point.get("y"))]
+               for point in ((payload.get("fear_and_greed_historical") or {}).get("data") or []) if isinstance(point, dict)]
     return {"score": round(score, 1), "timestamp": str(reading.get("timestamp") or ""),
             "previous_close": _finite(reading.get("previous_close")), "week": _finite(reading.get("previous_1_week")),
             "month": _finite(reading.get("previous_1_month")), "year": _finite(reading.get("previous_1_year")),
-            "history": [round(value, 1) for value in history if value is not None][-FEAR_GREED_HISTORY:]}
+            "history": [[stamp, round(value, 1)] for stamp, value in history
+                        if stamp and value is not None][-FEAR_GREED_HISTORY:]}
 
 
 def fetch_fear_greed(context):
@@ -385,6 +402,13 @@ def cpi_reading(points):
     raise ValueError("CPI series has no month with a year-ago reading")
 
 
+def _macro_history(cpi, unemployment):
+    """The lines behind the two readings: year-over-year CPI and the unemployment rate, by month."""
+    yearly = [(period, _yoy(cpi, period)) for period, _value in cpi]
+    return {"cpi": [[period, value] for period, value in yearly if value is not None],
+            "unemployment": [[period, value] for period, value in unemployment]}
+
+
 def normalize_bls(cpi_payload, unemployment_payload):
     def series(payload):
         results = ((payload or {}).get("Results") or {}).get("series") or [{}]
@@ -398,6 +422,7 @@ def normalize_bls(cpi_payload, unemployment_payload):
         "cpi": cpi_reading(cpi),
         "unemployment": {"value": unemployment[-1][1], "previous": unemployment[-2][1],
                          "period": unemployment[-1][0]},
+        "history": _macro_history(cpi, unemployment),
     }
 
 
@@ -412,16 +437,18 @@ def _fred_series(series_id, api_key, context, limit):
 
 def fetch_macro(fred_key, context):
     if fred_key:
-        # Two years of months, so a skipped month still leaves a year-ago match.
-        cpi = _fred_series("CPIAUCSL", fred_key, context, 26)
-        unrate = _fred_series("UNRATE", fred_key, context, 4)
+        # Three years of months: a skipped one still leaves a year-ago match, and two years make the line.
+        cpi = _fred_series("CPIAUCSL", fred_key, context, 38)
+        unrate = _fred_series("UNRATE", fred_key, context, 26)
         fed = _fred_series("DFF", fred_key, context, 30)
         mortgage = _fred_series("MORTGAGE30US", fred_key, context, 5)
         if len(cpi) < 13 or len(unrate) < 2:
             raise ValueError("FRED returned too few observations")
+        months = sorted((day[:7], value) for day, value in cpi)
         return {
             "source": "FRED",
-            "cpi": cpi_reading(sorted((day[:7], value) for day, value in cpi)),
+            "cpi": cpi_reading(months),
+            "history": _macro_history(months, sorted((day[:7], value) for day, value in unrate)),
             "unemployment": {"value": unrate[0][1], "previous": unrate[1][1], "period": unrate[0][0][:7]},
             "fed_funds": {"value": fed[0][1], "previous": fed[-1][1], "period": fed[0][0]} if fed else None,
             "mortgage30": {"value": mortgage[0][1], "previous": mortgage[-1][1], "period": mortgage[0][0]}

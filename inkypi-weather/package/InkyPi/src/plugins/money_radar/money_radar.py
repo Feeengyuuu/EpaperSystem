@@ -1,5 +1,5 @@
-"""Money Radar: FX, crypto, Treasury yields and macro, plus news, earnings and filings for holdings;
-two places on the page take turns with the rotating feeds of extras.py."""
+"""Money Radar: FX, crypto, Treasury yields and macro with what prediction markets expect of them, plus
+news, earnings and filings for holdings; extras.py feeds the panels that take turns and the slow figures."""
 
 from __future__ import annotations
 
@@ -27,8 +27,11 @@ logger = logging.getLogger(__name__)
 PLUGIN_ID = "money_radar"
 CACHE_SCHEMA = 1
 # Room for the feeds, a week of Nasdaq calendar days (each kept to the holdings' rows) and the
-# rotating feeds with their note of failed tries.
-CACHE_BUDGET = CacheBudget(30 * 86400, 40, 4 * 1024 * 1024)
+# optional feeds with their note of failed tries.
+CACHE_BUDGET = CacheBudget(30 * 86400, 60, 4 * 1024 * 1024)
+# The quotes' cache file is still named by the symbols it first held: the S&P 500 joined them later, and
+# a new name would leave the page without quotes until its next refresh.
+MARKETS_IDENTITY = {"symbols": ["^IRX", "^FVX", "^TNX", "^TYX", "DX-Y.NYB", "GC=F"]}
 DEFAULT_FONT = "Microsoft YaHei"
 TASK_SECONDS = 45
 # Allow a slow connection and a response inside the same quote deadline.
@@ -114,7 +117,7 @@ class MoneyRadar(BasePlugin):
             return min(QUOTE_MAX_SECONDS, max(QUOTE_MIN_SECONDS, spare))
 
         results = {
-            "markets": load(Source("markets", {"symbols": list(sources.MARKET_SYMBOLS)}, sources.fetch_markets,
+            "markets": load(Source("markets", MARKETS_IDENTITY, sources.fetch_markets,
                                    fresh_seconds=1800, usable_seconds=2 * 86400, validate=sources.valid_markets,
                                    timeout_seconds=12)),
             "fx": load(Source("fx", {"base": "USD", "to": list(sources.FX_CURRENCIES)},
@@ -165,11 +168,11 @@ class MoneyRadar(BasePlugin):
         # Respect a block from the same CoinGecko host. Rotating feeds have
         # their own failure cooldown and cannot override a core read failure.
         retry_core = not force and core_failure and book.transient_network_failure
-        # The rotating feeds (extras.py): CBOE positioning, China's markets and retail chatter. At most one is
-        # fetched a refresh, and like the trending coins they stay outside the page's provenance.
-        rotating = extras.load(book, now, allow_network=allow_network, context=context, force=force)
+        # The optional feeds (extras.py): the panels that take turns, Kalshi's expectations and the slow public
+        # figures. A refresh fetches one or two, and like the trending coins they stay outside the page's provenance.
+        optional = extras.load(book, now, allow_network=allow_network, context=context, force=force, coins=coins)
         book.log_summary(PLUGIN_ID, context)
-        return {**results, "trending": trending, "extras": rotating, "symbols": list(symbols),
+        return {**results, "trending": trending, "extras": optional, "symbols": list(symbols),
                 "transient_network_failure": retry_core,
                 "symbols_from_portfolio": from_portfolio, "provenance": combined_provenance(results.values())}
 

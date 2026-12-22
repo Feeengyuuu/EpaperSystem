@@ -2,7 +2,7 @@
   "generator": "image/gpt-image-2.5-sunburst (Creative Claw)",
   "generated": "2026-10-23",
   "processing": "cropped to the alpha bounding box, scaled to 96 px on the long side with LANCZOS, alpha kept",
-  "rendering": "macro tile icons and the yield-curve title icon, drawn 18 px high",
+  "rendering": "the marks of the page's figures: the focus 28 px high, a list or strip row 17-18 px",
   "icons": {
     "macro-cpi.png": {
       "job_id": "e04642e6-44ce-4e04-a69f-79440b0dcb7b",
@@ -38,24 +38,6 @@
       "size": [
         96,
         63
-      ]
-    },
-    "macro-fed_funds.png": {
-      "job_id": "9b0538dc-a893-4160-99f2-2fa784c13f5b",
-      "source_sha256": "d1462655fc5cfd1d7b4691bff7105cf9fe660e8a7b1b10962828b7dec5cef8d5",
-      "sha256": "da8669b16fd15ab602587e61f70747834ea3914542354b828dd8ea2ac7c32a36",
-      "size": [
-        96,
-        92
-      ]
-    },
-    "macro-mortgage30.png": {
-      "job_id": "ee493c07-82b3-436f-b929-5edd04b2dd1b",
-      "source_sha256": "1c235177e4f5367bc3f5e96c6e220e5039f7f5fd215891e3a24b7d833de2af06",
-      "sha256": "a19d20498c862a1721b014d2e7802b6aa6bc41099f3c3c4f28fb0175370e0694",
-      "size": [
-        96,
-        89
       ]
     },
     "macro-curve.png": {
