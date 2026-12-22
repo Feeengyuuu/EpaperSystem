@@ -92,6 +92,8 @@ MAINLAND_FEED_HOST_HINTS = (
 LEAD_IMAGE_HOSTS = ("static01.nyt.com", "ichef.bbci.co.uk", "npr.brightspotcdn.com", "media.npr.org", "i.guim.co.uk",
                     "www.aljazeera.com", "static.dw.com", "d3i6fh83elv35t.cloudfront.net", "i.abcnewsfe.com",
                     "s.abcnews.com", "s.france24.com", "i2.chinanews.com.cn", "i3.chinanews.com.cn", "newsstatic.rthk.hk")
+# An outlet's own logo, given where a story has no photo.
+PLACEHOLDER_IMAGE = re.compile(r"abc_news_default|default[-_]image|placeholder", re.I)
 # BBC's Chinese feed: its simplified address answers with the traditional edition since 2026-11,
 # so its items are marked to be shown only when they convert to simplified whole.
 TRADITIONAL_FEED_HINTS = ("bbci.co.uk/zhongwen/", "bbc.co.uk/zhongwen/", "bbc.com/zhongwen/")
@@ -100,10 +102,10 @@ PAGE_ONLY_ITEM_FIELDS = frozenset({"image", "script"})
 
 
 def lead_image_url(value: Any) -> str | None:
-    """The picture's https link when it is on one of LEAD_IMAGE_HOSTS, else None."""
+    """The picture's https link when it is a photo on one of LEAD_IMAGE_HOSTS, else None."""
     url = str(value or "").strip()
     host = re.sub(r"^https://", "", url).split("/")[0].lower() if url.startswith("https://") else ""
-    return url if host in LEAD_IMAGE_HOSTS else None
+    return url if host in LEAD_IMAGE_HOSTS and not PLACEHOLDER_IMAGE.search(url) else None
 
 
 def entry_image(entry: Any) -> str:
