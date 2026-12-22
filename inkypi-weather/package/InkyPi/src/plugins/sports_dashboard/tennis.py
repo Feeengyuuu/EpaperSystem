@@ -1,5 +1,6 @@
-"""ATP and WTA tennis for the lower panel: ESPN's keyless tennis scoreboards (about 260 KB and
-500 KB, each the tour's tournaments of the week with their whole draws).
+"""ATP and WTA tennis for the lower panel: ESPN's keyless tennis scoreboards (from 50 KB to the
+2 MB of a Grand Slam, each the tour's tournaments of the week with their whole draws: a combined
+event's board carries the men's and the women's for both tours).
 
 Only the singles main draw is kept: each match's round (in Chinese), state, start, ESPN's one-line
 result and both players with their seed, country flag, headshot and set scores (tie-breaks
@@ -28,7 +29,7 @@ HEADSHOT_URL = "https://a.espncdn.com/i/headshots/tennis/players/full/{id}.png"
 TOURS = ("ATP", "WTA")
 # v2: each tournament keeps ESPN's whole place line ("place"), which finds its own mark and venue.
 VERSION = "tennis-scoreboard-v3"
-MAX_BYTES = 1536 * 1024
+MAX_BYTES = 4 * 1024 * 1024
 TTL_SECONDS = 5 * 60
 MATCHES_KEPT = 16
 SHOWN = 3
@@ -89,11 +90,12 @@ def _city(place):
     return parts[0][:30] if parts else ""
 
 
-def _champion(raw):
-    """Last year's singles winner, as ESPN names them on the tournament."""
+def _champion(raw, tour):
+    """The tour's last singles winner, as ESPN names them on the tournament."""
+    singles = "womens-singles" if tour == "WTA" else "mens-singles"
     for winner in raw.get("previousWinners") or []:
         kind = winner.get("type") if isinstance(winner, dict) else None
-        if isinstance(kind, dict) and str(kind.get("slug") or "").endswith("singles"):
+        if isinstance(kind, dict) and kind.get("slug") == singles:
             return str(winner.get("displayName") or "")[:36]
     return ""
 
@@ -124,9 +126,10 @@ def tournament_category(tournament):
         if re.search(WTA_1000, name) or "1000" in name:
             return "1000"
         return "500" if re.search(WTA_500, name) else "250"
-    if _match_name(name, THOUSANDS) or re.search(r"masters|1000", name):
-        return "1000"
-    return "500" if re.search(ATP_500, name) else "250"
+    # Dubai, Doha and Beijing are 1000s for the women only.
+    if re.search(ATP_500, name):
+        return "500"
+    return "1000" if _match_name(name, THOUSANDS) or re.search(r"masters|1000", name) else "250"
 
 
 def tournament_mark(tournament):
@@ -160,12 +163,10 @@ def _match_name(name, table):
 
 
 def tournament_tier(tournament):
-    name = (tournament or {}).get("name")
-    if (tournament or {}).get("major") or _match_name(name, SLAMS) or _match_name(name, FINALS):
+    category = tournament_category(tournament)
+    if (tournament or {}).get("major") or category in MARKS or category == "finals":
         return "A"
-    if _match_name(name, THOUSANDS) or re.search(r"masters|1000", str(name or "").lower()):
-        return "B"
-    return "C"
+    return "B" if category == "1000" else "C"
 
 
 def tournament_zh(name):
@@ -247,15 +248,17 @@ def _ordered(matches):
 
 
 def parse_scoreboard(payload, tour, now=None):
-    """Each tournament's main draw singles, bounded after choosing the most useful matches."""
+    """Each tournament's main draw singles of ``tour``, bounded after choosing the most useful
+    matches."""
     tournaments = []
+    other_tour = "men" if tour == "WTA" else "women"
     for raw in (payload or {}).get("events") or [] if isinstance(payload, dict) else []:
         if not isinstance(raw, dict):
             continue
         matches = []
         for group in raw.get("groupings") or []:
             name = str(((group or {}).get("grouping") or {}).get("displayName") or "")
-            if "singles" not in name.lower():
+            if "singles" not in name.lower() or name.lower().startswith(other_tour):
                 continue
             for item in group.get("competitions") or []:
                 if isinstance(item, dict) and not str((item.get("round") or {}).get("displayName") or "").startswith("Qualifying"):
@@ -270,7 +273,7 @@ def parse_scoreboard(payload, tour, now=None):
         venue = raw.get("venue") if isinstance(raw.get("venue"), dict) else {}
         tournament = {"id": str(raw.get("id") or ""), "tour": tour, "name": str(raw.get("name") or "")[:60],
                       "city": _city(venue.get("displayName")),
-                      "place": str(venue.get("displayName") or "").strip()[:80], "champion": _champion(raw),
+                      "place": str(venue.get("displayName") or "").strip()[:80], "champion": _champion(raw, tour),
                       "start": str(raw.get("date") or ""), "end": str(raw.get("endDate") or ""),
                       "major": bool(raw.get("major")), "matches": matches}
         tournament["name_zh"] = tournament_zh(tournament["name"])
@@ -364,13 +367,17 @@ def candidate(card, now):
 def load_card(plugin, settings, now):
     now = now.astimezone(timezone.utc)
 
+    def read(client, deadline, tour):
+        # A Slam's board is large: it is let go before the other tour's is asked for.
+        response = client.request_json("GET", SCOREBOARD_URL.format(tour=tour.lower()),
+                                       timeout=extra_feeds.remaining(deadline), max_bytes=MAX_BYTES)
+        return parse_scoreboard(response.data, tour, now)
+
     def fetch(client, deadline):
         data = {}
         for tour in TOURS:
             try:
-                response = client.request_json("GET", SCOREBOARD_URL.format(tour=tour.lower()),
-                                               timeout=extra_feeds.remaining(deadline), max_bytes=MAX_BYTES)
-                data[tour] = parse_scoreboard(response.data, tour, now)
+                data[tour] = read(client, deadline, tour)
             except TaskCancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 - one tour alone still fills the panel.

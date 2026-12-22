@@ -192,6 +192,61 @@ def test_tennis_leads_with_live_play_then_the_next_start_and_a_result():
     assert tennis.build_card({"ATP": {"tournaments": []}}, NOW) is None
 
 
+def _brisbane():
+    """A combined event as both tours' boards carry it: the women's draw and the men's."""
+    def draw(tour, first, second):
+        return {"grouping": {"displayName": f"{tour} Singles"}, "competitions": [
+            _match("Round 1", "2026-11-07T19:00Z", "pre", _player("61", first, "", ""), _player("62", second, "", ""))]}
+
+    return {"id": "1-2027", "name": "Brisbane International presented by ANZ", "venue": {"displayName": "Brisbane, Australia"},
+            "previousWinners": [{"displayName": "Jiri Lehecka", "type": {"slug": "mens-singles"}},
+                                {"displayName": "Aryna Sabalenka", "type": {"slug": "womens-singles"}}],
+            "groupings": [draw("Women's", "Kimberly Birrell", "Olga Danilovic"),
+                          draw("Men's", "James Duckworth", "Alex Michelsen")]}
+
+
+def test_each_tour_keeps_its_own_draw_and_champion_of_a_combined_event():
+    week = {tour: tennis.parse_scoreboard({"events": [_brisbane()]}, tour) for tour in tennis.TOURS}
+    card = tennis.build_card(week, NOW)
+
+    names = {column["tour"]: [match["players"][0]["name"] for match in column["shown"]] for column in card["columns"]}
+    assert names == {"ATP": ["James Duckworth"], "WTA": ["Kimberly Birrell"]}
+    assert {tour: board["tournaments"][0]["champion"] for tour, board in week.items()} == {
+        "ATP": "Jiri Lehecka", "WTA": "Aryna Sabalenka"}
+
+
+def test_a_grand_slams_board_is_read_whole(tmp_path, monkeypatch):
+    import contextlib
+    from types import SimpleNamespace
+
+    from utils.http_client import ResponseTooLarge
+
+    size = 2_073_027  # ESPN's WTA board of 2026-07-06, during Wimbledon.
+
+    class Client:
+        def request_json(self, method, url, *, max_bytes, timeout):
+            if size > max_bytes:
+                raise ResponseTooLarge(max_bytes)
+            return SimpleNamespace(data={"events": [_brisbane()]})
+
+    monkeypatch.setattr(extra_feeds, "create_single_attempt_http_client", lambda: contextlib.nullcontext(Client()))
+    card, state = tennis.load_card(_Plugin(tmp_path), {}, NOW)
+    assert state == "ESPN TENNIS LIVE" and set(card["tours"]) == {"ATP", "WTA"}
+
+
+def test_an_event_ranks_by_its_own_tours_level():
+    # 1000s for the women, 500s for the men.
+    for name in ("Dubai Duty Free Tennis Championships", "Qatar ExxonMobil Open", "China Open"):
+        levels = {tour: (tennis.tournament_category({"name": name, "tour": tour}), tennis.tournament_tier({"name": name, "tour": tour}))
+                  for tour in tennis.TOURS}
+        assert levels == {"ATP": ("500", "C"), "WTA": ("1000", "B")}, name
+    for name in ("BNP Paribas Open", "Miami Open presented by Itau", "Rolex Monte-Carlo Masters", "Mutua Madrid Open",
+                 "Internazionali BNL d'Italia", "National Bank Open", "Cincinnati Open", "Rolex Shanghai Masters",
+                 "Rolex Paris Masters"):
+        assert tennis.tournament_category({"name": name, "tour": "ATP"}) == "1000", name
+        assert tennis.tournament_tier({"name": name, "tour": "ATP"}) == "B", name
+
+
 def test_an_early_round_at_a_small_event_is_not_a_live_game():
     small = tennis.parse_scoreboard(ATP, "ATP")
     small["tournaments"][0]["name"] = "Chennai Open"
