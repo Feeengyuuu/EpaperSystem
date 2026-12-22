@@ -1067,11 +1067,54 @@ def test_receipt_commits_exact_group_once_and_foreign_canceled_late_are_noops(tm
     assert profile["date_buckets"]["2026-07-12"]["seen_illust_ids"][-len(pending_ids):] == pending_ids
 
 
+def test_the_pool_day_starts_after_pixiv_publishes_at_noon_jst(monkeypatch):
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+
+    def day(*stamp):
+        monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 12, *stamp, tzinfo=timezone.utc))
+        return plugin._day_key()
+
+    # 01:13 JST on the 23rd: the newest ranking is still the one published on the 22nd.
+    assert day(22, 16, 13) == "2026-12-22"
+    assert day(23, 3, 30) == "2026-12-22"
+    assert day(23, 4, 0) == "2026-12-23"
+
+
+def test_the_last_days_pictures_stay_on_show_until_the_new_days_refresh(tmp_path, monkeypatch):
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    settings = bound_settings()
+    monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
+    warm_bank(tmp_path, date_key="2026-07-12")
+    monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 7, 13, 6, 0, tzinfo=timezone.utc))
+    assert plugin._day_key() == "2026-07-13"
+    for name in ("_fetch_ranking_page", "_download_to_temp", "_request_ranking_target"):
+        monkeypatch.setattr(plugin, name, lambda *_args, **_kwargs: pytest.fail("a cached turn used the network"))
+
+    redrawn = plugin._generate_theme_only(settings, DummyDeviceConfig())
+    prepared = plugin.prepare_presentation(
+        settings, DummyDeviceConfig(), request=presentation_request("a" * 32), resolved_theme_context=None)
+
+    assert redrawn.size == (800, 480)
+    assert prepared.changed is True and prepared.image.size == (800, 480)
+    state = json.loads((tmp_path / "presentation-state.json").read_text(encoding="utf-8"))
+    assert profile_for_instance(state)["pending_selection"]["date_key"] == "2026-07-12"
+    # Other settings still wait for their own pictures.
+    changed = plugin.prepare_presentation(
+        {**settings, "backgroundColor": "white"}, DummyDeviceConfig(),
+        request=presentation_request("b" * 32), resolved_theme_context=None)
+    assert changed.changed is False
+    # The refresh starts the new day's pool.
+    provenance = plugin._saved_provenance_for_instance("pixiv-instance")
+    bank = plugin._presentation_bank(settings, (800, 480), plugin._day_key(), provenance)
+    _document, profile = bank.load_for_data()
+    assert profile["date_key"] == "2026-07-13" and profile["records"] == []
+
+
 def test_pending_survives_restart_theme_and_jst_rollover(tmp_path, monkeypatch):
     plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
     settings = bound_settings()
     monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
-    now = {"value": datetime(2026, 7, 12, 14, 59, tzinfo=timezone.utc)}
+    now = {"value": datetime(2026, 7, 13, 3, 59, tzinfo=timezone.utc)}
     monkeypatch.setattr(plugin, "_now_utc", lambda: now["value"])
     warm_bank(tmp_path, date_key="2026-07-12")
     first = plugin.prepare_presentation(
@@ -1084,7 +1127,7 @@ def test_pending_survives_restart_theme_and_jst_rollover(tmp_path, monkeypatch):
     pending = profile_for_instance(first_state)["pending_selection"]
 
     restarted = PixivR18Ranking({"id": "pixiv_r18_ranking"})
-    now["value"] = datetime(2026, 7, 12, 15, 1, tzinfo=timezone.utc)
+    now["value"] = datetime(2026, 7, 13, 4, 1, tzinfo=timezone.utc)
     monkeypatch.setattr(restarted, "_now_utc", lambda: now["value"])
     monkeypatch.setattr(restarted, "_fetch_ranking_page", lambda *_args, **_kwargs: pytest.fail("restart used provider"))
     second = restarted.prepare_presentation(
