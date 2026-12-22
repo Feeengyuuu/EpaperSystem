@@ -1,4 +1,4 @@
-"""Pure geometry for the Stock Tracker portfolio trend chart: no drawing, no plugin state."""
+"""Pure geometry and arithmetic for the Stock Tracker portfolio trend chart: no drawing, no plugin state."""
 
 from __future__ import annotations
 
@@ -84,3 +84,29 @@ def split_at_baseline(curve: Sequence[Point], base_y: float) -> list[tuple[list[
     if any(point != run[0] for point in run[1:]):
         runs.append((run, above))
     return runs
+
+
+def daily_changes(dates: Sequence, values: Sequence[float]) -> list[tuple]:
+    """Each day's move against the day before it, by that day's last value (a close and a later quote
+    of the same day are one day): [(day, change)]."""
+
+    closes: dict[object, float] = {}
+    for day, value in zip(dates, values, strict=True):
+        closes[day] = float(value)
+    days = list(closes)
+    return [(day, closes[day] - closes[before]) for before, day in zip(days, days[1:], strict=False)]
+
+
+def date_ticks(dates: Sequence) -> list[int]:
+    """Where the date axis is labelled: both ends, and each new week between them (each new month over
+    a window longer than ten weeks)."""
+
+    if not dates:
+        return []
+    monthly = (dates[-1] - dates[0]).days > 70
+
+    def period(day) -> tuple[int, int]:
+        return (day.year, day.month) if monthly else day.isocalendar()[:2]
+
+    turns = [index for index in range(1, len(dates) - 1) if period(dates[index]) != period(dates[index - 1])]
+    return [0, *turns, len(dates) - 1] if len(dates) > 1 else [0]

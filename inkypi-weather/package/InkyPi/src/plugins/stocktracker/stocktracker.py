@@ -295,6 +295,13 @@ def _header_money_pieces():
 	return pieces
 TOP_CARDS = (48, 186)
 SUMMARY_CARD_WIDTH = 300
+# The trend card's column of figures and the strip of daily moves under its curve.
+TREND_FACTS_WIDTH = 142
+TREND_BARS_HEIGHT = 20
+# Index funds the account may hold, and the line each stands for in the trend card (day, night).
+BENCHMARK_FUNDS = {"SPY": "S&P 500", "VOO": "S&P 500", "IVV": "S&P 500", "SPLG": "S&P 500", "VTI": "US MARKET",
+				   "ITOT": "US MARKET", "SCHB": "US MARKET"}
+BENCHMARK_INKS = ((92, 72, 200), (178, 160, 255))
 HOLDINGS_TOP = 198
 HOLDING_ROW_MIN_HEIGHT = 15
 HOLDING_ROW_MAX_HEIGHT = 24
@@ -2046,96 +2053,130 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			engraving = ImageChops.multiply(cuts, mask.filter(ImageFilter.MinFilter(3)))
 			img.paste(self._blend(glyph_ink, halo, 0.55), (left - 1, top - 1), engraving)
 
-	def _draw_sparkline(
-		self,
-		img,
-		draw,
-		box,
-		values,
-		history_points=None,
-		history_markers_on_prefix=False,
-		*,
-		window_label=None,
-		date_range=None,
-		extremes=False,
-	):
-		# Local snapshots are already merged into values; they are no longer marked separately.
+	def _draw_trend(self, img, draw, box, values, window_label, *, dates=None, benchmark=None, drivers=None):
+		"""The account's window: its curve above and below where it started, each day's move beneath, and
+		beside them the window's figures. ``benchmark`` is (label, values) of an index held over the same
+		dates; ``drivers`` names the holding behind each day's move."""
 		colors = _active_stock_colors()
 		left, top, right, bottom = box
-		self._draw_box(
-			draw,
-			box,
-			"PORTFOLIO TREND",
-			accent=colors["accent_blue"],
-			fill=colors["panel_blue"],
-			canvas=img,
-		)
-		plot = (left + 16, top + 40, right - 16, bottom - 12)
-		if window_label and len(values) >= 2:
-			self._draw_trend_return(draw, (right - 14, top + 22), values, window_label)
-		if date_range:
-			self._draw_trend_dates(draw, plot, bottom, date_range)
-		chart_bg = self._blend(colors["panel"], colors["paper"], 0.78)
-		draw.rounded_rectangle(
-			plot,
-			radius=4,
-			fill=chart_bg,
-			outline=self._blend(colors["grid"], colors["panel_blue"], 0.65),
-			width=1,
-		)
+		self._draw_box(draw, box, "PORTFOLIO TREND", accent=colors["accent_blue"], fill=colors["panel_blue"], canvas=img)
 		values = [float(value) for value in values]
+		if len(values) >= 2:
+			self._draw_trend_return(draw, (right - 14, top + 22), values, window_label)
+		moves = trend_chart.daily_changes(dates, values) if dates and len(dates) == len(values) else []
+		plot = (left + 16, top + 40, right - (TREND_FACTS_WIDTH + 24 if moves else 16), bottom - 12)
+		chart_bg = self._blend(colors["panel"], colors["paper"], 0.78)
+		draw.rounded_rectangle(plot, radius=4, fill=chart_bg,
+							   outline=self._blend(colors["grid"], colors["panel_blue"], 0.65), width=1)
 		if len(values) < 2:
 			return
 
-		start = values[0]
-		vmin, vmax = trend_chart.value_bounds(values)
-		inner = (plot[0] + (42 if window_label else 8), plot[1] + 6, plot[2] - 10, plot[3] - 6)
+		start, ended_up = values[0], values[-1] >= values[0]
+		rival = benchmark[1] if benchmark and len(benchmark[1]) == len(values) and benchmark[1][0] else None
+		if rival:
+			rival = [start * value / rival[0] for value in rival]
+		bars_top = plot[3] - (TREND_BARS_HEIGHT + 5 if moves else 0)
+		inner = (plot[0] + 50, plot[1] + 6, plot[2] - 10, bars_top - 4)
+		vmin, vmax = trend_chart.value_bounds([*values, *(rival or ())], 0.06 if moves else 0.14)
 		points = trend_chart.plot_points(inner, values, vmin, vmax)
 		curve = trend_chart.monotone_curve(points)
 		base_y = points[0][1]
 		gain, loss = colors["malachite"], colors["cinnabar"]
 
 		self._fill_against_baseline(img, plot, curve, base_y, chart_bg)
-		if window_label and max(values) - min(values) >= 0.005:
-			self._draw_trend_scale(draw, plot, inner, vmin, vmax, chart_bg)
-		self._draw_dashed_line(draw, inner[0] - 3 if window_label else plot[0] + 4,
-							   plot[2] - 4, round(base_y), colors["muted"])
+		self._draw_trend_scale(draw, plot, inner, vmin, vmax, chart_bg, start, base_y)
+		self._draw_dashed_line(draw, inner[0] - 3, plot[2] - 4, round(base_y), colors["muted"])
+		if rival:
+			draw.line([(round(x), round(y)) for x, y in
+					   trend_chart.monotone_curve(trend_chart.plot_points(inner, rival, vmin, vmax))],
+					  fill=self._benchmark_ink(), width=2, joint="curve")
 		for run, above in trend_chart.split_at_baseline(curve, base_y):
-			draw.line(
-				[(round(x), round(y)) for x, y in run],
-				fill=gain if above else loss,
-				width=3,
-				joint="curve",
-			)
-		start_x, start_y = round(points[0][0]), round(base_y)
-		draw.ellipse(
-			(start_x - 3, start_y - 3, start_x + 3, start_y + 3),
-			fill=chart_bg,
-			outline=colors["muted"],
-			width=2,
-		)
-		ended_up = values[-1] >= start
-		baseline_text = ("START " if window_label else "") + self._money(start, 0)
-		baseline_rect = self._draw_baseline_label(draw, plot, base_y, baseline_text, chart_bg, below=ended_up)
-		if extremes:
-			self._draw_extreme_tags(draw, plot, values, points, chart_bg, avoid=[baseline_rect])
-		self._draw_latest_value_marker(
-			draw,
-			(round(points[-1][0]), round(points[-1][1])),
-			gain if ended_up else loss,
-		)
-		if window_label and date_range:
-			self._draw_trend_context(draw, plot, bottom, values, chart_bg)
+			draw.line([(round(x), round(y)) for x, y in run], fill=gain if above else loss, width=3, joint="curve")
+		peak, floor = (values.index(pick(values)) for pick in (max, min))
+		for index in {0, peak, floor} - {len(values) - 1}:
+			x, y = round(points[index][0]), round(points[index][1])
+			draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill=chart_bg, outline=colors["ink"], width=2)
+		self._draw_latest_value_marker(draw, (round(points[-1][0]), round(points[-1][1])), gain if ended_up else loss)
+		if not moves:
+			return
+		self._draw_day_bars(draw, plot, bars_top, moves, dates, points, chart_bg)
+		self._draw_trend_dates(draw, plot, bottom, dates, points)
+		self._draw_trend_facts(img, draw, (plot[2] + 10, plot[1] - 2, right - 14, bottom - 4), values, dates, moves,
+							   (benchmark[0], (rival[-1] / start - 1) * 100) if rival and start else None, drivers or {})
 
-	def _draw_trend_scale(self, draw, plot, inner, vmin, vmax, chart_bg):
-		"""At most three round dollar levels, on the curve's own padded value scale."""
+	@staticmethod
+	def _benchmark_ink():
+		return BENCHMARK_INKS[_active_stock_colors()["mode"] == "night"]
+
+	def _draw_day_bars(self, draw, plot, top, moves, dates, points, chart_bg):
+		"""Each day's gain or loss as a bar over or under a middle line, under its point on the curve."""
 		colors = _active_stock_colors()
+		bottom = plot[3] - 4
+		middle, reach = (top + bottom) // 2, (bottom - top) / 2
+		most = max(abs(change) for _day, change in moves)
+		spacing = (points[-1][0] - points[0][0]) / max(1, len(points) - 1)
+		half = max(0, min(4, int(spacing * 0.32)))
+		at = {day: points[index][0] for index, day in enumerate(dates)}
+		draw.line((plot[0] + 47, middle, plot[2] - 5, middle), fill=self._blend(colors["muted"], chart_bg, 0.45))
+		for day, change in moves:
+			length = round(reach * abs(change) / most) if most else 0
+			if length:
+				x = round(at[day])
+				ends = (middle - length, middle - 1) if change > 0 else (middle + 1, middle + length)
+				draw.rectangle((x - half, ends[0], x + half, ends[1]),
+							   fill=colors["malachite"] if change > 0 else colors["cinnabar"])
+		font = self._font(9, True)
+		draw.text((plot[0] + 4, self._centered_text_y(draw, "DAILY", font, middle)), "DAILY", fill=colors["ink"], font=font)
+
+	def _draw_trend_facts(self, img, draw, box, values, dates, moves, benchmark, drivers):
+		"""The window in figures: the index over the same days, when the account stood highest and lowest,
+		how far it is off that high, its best and worst day with the holding behind each, its up days."""
+		colors = _active_stock_colors()
+		left, top, right, bottom = box
+		label_font, value_font = self._font(10, True), self._font(11, True)
+		high, low = max(values), min(values)
+		short = lambda day: f"{day.month}/{day.day}"  # noqa: E731
+		rows = [(benchmark[0], "", None, f"{benchmark[1]:+.2f}%", "benchmark")] if benchmark else []
+		rows += [("HIGH", short(dates[values.index(high)]), None, self._compact_money(high), None),
+				 ("LOW", short(dates[values.index(low)]), None, self._compact_money(low), None)]
+		if high > 0:
+			rows.append(("OFF HIGH", "", None, f"{(values[-1] / high - 1) * 100:+.2f}%", None))
+		best, worst = (pick(moves, key=lambda move: move[1]) for pick in (max, min))
+		for label, (day, change), shown in (("BEST", best, best[1] > 0), ("WORST", worst, worst[1] < 0)):
+			if shown:
+				rows.append((label, short(day), drivers.get(day), ("+" if change > 0 else "-") + self._compact_money(abs(change)), None))
+		rows.append(("UP DAYS", "", None, f"{sum(change > 0 for _day, change in moves)} / {len(moves)}", None))
+		pitch = (bottom - top) / len(rows)
+		for index, (label, day, symbol, value, mark) in enumerate(rows):
+			y = top + pitch * (index + 0.5)
+			if index:
+				rule = round(top + pitch * index)
+				draw.line((left, rule, right, rule), fill=self._blend(colors["muted"], colors["panel_blue"], 0.3))
+			x = left
+			if mark:
+				draw.line((left, round(y), left + 11, round(y)), fill=self._benchmark_ink(), width=3)
+				x += 15
+			draw.text((x, self._centered_text_y(draw, label, label_font, y)), label, fill=colors["ink"], font=label_font)
+			width = self._text_width(draw, value, value_font)
+			draw.text((right - width, self._centered_text_y(draw, value, value_font, y)), value, fill=colors["ink"], font=value_font)
+			if day:
+				draw.text((left + 47, self._centered_text_y(draw, day, label_font, y)), day, fill=colors["ink"], font=label_font)
+			logo = self._holding_logo_image(symbol, 11, 14) if symbol else None
+			if logo is not None and right - width - 17 >= left + 47 + self._text_width(draw, day, label_font):
+				img.paste(logo, (round(right - width - 17), round(y - logo.height / 2)), logo)
+
+	def _draw_trend_scale(self, draw, plot, inner, vmin, vmax, chart_bg, start, base_y):
+		"""The value the window started from on its own line, and round dollar levels clear of it."""
+		colors = _active_stock_colors()
+		bold, font = self._font(10, True), self._font(9)
+		text = self._compact_money(start)
+		draw.text((plot[0] + 4, self._centered_text_y(draw, text, bold, base_y)), text, fill=colors["ink"], font=bold)
+		if vmax - vmin < 0.005:
+			return
 		raw_step = (vmax - vmin) / 3
 		magnitude = 10 ** math.floor(math.log10(raw_step))
 		step = next(multiplier * magnitude for multiplier in (1, 2, 5, 10) if multiplier * magnitude >= raw_step)
-		font = self._font(9)
 		line = self._blend(colors["muted"], chart_bg, 0.18)
-		ink = self._blend(colors["muted"], chart_bg, 0.72)
 		first = math.ceil(vmin / step) * step
 		for index in range(3):
 			value = first + index * step
@@ -2148,23 +2189,8 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			text = f"${value / scale:.{precision}f}{suffix}"
 			# A tiny observed range can demand more precision than this compact axis can show.
 			# Keep the grid rather than rounding several different levels to the same amount.
-			if self._text_width(draw, text, font) <= inner[0] - plot[0] - 8:
-				draw.text((plot[0] + 4, self._centered_text_y(draw, text, font, y)), text, fill=ink, font=font)
-
-	def _draw_trend_context(self, draw, plot, bottom, values, chart_bg):
-		"""Range and latest distance from the observed high; neither is investment performance."""
-		colors = _active_stock_colors()
-		high, low = max(values), min(values)
-		text = f"RANGE {self._compact_money(high - low)}"
-		if high > 0:
-			text += f"  ·  {(values[-1] / high - 1) * 100:+.2f}% FROM HIGH"
-		font = self._font(9)
-		width = self._text_width(draw, text, font)
-		if width > plot[2] - plot[0] - 130:
-			return
-		y = self._centered_text_y(draw, text, font, (plot[3] + bottom) / 2 + 0.5)
-		draw.text(((plot[0] + plot[2] - width) / 2, y), text,
-				  fill=self._blend(colors["muted"], chart_bg, 0.78), font=font)
+			if abs(y - base_y) >= 11 and self._text_width(draw, text, font) <= inner[0] - plot[0] - 8:
+				draw.text((plot[0] + 4, self._centered_text_y(draw, text, font, y)), text, fill=colors["ink"], font=font)
 
 	def _draw_trend_return(self, draw, anchor, values, window_label):
 		"""Window return right-aligned in the trend card's title row."""
@@ -2193,51 +2219,21 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		)
 		self._draw_change_arrow(draw, value_x - 13, center_y, percent, size=9)
 
-	def _draw_trend_dates(self, draw, plot, bottom, date_range):
+	def _draw_trend_dates(self, draw, plot, bottom, dates, points):
+		"""Both ends of the window and each week (or month) between them that has room, under its point."""
 		colors = _active_stock_colors()
 		font = self._font(9, True)
 		center_y = (plot[3] + bottom) / 2 + 0.5
-		start_text, end_text = (value.strftime("%b %d").upper() for value in date_range)
-		draw.text((plot[0] + 2, self._centered_text_y(draw, start_text, font, center_y)), start_text, fill=colors["ink"], font=font)
-		end_width = self._text_width(draw, end_text, font)
-		draw.text((plot[2] - 2 - end_width, self._centered_text_y(draw, end_text, font, center_y)), end_text, fill=colors["ink"], font=font)
-
-	def _draw_extreme_tags(self, draw, plot, values, points, chart_bg, avoid=()):
-		"""Label the window high above its point and the low below it, skipping any that collide."""
-		colors = _active_stock_colors()
-		if max(values) - min(values) < 0.005:
-			return
-		font = self._font(10, True)
-		placed = [rect for rect in avoid if rect]
-		latest = points[-1]
-		placed.append((latest[0] - 7, latest[1] - 7, latest[0] + 7, latest[1] + 7))
-		for prefix, index, above in (
-			("HIGH", max(range(len(values)), key=lambda i: values[i]), True),
-			("LOW", min(range(len(values)), key=lambda i: values[i]), False),
-		):
-			if index in (0, len(values) - 1):
-				continue
-			text = f"{prefix} {self._compact_money(values[index])}"
+		ticks = trend_chart.date_ticks(dates)
+		placed = []
+		for index in dict.fromkeys((ticks[0], ticks[-1], *ticks)):
+			text = dates[index].strftime("%b %d").upper()
 			width = self._text_width(draw, text, font)
-			x_point, y_point = points[index]
-			x = min(max(x_point - width / 2, plot[0] + 4), plot[2] - width - 4)
-			y = y_point - 17 if above else y_point + 5
-			y = min(max(y, plot[1] + 2), plot[3] - 15)
-			rect = (x - 3, y - 1, x + width + 3, y + 13)
-			if any(self._rects_overlap(rect, other) for other in placed):
+			x = min(max(points[index][0] - width / 2, plot[0] + 2), plot[2] - 2 - width)
+			if any(x < right + 8 and left - 8 < x + width for left, right in placed):
 				continue
-			draw.rounded_rectangle(rect, radius=3, fill=chart_bg)
-			draw.text((x, y), text, fill=colors["ink"], font=font)
-			placed.append(rect)
-
-	@staticmethod
-	def _rects_overlap(first, second):
-		return not (
-			first[2] <= second[0]
-			or second[2] <= first[0]
-			or first[3] <= second[1]
-			or second[3] <= first[1]
-		)
+			placed.append((x, x + width))
+			draw.text((x, self._centered_text_y(draw, text, font, center_y)), text, fill=colors["ink"], font=font)
 
 	def _fill_against_baseline(self, img, plot, curve, base_y, chart_bg):
 		"""Tint the area between the curve and the start baseline: gain above, loss below."""
@@ -2269,19 +2265,6 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		while x < x1:
 			draw.line((x, y, min(x + dash, x1), y), fill=fill, width=1)
 			x += dash + gap
-
-	def _draw_baseline_label(self, draw, plot, base_y, text, chart_bg, below):
-		"""Start value on the side of the baseline away from the latest point."""
-		colors = _active_stock_colors()
-		font = self._font(11, True)
-		width = self._text_width(draw, text, font)
-		x = plot[2] - width - 14
-		y = round(base_y) + 4 if below else round(base_y) - 18
-		y = min(max(y, plot[1] + 2), plot[3] - 16)
-		rect = (x - 3, y - 1, x + width + 3, y + 14)
-		draw.rounded_rectangle(rect, radius=3, fill=chart_bg)
-		draw.text((x, y), text, fill=colors["ink"], font=font)
-		return rect
 
 	def _draw_latest_value_marker(self, draw, point, color=None):
 		colors = _active_stock_colors()
@@ -3271,11 +3254,7 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 				now=updated_at,
 				account_value_override=account_value_override,
 			)
-			date_range = self._curve_date_range(
-				stock_data,
-				supplemental_history,
-				account_value_override=account_value_override,
-			)
+			curve_dates = self._curve_dates(stock_data, supplemental_history, account_value_override)
 			self._draw_summary(
 				img,
 				draw,
@@ -3287,16 +3266,16 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 				stats=self._summary_stats(metrics, portfolio_meta),
 				curve_values=curve_values,
 			)
-			self._draw_sparkline(
+			self._draw_trend(
 				img,
 				draw,
 				(summary_right + 12, card_top, width - margin, card_bottom),
 				curve_values,
-				supplemental_history,
-				history_markers_on_prefix=True,
-				window_label=window_short,
-				date_range=date_range,
-				extremes=True,
+				window_short,
+				dates=curve_dates,
+				# Saved days before the holdings' histories have no index price to set beside them.
+				benchmark=None if supplemental_history else self._benchmark(stock_data, account_value_override),
+				drivers=self._day_drivers(stock_data, account_value_override),
 			)
 			self._draw_holdings(
 				img,
@@ -3316,14 +3295,54 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		finally:
 			_ACTIVE_STOCK_COLORS.reset(token)
 
-	def _curve_date_range(self, stock_data, supplemental_history, account_value_override=None):
+	def _curve_dates(self, stock_data, supplemental_history, account_value_override=None):
+		"""The day of every value on the curve, or None when one of them has no day."""
 		series = self._portfolio_series(stock_data, account_value_override=account_value_override)
 		dates = [self._series_date(point["date"]) for point in supplemental_history or []]
 		dates.extend(self._series_date(date_key) for date_key, _value in series)
-		dates = [value for value in dates if value is not None]
-		if len(dates) < 2 or dates[0] == dates[-1]:
-			return None
-		return dates[0], dates[-1]
+		return dates if len(set(dates)) >= 2 and None not in dates else None
+
+	@staticmethod
+	def _closes_on(data, keys):
+		"""A holding's close on each of ``keys``; a day it was not listed yet reads None."""
+		history = data.get("history")
+		if getattr(history, "empty", True):
+			return [None] * len(keys)
+		known = {str(key): float(history.loc[key, "Close"]) for key in history.index}
+		return [known.get(key) for key in keys]
+
+	def _benchmark(self, stock_data, account_value_override=None):
+		"""(label, closes) of the held index fund the curve is set against, the S&P 500's before the whole
+		market's; None without one that has a price on every day of the curve."""
+		keys = [key for key, _value in self._portfolio_series(stock_data, account_value_override)]
+		held = {str(data.get("symbol") or "").upper(): data for data in stock_data}
+		for symbol, label in BENCHMARK_FUNDS.items():
+			if symbol in held:
+				closes = self._closes_on(held[symbol], keys)
+				if closes and all(closes):
+					return label, closes
+		return None
+
+	def _day_drivers(self, stock_data, account_value_override=None):
+		"""{day: the holding that moved the account most that day, in the direction it went}."""
+		series = self._portfolio_series(stock_data, account_value_override)
+		last_keys = {}
+		for key, _value in series:
+			last_keys[self._series_date(key)] = key
+		days = [day for day in last_keys if day is not None]
+		closes = [(str(data.get("symbol") or "").upper(), self._finite_float(data.get("shares")),
+				   self._closes_on(data, [last_keys[day] for day in days]))
+				  for data in stock_data if not self._is_cash_holding(data)]
+		drivers = {}
+		for index in range(1, len(days)):
+			moved = {}
+			for symbol, shares, line in closes:
+				if line[index] is not None and line[index - 1] is not None:
+					moved[symbol] = moved.get(symbol, 0.0) + (line[index] - line[index - 1]) * shares
+			total = sum(moved.values())
+			if total:
+				drivers[days[index]] = max(moved, key=lambda symbol: moved[symbol] * (1 if total > 0 else -1))
+		return drivers
 
 	@staticmethod
 	def _source_label(stock_data):

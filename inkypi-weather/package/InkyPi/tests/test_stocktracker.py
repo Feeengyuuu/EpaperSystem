@@ -1,6 +1,6 @@
 import sys
 import json
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -834,58 +834,114 @@ def _trend_panel(values, theme_context=None):
     token = stocktracker_module._ACTIVE_STOCK_COLORS.set(colors)
     try:
         image = Image.new("RGB", (800, 480), colors["paper"])
-        plugin._draw_sparkline(image, ImageDraw.Draw(image), TREND_BOX, values)
+        plugin._draw_trend(image, ImageDraw.Draw(image), TREND_BOX, values, "1M")
     finally:
         stocktracker_module._ACTIVE_STOCK_COLORS.reset(token)
     return image, colors
 
 
-@pytest.mark.parametrize("values, expected", [
-    ([260000, 270000, 265000], "RANGE $10.0K  ·  -1.85% FROM HIGH"),
-    ([265000, 265000, 265000], "RANGE $0  ·  +0.00% FROM HIGH"),
-    ([0, 0], "RANGE $0"),
-])
-def test_detailed_trend_context_uses_only_the_drawn_window_and_fits_between_dates(monkeypatch, values, expected):
+def _trend_words(monkeypatch, values, dates, **kwargs):
+    """The trend card drawn at its size on the page: every piece of text with its box."""
     plugin = StockTracker({"id": "stocktracker"})
     image = Image.new("RGB", (800, 480))
     draw = ImageDraw.Draw(image)
     texts = []
     original = draw.text
 
-    def record(xy, text, **kwargs):
-        texts.append((text, draw.textbbox(xy, text, font=kwargs["font"])))
-        return original(xy, text, **kwargs)
+    def record(xy, text, **options):
+        texts.append((text, draw.textbbox(xy, text, font=options["font"])))
+        return original(xy, text, **options)
 
     monkeypatch.setattr(draw, "text", record)
-    plugin._draw_sparkline(image, draw, (328, 48, 784, 186), values, window_label="1M",
-                          date_range=(datetime(2026, 9, 25), datetime(2026, 10, 27)), extremes=True)
-    assert any(text == f"START ${values[0]:,.0f}" for text, _box in texts)
-    [box] = [box for text, box in texts if text == expected]
-    assert 400 <= box[0] < box[2] <= 712
-    assert 174 <= box[1] < box[3] <= 186
+    plugin._draw_trend(image, draw, (328, 48, 784, 186), values, "1M", dates=dates, **kwargs)
+    return texts, image
+
+
+def _weekdays(count, start=date(2026, 11, 19)):
+    days = (start + timedelta(days=offset) for offset in range(count * 2 + 4))
+    return [day for day in days if day.weekday() < 5][:count]
+
+
+def test_the_trend_card_lists_the_windows_figures_beside_the_curve(monkeypatch):
+    # The window's extremes are inside it; its best day is the climb out of the low.
+    values = [250000, 238000, 256000, 261000, 258000, 236000, 249000]
+    dates = _weekdays(len(values))
+    texts, _image = _trend_words(monkeypatch, values, dates, benchmark=("S&P 500", [700, 690, 705, 710, 708, 700, 714]),
+                                 drivers={dates[2]: "AAPL", dates[5]: "NVDA"})
+    words = [text for text, _box in texts]
+
+    for label, value in {"S&P 500": "+2.00%", "HIGH": "$261.0K", "LOW": "$236.0K", "OFF HIGH": "-4.60%", "BEST": "+$18.0K",
+                         "WORST": "-$22.0K", "UP DAYS": "3 / 6"}.items():
+        [label_box], [value_box] = ([box for text, box in texts if text == wanted] for wanted in (label, value))
+        assert abs((label_box[1] + label_box[3]) - (value_box[1] + value_box[3])) <= 4, label
+        assert label_box[2] < value_box[0], label
+    assert words.count("11/24") == 1 and words.count("11/26") == 2  # the low's day is the worst's too
+    assert "$250.0K" in words and "DAILY" in words
+    # Nothing on the card touches anything else on it, or leaves it.
+    boxes = [box for _text, box in texts]
+    assert all(328 < box[0] and box[2] < 784 and 48 < box[1] and box[3] <= 187 for box in boxes)
+    for index, first in enumerate(texts):
+        for second in texts[index + 1:]:
+            (a, b) = first[1], second[1]
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] + 1 or b[3] <= a[1] + 1, (first[0], second[0])
+
+
+def test_the_trend_card_leaves_out_what_it_cannot_say(monkeypatch):
+    flat, _image = _trend_words(monkeypatch, [265000] * 4, _weekdays(4))
+    words = [text for text, _box in flat]
+    assert "0 / 3" in words and "+0.00%" in words and not {"BEST", "WORST", "S&P 500"} & set(words)
+    empty, _image = _trend_words(monkeypatch, [0, 0], _weekdays(2))
+    assert "OFF HIGH" not in [text for text, _box in empty]
+    # Without a day for every value there is no daily strip, no figures and no date axis.
+    undated, _image = _trend_words(monkeypatch, [1000, 1100, 1050], None)
+    assert not {"DAILY", "HIGH", "UP DAYS"} & {text for text, _box in undated}
+
+
+def test_the_trend_cards_index_is_the_held_fund_priced_on_every_day_of_the_curve():
+    plugin = StockTracker({"id": "stocktracker"})
+    aapl, spy, vti = _stock("AAPL", [190, 192, 196], 10), _stock("SPY", [500, 505, 510], 1), _stock("VTI", [300, 303, 309], 1)
+
+    assert plugin._benchmark([aapl, vti, spy]) == ("S&P 500", [500, 505, 510])
+    assert plugin._benchmark([aapl, vti]) == ("US MARKET", [300, 303, 309])
+    assert plugin._benchmark([aapl]) is None
+    # A fund first listed inside the window has no price for its early days: it is no yardstick.
+    young = {**_stock("SPY", [510], 1)}
+    young["history"] = stocktracker_module._SimpleHistory([(list(aapl["history"].index)[-1], 510.0)])
+    assert plugin._benchmark([aapl, young]) is None
+
+
+def test_each_days_driver_is_the_holding_that_moved_the_account_most_that_way():
+    plugin = StockTracker({"id": "stocktracker"})
+    days = _weekdays(3)
+    rows = [_stock("AAPL", [100, 110, 105], 10), _stock("TSLA", [50, 45, 60], 4)]
+    for row, closes in zip(rows, ([100, 110, 105], [50, 45, 60])):
+        row["history"] = stocktracker_module._SimpleHistory([(f"{day}T00:00:00Z", close) for day, close in zip(days, closes)])
+
+    # Up 100 on AAPL and down 20 on TSLA; then up 60 on TSLA and down 50 on AAPL.
+    assert plugin._day_drivers(rows) == {days[1]: "AAPL", days[2]: "TSLA"}
 
 
 def test_trend_panel_splits_gain_and_loss_around_the_start_baseline():
     image, colors = _trend_panel(DIP_THEN_RISE)
-    # Plot inner box (328, 106, 750, 186); the start value 100 sits at y=152.
-    dip_below = (332, 155, 520, 188)
+    # Plot inner box (370, 106, 750, 188); the start value 100 sits at y=153.
+    dip_below = (374, 156, 520, 188)
     rise_above = (560, 104, 748, 150)
 
     assert _region_near_color_count(image, colors["cinnabar"], dip_below, tolerance=12) > 80
     assert _region_near_color_count(image, colors["malachite"], dip_below, tolerance=12) == 0
     assert _region_near_color_count(image, colors["malachite"], rise_above, tolerance=12) > 300
-    assert _region_near_color_count(image, colors["muted"], (330, 152, 740, 153), tolerance=6) > 120
+    assert _region_near_color_count(image, colors["muted"], (380, 153, 740, 154), tolerance=6) > 120
     assert image.getpixel((750, 115)) == colors["malachite"]
 
 
 def test_trend_panel_dip_leaves_no_gain_tint_above_the_baseline():
-    # Screenshot-shaped series: the start baseline lands on a fractional row (157.65).
+    # Screenshot-shaped series: the start baseline lands on a fractional row (158.9).
     values = [262350, 260900, 258851, 260400, 263900, 266200, 265100, 264300, 265800, 267400, 270006.65]
     image, _colors = _trend_panel(values)
-    chart_bg = image.getpixel((345, 120))
+    chart_bg = image.getpixel((345, 130))
 
     for y in range(150, 158):
-        assert [image.getpixel((x, y)) for x in range(345, 385)] == [chart_bg] * 40, y
+        assert [image.getpixel((x, y)) for x in range(376, 416)] == [chart_bg] * 40, y
 
 
 def test_trend_panel_ending_below_start_is_mostly_loss_colored():
