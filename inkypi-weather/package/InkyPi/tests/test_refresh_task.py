@@ -14396,8 +14396,12 @@ def _rotation_state(playlist):
 
 
 @pytest.mark.parametrize("previous_failure", [False, True])
+@pytest.mark.parametrize(
+    "capability",
+    ["supports_cached_display_redraw", "theme_follows_presentation_refresh"],
+)
 def test_local_redraw_skips_theme_catchup_without_consuming_admission(
-    monkeypatch, previous_failure,
+    monkeypatch, previous_failure, capability,
 ):
     task, _device, playlist, configs, now = _prepare_theme_catchup_runtime(
         "local-redraw-catchup"
@@ -14411,7 +14415,7 @@ def test_local_redraw_skips_theme_catchup_without_consuming_admission(
     manifest = configs["fallback"]["_manifest"]
     configs["fallback"]["_manifest"] = replace(
         manifest,
-        capabilities=replace(manifest.capabilities, supports_cached_display_redraw=True),
+        capabilities=replace(manifest.capabilities, **{capability: True}),
     )
     if previous_failure:
         task.runtime_state.record_theme_catchup_failure(

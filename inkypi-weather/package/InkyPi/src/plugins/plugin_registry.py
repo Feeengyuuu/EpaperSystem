@@ -54,6 +54,18 @@ def plugin_refreshes_data_before_display(plugin_config):
     return getattr(getattr(manifest, "capabilities", None), "refresh_data_before_display", False) is True
 
 
+def plugin_resolves_theme_for_each_display(plugin_config):
+    """Whether every display already gets its theme anew, so a theme-only copy is wasted work."""
+    manifest = plugin_config.get("_manifest") if plugin_config else None
+    return (
+        plugin_supports_cached_display_redraw(plugin_config)
+        or plugin_refreshes_data_before_display(plugin_config)
+        or getattr(
+            getattr(manifest, "capabilities", None), "theme_follows_presentation_refresh", False,
+        ) is True
+    )
+
+
 def plugin_supports_presentation_refresh(plugin_config):
     """Read the opt-in presentation capability without importing plugin code."""
 

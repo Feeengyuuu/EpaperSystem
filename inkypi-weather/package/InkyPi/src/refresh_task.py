@@ -20,6 +20,7 @@ from plugins.plugin_registry import (
     plugin_allows_display_triggered_provider_refresh,
     plugin_presentation_refresh_is_provider_free,
     plugin_refreshes_data_before_display,
+    plugin_resolves_theme_for_each_display,
     plugin_supports_cached_display_redraw,
     plugin_supports_day_night_theme,
     plugin_supports_live_refresh,
@@ -3314,8 +3315,7 @@ class RefreshTask:
             if self._snapshot_background_cache_disabled(instance):
                 continue
             plugin_config = self.device_config.get_plugin(instance.plugin_id)
-            if (plugin_supports_cached_display_redraw(plugin_config)
-                    or plugin_refreshes_data_before_display(plugin_config)):
+            if plugin_resolves_theme_for_each_display(plugin_config):
                 # These views resolve theme and source age at display time.
                 continue
             resolved_theme = _resolved_theme_context_for_instance(

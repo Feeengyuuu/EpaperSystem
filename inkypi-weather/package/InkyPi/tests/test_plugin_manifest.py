@@ -835,3 +835,38 @@ def test_nasapics_manifest_is_exactly_cache_only_without_plugin_owned_hooks():
         "get_live_refresh_state",
         "resolve_theme",
     }.isdisjoint(Apod.__dict__)
+
+
+def test_theme_follows_presentation_refresh_needs_that_refresh(tmp_path):
+    path = _write_plugin(tmp_path)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    capabilities = payload["capabilities"]
+    capabilities["theme_follows_presentation_refresh"] = True
+    capabilities["supports_presentation_refresh"] = False
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="theme_follows_presentation_refresh"):
+        PluginManifest.from_path(path)
+
+    capabilities["supports_presentation_refresh"] = True
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert PluginManifest.from_path(path).capabilities.theme_follows_presentation_refresh is True
+
+    capabilities["theme_follows_presentation_refresh"] = "yes"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(TypeError, match="theme_follows_presentation_refresh"):
+        PluginManifest.from_path(path)
+
+
+def test_telegram_gets_its_theme_only_from_the_refresh_before_each_display():
+    from plugins.plugin_registry import plugin_resolves_theme_for_each_display
+
+    plugins = Path(__file__).resolve().parents[1] / "src" / "plugins"
+    resolved = {
+        plugin_id: plugin_resolves_theme_for_each_display(
+            {"_manifest": PluginManifest.from_path(plugins / plugin_id / "plugin-info.json")}
+        )
+        for plugin_id in ("telegram_digest", "lol_info")
+    }
+
+    # lol_info shares the provider exception, but its offline theme copies do succeed.
+    assert resolved == {"telegram_digest": True, "lol_info": False}

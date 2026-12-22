@@ -29,6 +29,9 @@ class PluginCapabilities:
     allows_display_triggered_provider_refresh: bool = False
     supports_cached_display_redraw: bool = False
     refresh_data_before_display: bool = False
+    # The page takes its theme only from the live presentation refresh made before each
+    # display, so an offline copy of an old snapshot in the other theme is never usable.
+    theme_follows_presentation_refresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -298,7 +301,19 @@ class PluginManifest:
                 supports_day_night_theme=supports_day_night_theme,
                 supports_cached_display_redraw=supports_cached_display_redraw,
                 refresh_data_before_display=raw_capabilities.get("refresh_data_before_display", False),
+                theme_follows_presentation_refresh=raw_capabilities.get(
+                    "theme_follows_presentation_refresh", False,
+                ),
             )
+            if type(capabilities.theme_follows_presentation_refresh) is not bool:
+                raise TypeError(
+                    "plugin manifest capabilities.theme_follows_presentation_refresh must be a boolean"
+                )
+            if capabilities.theme_follows_presentation_refresh and not supports_presentation_refresh:
+                raise ValueError(
+                    "plugin manifest capabilities.theme_follows_presentation_refresh requires "
+                    "supports_presentation_refresh"
+                )
             if type(capabilities.refresh_data_before_display) is not bool:
                 raise TypeError("plugin manifest capabilities.refresh_data_before_display must be a boolean")
             if capabilities.refresh_data_before_display and (
