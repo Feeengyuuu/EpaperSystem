@@ -245,6 +245,13 @@ class TaskDeadlineExceeded(TaskCancelled):
     pass
 
 
+class DataDeadlineExceeded(RuntimeError):
+    """A plugin's own time budget for downloads ran out while its task keeps running.
+
+    Not a cancellation: the plugin may still show what it has. It says nothing about the
+    address being asked for, so trying the next address cannot help."""
+
+
 @dataclass(frozen=True)
 class TaskContext:
     cancel_event: threading.Event

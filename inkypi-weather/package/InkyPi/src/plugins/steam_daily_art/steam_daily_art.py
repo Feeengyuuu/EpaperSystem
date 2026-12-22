@@ -39,7 +39,7 @@ from urllib.parse import urlencode, urljoin
 from plugins.pixiv_r18_ranking.pixiv_r18_ranking import _PinnedHTTPSResponse
 from plugins.steam_daily_art import shelf as info_shelf
 from plugins.steam_daily_art import blurb_ai, blurbs
-from runtime.refresh_contracts import TaskCancelled
+from runtime.refresh_contracts import DataDeadlineExceeded, TaskCancelled
 from security.ssrf import get_ssrf_policy
 
 from plugins.context_cache import write_context
@@ -175,7 +175,7 @@ class _ArtSearch:
             if self.appid is not None:
                 try:
                     self._assets = self._fetch_assets(self.appid)
-                except TaskCancelled:
+                except (TaskCancelled, DataDeadlineExceeded):
                     raise
                 except Exception as exc:
                     self.download_failed = True
@@ -551,7 +551,7 @@ class SteamDailyArt(BasePlugin):
                     raise
                 except Exception as exc:
                     if time.monotonic() >= deadline:
-                        raise RuntimeError("Steam DATA deadline is exhausted") from exc
+                        raise DataDeadlineExceeded("Steam DATA deadline is exhausted") from exc
                     logger.warning("Steam bank candidate failed for %s: %s", identity, exc)
                     continue
                 existing.add(record["artwork_id"])
@@ -689,7 +689,7 @@ class SteamDailyArt(BasePlugin):
             return None
         try:
             return self._download_image(url)
-        except TaskCancelled:
+        except (TaskCancelled, DataDeadlineExceeded):
             raise
         except Exception as e:
             if self._is_not_found_error(e):
@@ -742,7 +742,7 @@ class SteamDailyArt(BasePlugin):
 
     def _check_data_deadline(self, deadline):
         if time.monotonic() >= deadline:
-            raise RuntimeError("Steam DATA deadline is exhausted")
+            raise DataDeadlineExceeded("Steam DATA deadline is exhausted")
 
     def _bank_rotation_key(self, device_config, settings):
         now = self._now_for_device(device_config)
@@ -1930,7 +1930,7 @@ class SteamDailyArt(BasePlugin):
                 continue
             try:
                 return url, self._download_logo(url)
-            except TaskCancelled:
+            except (TaskCancelled, DataDeadlineExceeded):
                 raise
             except Exception as e:
                 if self._is_not_found_error(e):
@@ -2023,6 +2023,8 @@ class SteamDailyArt(BasePlugin):
         error = attempt.pop("error", None)
         if not attempt["started"]:
             raise _OptionalMediaUnavailable("Optional Steam logo is in retry backoff")
+        if isinstance(error, DataDeadlineExceeded):
+            raise error
         if error is not None and self._is_not_found_error(error):
             raise _OptionalMediaUnavailable(
                 "Optional Steam logo is missing upstream",

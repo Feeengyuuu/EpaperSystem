@@ -2579,3 +2579,28 @@ def test_a_cancelled_refresh_is_not_answered_with_the_stale_picture(tmp_path, mo
 
     with pytest.raises(TaskCancelled):
         plugin.generate_image({**settings, "forceRefresh": True}, FakeDeviceConfig())
+
+
+def test_a_spent_time_budget_ends_the_search_instead_of_failing_every_address(tmp_path, monkeypatch, caplog):
+    """2026-12-21: after the refresh's time was spent, thirteen more addresses were tried and each was
+    logged as a bad image, with Pixiv's name in the message."""
+    from runtime.refresh_contracts import DataDeadlineExceeded
+
+    plugin = make_plugin(tmp_path, monkeypatch)
+    monkeypatch.setattr(steam_daily_art_module, "get_ssrf_policy", lambda: SimpleNamespace(
+        resolve_and_validate=lambda url: SimpleNamespace(
+            normalized_url=url, scheme="https", port=443, hostname="cdn.cloudflare.steamstatic.com",
+            addresses=("203.0.113.1",))))
+    monkeypatch.setattr(plugin, "_validate_steam_target", lambda approved, *, kind: approved.normalized_url)
+    monkeypatch.setattr(plugin, "_fetch_store_assets", lambda appid, settings: {})
+    plugin._active_data_deadline = 1.0  # long past
+    item = {"id": 42, "name": "Little Farm", "type": 0, "header_image": "https://example.test/header.jpg"}
+    tiers = (steam_daily_art_module.ART_SCENE, steam_daily_art_module.ART_TITLED)
+
+    with pytest.raises(DataDeadlineExceeded) as raised:
+        plugin._choose_artwork(item, {}, (800, 480), tiers)
+    assert "Pixiv" not in str(raised.value)
+    assert "candidate failed" not in caplog.text
+    # The game's logo comes first in a refresh and stops there as well.
+    with pytest.raises(DataDeadlineExceeded):
+        plugin._download_first_available_logo(item)

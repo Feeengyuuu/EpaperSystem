@@ -42,7 +42,7 @@ from plugins.pixiv_r18_ranking.presentation_bank import (
     validate_pixiv_media_target,
 )
 from runtime.long_task_executor import current_task_context
-from runtime.refresh_contracts import TaskCancelled
+from runtime.refresh_contracts import DataDeadlineExceeded, TaskCancelled
 from security.ssrf import get_ssrf_policy
 from utils.app_utils import get_base_ui_font
 from utils.safe_image import ImageLimits, safe_open_image
@@ -245,7 +245,7 @@ def _remaining_timeout(deadline, clock, configured):
         return configured
     remaining = float(deadline) - float(clock())
     if remaining <= 0:
-        raise RuntimeError("Pixiv DATA deadline is exhausted")
+        raise DataDeadlineExceeded("DATA deadline is exhausted")
     return max(0.001, min(configured, remaining))
 
 
