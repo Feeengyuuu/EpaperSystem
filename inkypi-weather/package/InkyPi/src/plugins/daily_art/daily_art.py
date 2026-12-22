@@ -252,7 +252,7 @@ class DailyArt(BasePlugin):
             and cache.get("cache_key") == cache_key
             and not force_refresh
         ):
-            image = self._cached_art_image(cache)
+            image = self._cached_art_image(self._themed_cache(cache, self._gallery_dark(settings)))
             if image is not None:
                 logger.info("Using cached DailyArt image for %s", rotation_key)
                 self._write_art_context(cache.get("artworks") or cache.get("artwork") or {}, now, settings)
@@ -340,6 +340,28 @@ class DailyArt(BasePlugin):
 
         logger.warning("DailyArt exhausted candidates: %s", "; ".join(errors[-4:]))
         return self._recovery_image(cache, dimensions)
+
+    def kept_theme_picture(self, settings, device_config, theme_mode):
+        """The day's works on the other theme's wall, for a theme change between two refreshes."""
+        settings = {**(settings or {}), "_inkypi_theme": {"mode": theme_mode}}
+        if self._rotation_cadence(settings) == "every_refresh":
+            return None
+        cache = self._read_daily_cache()
+        rotation_key = self._rotation_key(self._now_for_device(device_config), settings)
+        if (cache.get("schema") != CACHE_SCHEMA_VERSION or not isinstance(cache.get("images"), dict)
+                or cache.get("cache_key") != self._cache_key(
+                    settings, self._display_dimensions(device_config), rotation_key)):
+            return None
+        image = self._cached_art_image(self._themed_cache(cache, self._gallery_dark(settings)))
+        return None if image is None else attach_source_provenance(image, SourceProvenance.FRESH_CACHE)
+
+    @staticmethod
+    def _themed_cache(cache, dark):
+        """The record with the picture of one theme; a record of an earlier release has only one."""
+        images = cache.get("images")
+        if not isinstance(images, dict):
+            return cache
+        return {**cache, "image_path": images.get("night" if dark else "day")}
 
     @staticmethod
     def _cached_art_image(cache):
@@ -1619,14 +1641,25 @@ class DailyArt(BasePlugin):
 
         candidates = [candidate for candidate, _image in selected]
         source_images = [image for _candidate, image in selected]
-        if layout == "gallery":
-            image = self._render_artwork_gallery(source_images, candidates, dimensions, settings)
-        else:
-            image = self._render_artwork(source_images[0], candidates[0], dimensions, settings)
-
-        image_path = self._cache_image_path(rotation_key)
-        image_path.parent.mkdir(parents=True, exist_ok=True)
-        image.save(image_path)
+        shown = "night" if self._gallery_dark(settings) else "day"
+        images, image_paths = {}, {}
+        # The works stay for the whole day, the theme does not: both walls are drawn while the
+        # scans are at hand. A wall the settings keep black is the same in both themes.
+        for mode in ("day", "night"):
+            themed = {**settings, "_inkypi_theme": {"mode": mode}}
+            if self._gallery_dark(themed) != (mode == "night"):
+                continue
+            if layout == "gallery":
+                images[mode] = self._render_artwork_gallery(source_images, candidates, dimensions, themed)
+            else:
+                images[mode] = self._render_artwork(source_images[0], candidates[0], dimensions, themed)
+            path = self._cache_image_path(f"{rotation_key}-{mode}")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            images[mode].save(path)
+            image_paths[mode] = str(path)
+        image = images.pop(shown)
+        for other in images.values():
+            other.close()
 
         artworks = [asdict(candidate) for candidate in candidates]
         payload = {
@@ -1637,7 +1670,8 @@ class DailyArt(BasePlugin):
             "layout": layout,
             "artwork": artworks[0],
             "artworks": artworks,
-            "image_path": str(image_path),
+            "image_path": image_paths[shown],
+            "images": image_paths,
         }
         self._write_daily_cache(payload)
         for candidate in candidates:

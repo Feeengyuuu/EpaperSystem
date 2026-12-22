@@ -1,6 +1,7 @@
 """Daily Pokémon card, with the printed face and rules from the same TCGdex edition."""
 from contextlib import ExitStack
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+import logging
 from math import isfinite
 from zoneinfo import ZoneInfo
 
@@ -8,12 +9,14 @@ from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
 from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance
 from runtime.long_task_executor import task_context_or_default
-from runtime.refresh_contracts import TaskCancelled
+from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.app_utils import coerce_bool
 from utils.cache_manager import CacheBudget
 from utils.http_client import get_http_client
 from utils.remote_thumbnails import load_thumbnails
 from .artists import portrait
+
+logger = logging.getLogger(__name__)
 
 SET = "sv03.5"
 ASSETS = "https://assets.tcgdex.net/en/sv/sv03.5"
@@ -26,6 +29,8 @@ SKIES_SET = "swsh7"
 ROOTS = {SET: ASSETS, SKIES_SET: "https://assets.tcgdex.net/en/swsh/swsh7"}
 AGENT = "InkyPi/DailyTradingCard 1.0"
 DAY = 86400
+# Time kept for storing today's page while tomorrow's card is fetched.
+PAGE_RESERVE_SECONDS = 5
 
 
 def card_number(day, collection):
@@ -122,8 +127,8 @@ class DailyTradingCard(BasePlugin):
                                    safe_url=lambda candidate: candidate if candidate == url else None,
                                    render_reserve_seconds=1).get(url)
 
-        def fetch(ctx):
-            number = str(card_number(now.date(), collection))
+        def fetch(ctx, day):
+            number = str(card_number(day, collection))
             if set_id == SET:
                 number = number.zfill(3)
             card = _get(f"https://api.tcgdex.net/v2/en/cards/{set_id}-{number}", ctx)
@@ -144,16 +149,50 @@ class DailyTradingCard(BasePlugin):
                 raise
             except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError):
                 card["species"] = {}
-            card["day"] = now.date().isoformat()
+            card["day"] = day.isoformat()
             card["face"] = url
             return card
 
-        source = Source("tcgdex", {"set": set_id, "collection": collection}, fetch, DAY, 14 * DAY,
-                        validate=lambda c: _valid(c, set_id) and c.get("face") in _sizes(c["localId"], set_id),
-                        timeout_seconds=30)
-        previous = book.read(source)
-        current = (previous or {}).get("data", {}).get("day") == now.date().isoformat()
-        result = book.load(source, now, allow_network=not cached, context=context, kept=previous, force=not current)
+        def edition(day, fresh_seconds, **slot):
+            return Source("tcgdex", {"set": set_id, "collection": collection, **slot}, lambda ctx: fetch(ctx, day),
+                          fresh_seconds, 14 * DAY,
+                          validate=lambda c: _valid(c, set_id) and c.get("face") in _sizes(c["localId"], set_id),
+                          timeout_seconds=30)
+
+        def load(source, day, ctx, network):
+            """The kept card when it is the one of ``day``, otherwise that day's from the network."""
+            previous = book.read(source)
+            current = (previous or {}).get("data", {}).get("day") == day.isoformat()
+            return book.load(source, now, allow_network=network, context=ctx, kept=previous, force=not current)
+
+        today, tomorrow = now.date(), now.date() + timedelta(days=1)
+        # The next day's card waits in a slot of its own: the page turns at midnight, hours before
+        # the next refresh.
+        ahead = edition(tomorrow, 2 * DAY, slot="next")
+
+        def fetch_ahead():
+            spare = TaskContext(context.cancel_event, context.deadline_monotonic - PAGE_RESERVE_SECONDS, context.clock)
+            try:
+                card = load(ahead, tomorrow, spare, True).get("data") or {}
+                if card.get("day") != tomorrow.isoformat():
+                    return
+                for picture in (image(f"{SPRITES}/{card['dexId'][0]}.png", spare, offline=False),
+                                portrait(card.get("illustrator"), directory, now, spare, False)):
+                    if picture is not None:
+                        picture.close()
+            except TaskCancelled as error:
+                if not isinstance(error, TaskDeadlineExceeded):
+                    raise
+                context.raise_if_cancelled()
+            except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError) as error:
+                logger.warning("Tomorrow's card could not be kept (%s)", type(error).__name__)
+
+        result = load(edition(today, DAY), today, context, not cached)
+        if (result.get("data") or {}).get("day") != today.isoformat():
+            waiting = book.load(ahead, now, allow_network=False, context=context)
+            if waiting["data"].get("day") == today.isoformat():
+                # A refresh that had to fall back on it stays marked as one that failed.
+                result = waiting if cached else {**waiting, "state": result["state"]}
         card = result.get("data") or {}
         if not card:
             raise RuntimeError("暂无可用的收藏卡，请刷新数据")
@@ -175,4 +214,6 @@ class DailyTradingCard(BasePlugin):
             page = render(card, face, sprite, theme["mode"] == "night", self.get_dimensions(device_config),
                           avatar=avatar)
         context.raise_if_cancelled()
+        if not cached:
+            fetch_ahead()
         return attach_source_provenance(page, combined_provenance(sources), detail="daily_trading_card")
