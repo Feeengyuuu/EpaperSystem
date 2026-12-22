@@ -1,7 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 
+import type { AlertSecrets } from "./alerts";
+import { PanelLiveness, parseHeartbeat } from "./liveness";
+
 const ASSET_LIMIT_BYTES = 1_000_000;
 const EDITION_LIMIT_BYTES = 128 * 1024;
+const HEARTBEAT_LIMIT_BYTES = 1024;
 const SIGNATURE_WINDOW_SECONDS = 300;
 const NONCE_RETENTION_SECONDS = SIGNATURE_WINDOW_SECONDS * 2;
 const MINIMUM_REFRESH_INTERVAL_SECONDS = 30;
@@ -239,6 +243,8 @@ function pngDimensions(bytes: Uint8Array): { width: number; height: number } | n
 }
 
 export class PortalLedger extends DurableObject<Env> {
+  private liveness!: PanelLiveness;
+
   constructor(context: DurableObjectState, env: Env) {
     super(context, env);
     context.blockConcurrencyWhile(async () => {
@@ -269,6 +275,7 @@ export class PortalLedger extends DurableObject<Env> {
         );
         CREATE INDEX IF NOT EXISTS used_nonces_by_timestamp ON used_nonces(timestamp);
       `);
+      this.liveness = new PanelLiveness(context.storage.sql);
     });
   }
 
@@ -465,6 +472,7 @@ export class PortalLedger extends DurableObject<Env> {
         `DELETE FROM assets WHERE asset_id NOT IN (${placeholders})`,
         ...retainedAssetIds,
       );
+      this.liveness.recordEdition(Date.now());
       return { status: 201, code: "committed" };
     });
 
@@ -475,7 +483,26 @@ export class PortalLedger extends DurableObject<Env> {
     );
   }
 
+  private async putHeartbeat(request: Request): Promise<Response> {
+    if (request.headers.get("Content-Type")?.trim().toLowerCase() !== "application/json") {
+      return apiResponse(415, "unsupported_media_type");
+    }
+    const authenticated = await this.authenticate(request, HEARTBEAT_LIMIT_BYTES);
+    if (authenticated instanceof Response) return authenticated;
+    const heartbeat = parseHeartbeat(authenticated.bytes);
+    if (heartbeat === null) return apiResponse(422, "invalid_heartbeat");
+    this.liveness.recordHeartbeat(heartbeat, Date.now());
+    return Response.json({ accepted: true }, { headers: { "Cache-Control": "no-store" } });
+  }
+
+  /** Called by the cron trigger: send at most one alert per outage and one on recovery. */
+  async checkPanel(): Promise<void> {
+    await this.liveness.check(this.env as Env & AlertSecrets, Date.now());
+  }
+
   private current(): Response {
+    const age = this.liveness.updatedAgeSeconds(Date.now());
+    const updatedAge: Record<string, string> = age === null ? {} : { "X-Epaper-Updated-Age": String(age) };
     const current = this.ctx.storage.sql.exec<{ edition_id: string; manifest: string }>(`
       SELECT editions.edition_id, editions.manifest
       FROM current_release
@@ -487,6 +514,7 @@ export class PortalLedger extends DurableObject<Env> {
     }
     return new Response(`{"release":${current.manifest}}`, {
       headers: {
+        ...updatedAge,
         "Content-Type": "application/json; charset=utf-8",
         ETag: `"${current.edition_id}"`,
       },
@@ -524,6 +552,9 @@ export class PortalLedger extends DurableObject<Env> {
     const editionUpload = /^\/api\/v1\/editions\/([0-9a-f]{64})$/u.exec(url.pathname);
     if (request.method === "PUT" && editionUpload?.[1] !== undefined) {
       return this.putEdition(request, editionUpload[1]);
+    }
+    if (request.method === "PUT" && url.pathname === "/api/v1/heartbeat") {
+      return this.putHeartbeat(request);
     }
     return new Response("Not Found", { status: 404 });
   }

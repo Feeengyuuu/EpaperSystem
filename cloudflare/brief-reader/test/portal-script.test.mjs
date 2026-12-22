@@ -236,9 +236,13 @@ function buildDocument(spec, browser) {
         "data-poll-ms": String(spec.pollMs),
         "data-generation": String(spec.generation),
         "data-asset-version": spec.assetVersion,
+        "data-updated-age": spec.updatedAge,
+        "data-stale-after-ms": "1200000",
       }, [
         h("section", { class: "slide-deck", "data-slide-deck": true }, slides),
+        h("p", { class: "stale-notice", "data-stale-notice": true, hidden: true }),
         h("nav", { class: "play-dock", "data-play-controls": true }, [
+          h("p", { class: "updated-age", "data-updated-label": true }),
           h("div", { class: "dock-status", "data-dock-status": true }, [
             h("p", { class: "slide-position" }, [
               h("span", { "data-slide-current": true, text: "1" }),
@@ -292,6 +296,7 @@ class Browser {
   instances = ["a", "b", "c"];
   pollMs = 30000;
   assetVersion = "v1";
+  updatedAge = null; // seconds, as the Worker reports it
   generationAt = () => this.generation;
   fetchOverride = null;
   pageOverride = null;
@@ -331,6 +336,7 @@ class Browser {
       instances: this.instances,
       pollMs: this.pollMs,
       assetVersion: this.assetVersion,
+      updatedAge: this.updatedAge,
     };
   }
 
@@ -431,7 +437,9 @@ class Browser {
           return {
             status: options.headers?.["If-None-Match"] === etag ? 304 : 200,
             ok: true,
-            headers: { get: () => etag },
+            headers: {
+              get: (name) => name === "ETag" ? etag : this.updatedAge === null ? null : String(this.updatedAge),
+            },
             json: async () => ({ release: generation === 0 ? null : { generation } }),
           };
         }
@@ -1441,4 +1449,45 @@ test("an in-place edition leaves fullscreen, the rotation and the wake lock unto
   assert.equal(browser.wakeRequests, 1);
   assert.equal(browser.sentinels[0].released, false);
   assert.equal(awake(browser).dataset.wakeState, "active");
+});
+
+// ---------- Age of the last update ----------
+
+test("the age follows the server on unchanged checks and shows no notice in normal operation", async () => {
+  const browser = new Browser({ updatedAge: 20 });
+  await browser.settle();
+  const label = browser.document.querySelector("[data-updated-label]");
+  const notice = browser.document.querySelector("[data-stale-notice]");
+  assert.equal(label.textContent, "刚刚更新");
+  browser.updatedAge = 180;
+  await browser.advance(30000); // answered with 304
+  assert.equal(label.textContent, "最后更新 3 分钟前");
+  assert.equal(notice.hidden, true);
+  assert.equal(notice.textContent, "");
+  assert.equal(browser.pageRequests.length, 0);
+});
+
+test("a stale picture is announced and the notice clears once updates return", async () => {
+  const browser = new Browser({ updatedAge: 1190 });
+  await browser.settle();
+  const notice = browser.document.querySelector("[data-stale-notice]");
+  assert.equal(notice.hidden, true);
+  browser.updatedAge = 1500;
+  await browser.advance(30000);
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.textContent, "墨水屏已 25 分钟没有更新，这里是旧画面");
+  browser.updatedAge = 5;
+  await browser.advance(30000);
+  assert.equal(notice.hidden, true);
+});
+
+test("the age keeps growing while the page is offline", async () => {
+  const browser = new Browser({ updatedAge: 0 });
+  await browser.settle();
+  browser.fetchOverride = async () => { throw new TypeError("offline"); };
+  await browser.advance(3 * 60 * 60000);
+  assert.equal(
+    browser.document.querySelector("[data-stale-notice]").textContent,
+    "墨水屏已 3 小时没有更新，这里是旧画面",
+  );
 });

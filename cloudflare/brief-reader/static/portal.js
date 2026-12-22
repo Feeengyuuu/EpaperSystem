@@ -47,6 +47,34 @@
   // edition reloads the page.
   let replacePublication = null;
   const pollingRoot = document.querySelector("[data-poll-ms]");
+
+  // ---------- Age of the last update ----------
+  // Counted on from the age the server measured. It keeps growing while this
+  // page is offline, so an old picture never passes for a current one.
+  const updatedLabel = document.querySelector("[data-updated-label]");
+  const staleNotice = document.querySelector("[data-stale-notice]");
+  const staleAfter = Number(pollingRoot?.dataset.staleAfterMs);
+  let updatedAt = null;
+  const paintUpdatedAge = () => {
+    if (updatedAt === null || !updatedLabel || !staleNotice) return;
+    const age = Math.max(0, Date.now() - updatedAt);
+    const minutes = Math.floor(age / 60000);
+    const duration = minutes < 120 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时`;
+    updatedLabel.textContent = minutes < 1 ? "刚刚更新" : `最后更新 ${duration}前`;
+    const stale = age >= staleAfter;
+    staleNotice.hidden = !stale;
+    staleNotice.textContent = stale ? `墨水屏已 ${duration}没有更新，这里是旧画面` : "";
+  };
+  const noteUpdatedAge = (seconds) => {
+    if (!/^\d+$/u.test(seconds ?? "")) return;
+    updatedAt = Date.now() - Number(seconds) * 1000;
+    paintUpdatedAge();
+  };
+  if (updatedLabel) {
+    noteUpdatedAge(pollingRoot?.dataset.updatedAge);
+    window.setInterval(paintUpdatedAge, 30000);
+  }
+
   if (pollingRoot) {
     let pollDelay = Number(pollingRoot.dataset.pollMs);
     let renderedGeneration = Number(pollingRoot.dataset.generation);
@@ -87,6 +115,7 @@
           window.location.assign("/login");
           return;
         }
+        noteUpdatedAge(response.headers.get("X-Epaper-Updated-Age"));
         if (response.status === 304) return;
         if (!response.ok) return;
         const nextEtag = response.headers.get("ETag");

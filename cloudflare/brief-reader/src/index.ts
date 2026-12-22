@@ -1,6 +1,7 @@
 import portalCss from "../static/portal.css";
 import portalScript from "../static/portal.js";
 import brandFont from "../static/fonts/SpaceGrotesk-VF.ttf";
+import { STALE_AFTER_MS } from "./liveness";
 import { APPLE_TOUCH_ICON_PNG, LOGO_SVG } from "./brand_icons";
 
 export { PortalLedger } from "./ledger";
@@ -129,6 +130,7 @@ interface ReaderRelease {
   playlist: { slug: string; title: string };
   minimumRefreshIntervalSeconds?: number;
   items: ReaderItem[];
+  updatedAgeSeconds: number | null;
 }
 
 function escapeHtml(value: string): string {
@@ -159,6 +161,20 @@ function localTime(value: string, timezone: string): string {
   } catch (_error) {
     return value;
   }
+}
+
+// The page keeps counting from the age it was served with (static/portal.js
+// repeats this wording), so a wrong clock on the reading device does not matter.
+function updatedAgeMarkup(ageSeconds: number | null): { shell: string; age: string; notice: string } {
+  if (ageSeconds === null) return { shell: "", age: "", notice: "" };
+  const minutes = Math.floor(ageSeconds / 60);
+  const duration = minutes < 120 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时`;
+  const stale = ageSeconds * 1000 >= STALE_AFTER_MS;
+  return {
+    shell: ` data-updated-age="${ageSeconds}" data-stale-after-ms="${STALE_AFTER_MS}"`,
+    age: `<p class="updated-age" data-updated-label>${minutes < 1 ? "刚刚更新" : `最后更新 ${duration}前`}</p>`,
+    notice: `<p class="stale-notice" role="status" data-stale-notice${stale ? "" : " hidden"}>${stale ? `墨水屏已 ${duration}没有更新，这里是旧画面` : ""}</p>`,
+  };
 }
 
 function publicationPollMilliseconds(release: ReaderRelease): number {
@@ -411,6 +427,7 @@ function populatedReaderPage(release: ReaderRelease): Response {
   const progress = release.items.length > 1
     ? `<ol class="play-progress" aria-hidden="true">${'<li class="progress-segment" data-progress-segment></li>'.repeat(release.items.length)}</ol>`
     : "";
+  const updated = updatedAgeMarkup(release.updatedAgeSeconds);
   const body = `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -424,9 +441,11 @@ function populatedReaderPage(release: ReaderRelease): Response {
   ${SCRIPT}
 </head>
 <body class="play-page">
-  <main id="main-content" class="play-shell is-chrome-hidden" data-autoplay data-playlist-id="${escapeHtml(release.playlist.slug)}" data-interval-ms="20000" data-poll-ms="${publicationPollMilliseconds(release)}" data-generation="${release.generation}" data-asset-version="${ASSET_VERSION}">
+  <main id="main-content" class="play-shell is-chrome-hidden" data-autoplay data-playlist-id="${escapeHtml(release.playlist.slug)}" data-interval-ms="20000" data-poll-ms="${publicationPollMilliseconds(release)}" data-generation="${release.generation}" data-asset-version="${ASSET_VERSION}"${updated.shell}>
     <section class="slide-deck" aria-label="自动播放内容" data-slide-deck>${slides}</section>
+    ${updated.notice}
     <nav class="play-dock" aria-label="播放控制" data-play-controls>
+      ${updated.age}
       <div class="dock-status" data-dock-status>
         <p class="slide-position" aria-live="polite"><span class="slide-current" data-slide-current>1</span><span class="slide-total">/ <span data-slide-total>${release.items.length}</span></span></p>
         ${progress}
@@ -491,15 +510,17 @@ async function currentRelease(env: Env): Promise<Response> {
 async function readCurrentRelease(env: Env): Promise<ReaderRelease | null> {
   const response = await currentRelease(env);
   if (!response.ok) return null;
-  const payload = (await response.json()) as { release?: ReaderRelease | null };
-  return payload.release ?? null;
+  const payload = (await response.json()) as { release?: Omit<ReaderRelease, "updatedAgeSeconds"> | null };
+  if (!payload.release) return null;
+  const age = response.headers.get("X-Epaper-Updated-Age");
+  return { ...payload.release, updatedAgeSeconds: age === null ? null : Number(age) };
 }
 
 export default {
   async fetch(request: Request, env: Env, context: ExecutionContext): Promise<Response> {
     void context;
     const url = new URL(request.url);
-    const ingestPath = /^\/api\/v1\/(?:assets|editions)\/[0-9a-f]{64}$/u.test(url.pathname);
+    const ingestPath = /^\/api\/v1\/(?:heartbeat|(?:assets|editions)\/[0-9a-f]{64})$/u.test(url.pathname);
     if (request.method === "PUT" && ingestPath) {
       const stub = env.PORTAL.getByName("private-portal-v1");
       return stub.fetch(request);
@@ -568,6 +589,9 @@ export default {
         ETag: current.headers.get("ETag") ?? '"empty"',
         "X-Content-Type-Options": "nosniff",
       });
+      // Also on a 304: the edition is unchanged but its age is not.
+      const age = current.headers.get("X-Epaper-Updated-Age");
+      if (age !== null) headers.set("X-Epaper-Updated-Age", age);
       if (weaklyMatchesEtag(request.headers.get("If-None-Match"), headers.get("ETag") ?? '"empty"')) {
         return new Response(null, { status: 304, headers });
       }
@@ -596,5 +620,8 @@ export default {
       return new Response(stored.body, { headers });
     }
     return new Response("Not Found", { status: 404 });
+  },
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await env.PORTAL.getByName("private-portal-v1").checkPanel();
   },
 } satisfies ExportedHandler<Env>;
