@@ -839,6 +839,24 @@
         44,
         48
       ]
+    },
+    "f1/flags/pt.png": {
+      "source_url": "https://flagcdn.com/w320/pt.png",
+      "source_sha256": "4793b497c24e2cb32e725a77656f2d9a4c1812216503bf56cf14c3b9a1ecf872",
+      "runtime_sha256": "fd15dea085b0baa87a8a169c35a6aff54cbb3cf3d04d30a049acaf37443c25e1",
+      "runtime_dimensions": [
+        96,
+        64
+      ]
+    },
+    "f1/flags/tr.png": {
+      "source_url": "https://flagcdn.com/w320/tr.png",
+      "source_sha256": "e50ad4feb4f7d0f03348415bec20ccf61049d3d08968ae175d1c7cb5d98f3a3a",
+      "runtime_sha256": "c6753de2a427ddbdea37e705e778a9998157e900cac1116a75120fd8040b2054",
+      "runtime_dimensions": [
+        96,
+        64
+      ]
     }
   }
 }

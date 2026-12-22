@@ -7,6 +7,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from PIL import Image, ImageDraw
@@ -820,6 +821,92 @@ def test_f1_labels_and_team_inks():
     assert SportsDashboard._f1_gap_label({"gap": "7.335"}, 2, False) == "+7.335"
     assert SportsDashboard._f1_gap_label({"gap": "1:42:00.785"}, 1, False) == "1:42:00.785"
     assert SportsDashboard._f1_gap_label({"gap": "0.1"}, 1, True) == "LEADER"
+
+
+def test_f1_knows_portugal_and_turkey_of_the_2027_calendar(boxes):
+    from plugins.sports_dashboard.f1_render import F1_CIRCUITS, _circuit_shape
+
+    for race_name, zh, circuit, locality, country, flag in (
+        ("Portuguese Grand Prix", "葡萄牙大奖赛", "portimao", "Portimão", "Portugal", "pt.png"),
+        ("Turkish Grand Prix", "土耳其大奖赛", "istanbul", "Istanbul", "Turkey", "tr.png"),
+    ):
+        race = {"season": "2027", "round": "10", "race_name": race_name, "circuit_id": circuit, "circuit_name": circuit,
+                "locality": locality, "country": country, "sessions": []}
+        assert SportsDashboard._f1_country_flag_path(race).endswith(flag)
+        assert _circuit_shape(circuit)
+        boxes.clear()
+        _render(lambda plugin, image, draw: plugin._draw_f1_compact_panel(
+            image, draw, (0, 0, 555, 267), {"status": "NEXT", "main_race": race, "weekend_sessions": []}, "JOLPICA LIVE", NOW))
+        assert {zh, F1_CIRCUITS[circuit][0], F1_CIRCUITS[circuit][1]} <= {text for _box, text, _font in boxes}
+
+
+class _Jolpica:
+    """Jolpica's "current" season: ``answers`` by the path's last word, 404 without one."""
+
+    def __init__(self, answers):
+        self.answers = answers
+
+    def get(self, url, **_kwargs):
+        data = self.answers.get(url.rsplit("/", 1)[-1])
+
+        def raise_for_status():
+            if data is None:
+                raise RuntimeError("404 Client Error")
+
+        return SimpleNamespace(status_code=404 if data is None else 200, json=lambda: data, raise_for_status=raise_for_status)
+
+
+def test_f1_between_seasons_keeps_the_last_one_until_the_new_one_has_its_own(monkeypatch, tmp_path, boxes, caplog):
+    from plugins.sports_dashboard import f1
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_f1_jolpica_cache_path", lambda: tmp_path / "jolpica.json")
+    monkeypatch.setattr(plugin, "_f1_jolpica_state_path", lambda: tmp_path / "state.json")
+    last = _sample_f1_jolpica_bundle()
+    last["driver_standings"]["MRData"]["StandingsTable"]["StandingsLists"][0].update(season="2026", round="22")
+
+    def expire():
+        yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        kept = {**last, "cache_key": plugin._f1_jolpica_cache_key({}, LA), "fetched_at": yesterday}
+        (tmp_path / "jolpica.json").write_text(json.dumps(kept), encoding="utf-8")
+
+    empty_table = {"MRData": {"StandingsTable": {"season": "2027", "StandingsLists": []}}}
+    # As it answers for 2027 on 1 January: no races, no standings, and 404 for the last result.
+    answers = {"current.json": {"MRData": {"RaceTable": {"season": "2027", "Races": []}}},
+               "driverstandings.json": empty_table, "constructorstandings.json": empty_table}
+    monkeypatch.setattr(f1, "get_http_session", lambda: _Jolpica(answers))
+    sections = ("schedule", "results", "driver_standings", "constructor_standings")
+
+    expire()
+    payload, state, _fetched = plugin._load_f1_jolpica_bundle({}, LA)
+    assert state == "JOLPICA LIVE" and all(payload[key] == last[key] for key in sections)
+    # That was a good reading: the next render asks nothing.
+    assert plugin._load_f1_jolpica_bundle({}, LA)[1] == "JOLPICA CACHE"
+
+    # The new calendar shows at once, months before its first result, beside the last standings.
+    calendar = json.loads(json.dumps(last["schedule"]).replace("2026", "2027"))
+    answers["current.json"] = calendar
+    expire()
+    payload, state, _fetched = plugin._load_f1_jolpica_bundle({}, LA)
+    assert state == "JOLPICA LIVE" and payload["schedule"] == calendar
+    assert all(payload[key] == last[key] for key in sections[1:])
+    january = datetime(2027, 1, 20, 12, 0, tzinfo=LA)
+    selected = SportsDashboard._select_f1_events(SportsDashboard._parse_f1_jolpica_bundle(payload, LA), january)
+    assert selected["main_race"]["season"] == "2027"
+    _render(lambda plugin, image, draw: plugin._draw_f1_compact_panel(image, draw, (0, 0, 555, 267), selected, state, january))
+    assert "DRIVERS 2026" in [text for _box, text, _font in boxes]
+
+    # A device without a kept reading shows the new calendar, not the built-in one.
+    (tmp_path / "jolpica.json").unlink()
+    parsed, state = plugin._load_f1_events({}, LA)
+    assert state == "JOLPICA LIVE" and parsed["races"][0]["season"] == "2027" and parsed["last_result"] is None
+
+    # Any other failure keeps the last reading and says so in the log.
+    del answers["driverstandings.json"]
+    expire()
+    caplog.clear()
+    assert plugin._load_f1_jolpica_bundle({}, LA)[1] == "JOLPICA STALE"
+    assert "F1 Jolpica refresh failed" in caplog.text
 
 
 def test_f1_selection_marks_the_race_weekend():
