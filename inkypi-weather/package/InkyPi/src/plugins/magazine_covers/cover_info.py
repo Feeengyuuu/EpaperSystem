@@ -15,7 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 from plugins.base_plugin.cover_gallery import Label
-from plugins.magazine_covers.issue_dates import ARCHIVES, MONTH, MONTH_RANGE, is_current, title_date
+from plugins.magazine_covers.issue_dates import ARCHIVES, DAY_FIRST, MONTH, MONTH_RANGE, is_current, title_date
 from utils.app_utils import get_base_ui_font
 from utils.safe_image import ImageLimits, safe_open_image
 
@@ -65,8 +65,10 @@ def cover_info(record, today):
     except (TypeError, ValueError):
         year = None
     issue_date = str(record.get("issue_date") or "").strip()
-    if not _ISO_MONTH.match(issue_date):
-        issue_date = title_date(record.get("title") or record.get("publication"), year) or issue_date
+    named = title_date(record.get("title") or record.get("publication"), year)
+    if named and (named.startswith(issue_date) or not _ISO_MONTH.match(issue_date)):
+        # The title's date where the archive gives none, or less of it ("2011-08" of "2011-08-01").
+        issue_date = named
     month = _ISO_MONTH.match(issue_date)
     if month:
         year = year or int(month.group(1))
@@ -123,7 +125,8 @@ def gallery_label(record, today):
     beside = str(record.get("price") or "").strip()
     if info["era"] == "historical" or not beside:
         beside = info["era_text"] if chip != info["era_text"] else ""
-    publication = clean_publication(info["publication"])
+    dated = re.match(r"\d{4}(?: 年|\.)", chip) is not None
+    publication = clean_publication(info["publication"], dated)
     title = str(record.get("title") or "").split("|")[0].strip()
     number = issue_number(record.get("issue"), title)
     publisher = publishers(record.get("attribution"), publication)
@@ -134,7 +137,7 @@ def gallery_label(record, today):
     # shows: the number, the date, the name.
     issue = str(record.get("issue") or "").strip()
     headline = issue if issue and not number.startswith(issue[:3]) and issue.lower() != publication.lower() \
-        else clean_publication(_NUMBER.sub("", title).strip(" ,"))
+        else clean_publication(_NUMBER.sub("", title).strip(" ,"), dated)
     if (headline.lower().startswith(("buy ", "best sellers")) or headline.lower() in (publication.lower(), "")
             or not re.search(r"[^\W\d_]{3,}", _TRAILING_DATE.sub("", headline))):
         headline = ""
@@ -157,15 +160,16 @@ _NUMBER = re.compile(r"\b(?:vol(?:ume)?\.?\s*(\d+))?[\s,]*(?:issue|no\.?|#)\s*(\
                      re.IGNORECASE)
 
 
-def clean_publication(text):
+def clean_publication(text, dated=True):
     """A scan's title without the date or year at its end (the chip shows it), a scanner's
     credit after that date, or the issue number the card shows on its own; as it is when that
-    would leave nothing but a date."""
+    would leave nothing but a date. The date stays when the chip names none (not ``dated``)."""
     text = str(text or "").strip()
     cleaned = _SCAN_CREDIT.sub("", text)
-    for _ in range(2):
-        # "October/November 2025" keeps its months, which the chip does not show.
-        spanned = MONTH_RANGE.search(cleaned)
+    for _ in range(2 if dated else 0):
+        # "October/November 2025" keeps its months and "15 January 1922" its day, which the chip
+        # does not show.
+        spanned = MONTH_RANGE.search(cleaned) or DAY_FIRST.search(cleaned)
         cleaned = (cleaned[:-4] if spanned and spanned.end() == len(cleaned)
                    else _TRAILING_DATE.sub("", cleaned)).strip(" ,-_")
     cleaned = re.sub(r"\s*#\d+$", "", cleaned)

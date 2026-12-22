@@ -124,7 +124,9 @@ def test_only_a_recent_issue_is_called_the_newest():
 def test_the_date_in_a_title_moves_to_the_chip():
     dated = {title: (shown.title, shown.chip) for title, year in (
         ("Country Music News International - October 2025", 2025), ("Cover of Vogue, Jan. 15, 1922", 1922),
-        ("Elle Decor 2015", 2015), ("Garden & Gun Jun Jul 2019", 2019), ("Domino October/November 2015", 2015))
+        ("Elle Decor 2015", 2015), ("Garden & Gun Jun Jul 2019", 2019), ("Domino October/November 2015", 2015),
+        ("Domino May and June 2020", 2020), ("Punch 15 January 1922", 1922), ("NME 15th January 1977", 1977),
+        ("Amazing Stories #5 May 1951", 1951), ("Marie Claire December 2019 - January 2020", None))
         for shown in [label(title=title, year=year)]}
     assert dated == {
         "Country Music News International - October 2025": ("Country Music News International", "2025 年 10 月"),
@@ -133,7 +135,26 @@ def test_the_date_in_a_title_moves_to_the_chip():
         "Elle Decor 2015": ("Elle Decor", "2015 年"),
         "Garden & Gun Jun Jul 2019": ("Garden & Gun Jun Jul", "2019 年"),
         "Domino October/November 2015": ("Domino October/November", "2015 年"),
+        "Domino May and June 2020": ("Domino May and June", "2020 年"),
+        # The day before a month stays too, unlike an issue's number.
+        "Punch 15 January 1922": ("Punch 15 January", "1922 年 1 月"),
+        "NME 15th January 1977": ("NME 15th January", "1977 年 1 月"),
+        "Amazing Stories #5 May 1951": ("Amazing Stories", "1951 年 5 月"),
+        # With no date on the chip the title keeps its own.
+        "Marie Claire December 2019 - January 2020": ("Marie Claire December 2019 - January 2020", "往期"),
     }
+
+
+def test_an_issue_of_the_first_of_a_month_keeps_its_day():
+    """The Internet Archive's search gives 2011-08-01 for "2011-08" too; the title tells them apart."""
+    def chip(issue_date, title):
+        issue_date, year = issue_dates.issue_dating("internet_archive", issue_date, 2011, title)
+        return label(title=title, issue_date=issue_date, year=year).chip
+
+    assert chip("2011-08-01T00:00:00Z", "Eugene Weekly 2011-08-01") == "2011.08.01"
+    assert chip("2011-01-01T00:00:00Z", "Eugene Weekly January 1, 2011") == "2011.01.01"
+    assert chip("2011-08-01T00:00:00Z", "Eugene Weekly August 2011") == "2011 年 8 月"
+    assert chip("2011-08-04T00:00:00Z", "Eugene Weekly August 2011") == "2011.08.04"
 
 
 def test_gallica_is_neither_asked_nor_picked(tmp_path, monkeypatch):

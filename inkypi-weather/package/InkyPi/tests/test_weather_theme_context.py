@@ -642,6 +642,18 @@ def test_openweather_stale_cache_keeps_original_age_and_omits_astronomy(
     assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
     assert image.info["inkypi_skip_cache"] is True
 
+    # With the day's sun times in the shared context the page has the theme of every other page.
+    from plugins.context_cache import write_context
+
+    monkeypatch.setenv("INKYPI_CONTEXT_CACHE_DIR", str(tmp_path / "context"))
+    write_context("weather", {"astronomy": {
+        "source": "weather", "date": "2026-07-12", "timezone": "America/Los_Angeles",
+        "sunrise": "2026-07-12T12:30:00-07:00", "sunset": "2026-07-12T20:30:00-07:00"}},
+        generated_at="2026-07-12T01:00:00-07:00", ttl_seconds=7200)
+    plugin.generate_image(_settings(), FakeDeviceConfig())
+    assert (rendered["theme"]["source"], rendered["theme"]["mode"]) == ("weather", "night")
+    assert _sun_points(rendered) == {}
+
 
 def test_openmeteo_location_mode_uses_response_iana_timezone(monkeypatch):
     plugin = _plugin()

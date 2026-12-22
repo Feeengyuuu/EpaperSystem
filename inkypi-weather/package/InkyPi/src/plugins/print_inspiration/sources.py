@@ -195,7 +195,8 @@ def normalize_hit(raw):
         "collections": _int(raw.get("collectionCount")), "views": _int(raw.get("readCount")),
         "rating": 0.0, "ratings": 0, "category": "",
         "maker": _text(creator.get("name"), 40), "avatar": resized(creator.get("avatar"), AVATAR_WIDTH),
-        "image": picture, "image_small": small, "pictures": [picture], # The image service hands some large PNGs back unresized at the small width only.
+        "image": picture, "image_small": small, "pictures": [picture],
+        # The image service hands some large PNGs back unresized at the small width only.
         "pictures_small": [small, picture],
         "gcode": False, "published": published, "print": {}, "files": 0,
         "license": license_label(raw.get("license")), "tags": tags[:TAGS],

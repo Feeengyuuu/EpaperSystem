@@ -23,8 +23,11 @@ _NOT_YEAR = re.compile(rf"(?<!\d)2000\s*AD\b|(?:\b(?:no|nr|issue|prog|number|vol
 _TITLE_YEAR = re.compile(rf"(?<!\d)({YEAR})(?!\d|s\b)")
 _TITLE_DAY = re.compile(rf"(?<!\d)({YEAR})[-._]([01]\d)[-._]([0-3]\d)(?!\d)")
 _TITLE_MONTH = re.compile(rf"\b({MONTH})\.?,?\s+(?:(\d{{1,2}})(?:st|nd|rd|th)?,?\s+)?({YEAR})(?!\d)", re.IGNORECASE)
-# "October/November 2025", "Jun Jul 2019": an issue of both months.
-MONTH_RANGE = re.compile(rf"\b{MONTH}\.?\s*[-–/&\s]\s*{MONTH}\.?,?\s+{YEAR}(?!\d)", re.IGNORECASE)
+# "October/November 2025", "Jun Jul 2019", "May and June 2020": an issue of both months.
+MONTH_RANGE = re.compile(rf"\b{MONTH}\.?\s*(?:and\b|[-–/&,\s])\s*{MONTH}\.?,?\s+{YEAR}(?!\d)", re.IGNORECASE)
+# "15 January 1922" at a title's end, but not "No. 5 May 1951".
+DAY_FIRST = re.compile(rf"(?<![\w#.])(?<!\bno )(?<!\bno\. )(?<!\bvol )(?<!\bvol\. )(?<!\bvolume )(?<!\bissue )"
+                       rf"\d{{1,2}}(?:st|nd|rd|th)?\s+{MONTH}\.?,?\s+{YEAR}$", re.IGNORECASE)
 _CLOCK_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}[T ](?!00:00:00)\d{2}:\d{2}")
 _PADDED_DAY = re.compile(r"^(\d{4})-(\d{2})-01T00:00:00Z$")
 _ISO_DATE = re.compile(r"^(\d{4})-(\d{2})(?:-(\d{2}))?(?!\d)")
