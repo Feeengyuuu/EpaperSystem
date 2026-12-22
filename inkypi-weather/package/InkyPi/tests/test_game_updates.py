@@ -1,5 +1,6 @@
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from plugins.base_plugin.render_provenance import SourceProvenance, read_source_provenance  # noqa: E402
 from plugins.game_updates import game_updates, sources  # noqa: E402
 from runtime.refresh_contracts import TaskCancelled  # noqa: E402
+from utils.cache_manager import CacheError  # noqa: E402
 
 INFO = json.loads(Path(game_updates.__file__).with_name("plugin-info.json").read_text(encoding="utf-8"))
 
@@ -247,3 +249,15 @@ def test_redraws_keep_the_games_of_the_last_refresh(tmp_path, monkeypatch):
     assert shown == [({"730", "570", "440", "550"}, "最近游玩", 4)] * 2
     plugin.generate_image(settings, device()).close()
     assert shown[-1][0] == {"1000", "1001", "1002", "1003"}
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError, CacheError])
+def test_a_game_list_that_cannot_be_saved_never_costs_the_page(monkeypatch, tmp_path, caplog, error):
+    book = game_updates.SourceBook(tmp_path / "feeds", game_updates.FEED_BUDGET, schema=1)
+
+    def refused(*_args):
+        raise error("private detail")
+
+    monkeypatch.setattr(book, "write", refused)
+    game_updates._keep_choice(book, {"730": "CS2"}, "最近游玩", datetime.now(timezone.utc))
+    assert f"Game list not saved ({error.__name__})" in caplog.text and "private" not in caplog.text

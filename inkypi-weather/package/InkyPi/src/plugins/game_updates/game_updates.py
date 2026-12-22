@@ -12,7 +12,7 @@ from plugins.base_plugin.source_book import STALE_CACHE, Source, SourceBook, com
 from runtime.long_task_executor import task_context_or_default
 from runtime.refresh_contracts import TaskCancelled, TaskContext
 from utils.app_utils import coerce_bool
-from utils.cache_manager import CacheBudget
+from utils.cache_manager import CacheBudget, CacheError
 from utils.http_client import get_http_client
 from utils.remote_thumbnails import collect_thumbnails, load_thumbnails
 
@@ -105,7 +105,7 @@ def _keep_choice(book, games, origin, now):
         book.write(CHOICE, {"schema": book.schema, "identity": dict(CHOICE.identity),
                             "fetched_at": now.astimezone(timezone.utc).isoformat(),
                             "data": {"games": games, "origin": origin}})
-    except OSError as error:
+    except (OSError, ValueError, CacheError) as error:
         logger.warning("Game list not saved (%s)", type(error).__name__)
 
 
