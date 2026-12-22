@@ -548,7 +548,33 @@ class DisplayTransaction:
                 return True
         return False
 
+    def _link_compatibility_image(self, image_path: Path) -> bool:
+        """Publish the committed object under its second name without copying it.
+
+        Every writer of either name replaces the file instead of editing it, so the two
+        names never change each other. False asks for an ordinary copy: another
+        filesystem, or one without hard links.
+        """
+
+        target = self.compatibility_image_path
+        temporary = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+        try:
+            if target.exists() and not target.is_symlink() and os.path.samefile(image_path, target):
+                # Renaming one link over another of the same file would leave both in place.
+                return True
+            os.link(image_path, temporary)
+            os.replace(temporary, target)
+        except (OSError, NotImplementedError):
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove temporary compatibility link: %s", temporary)
+            return False
+        return True
+
     def _publish_compatibility_image(self, image_path: Path) -> None:
+        if self._link_compatibility_image(image_path):
+            return
         try:
             atomic_write_bytes(
                 self.compatibility_image_path,

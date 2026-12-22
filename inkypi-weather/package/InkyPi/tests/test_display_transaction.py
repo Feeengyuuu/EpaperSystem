@@ -633,3 +633,36 @@ def test_display_maintenance_never_touches_compatibility_current_image(
     assert transaction.compatibility_image_path.read_bytes() == compatibility_payload
     assert not reserved.exists()
     assert aggregate.deleted_entries == 1
+
+
+def test_compatibility_image_shares_the_committed_object(display_transaction):
+    transaction, _state, _manager = display_transaction
+
+    first = transaction.commit(transaction.prepare(_image("red")), task_context=_context())
+    compatibility = transaction.compatibility_image_path
+    assert os.path.samefile(compatibility, first.image_path)
+
+    # Recovery publishes the same object again; it must not leave a stray link behind.
+    transaction.recover(task_context=_context())
+    second = transaction.commit(transaction.prepare(_image("blue")), task_context=_context())
+
+    assert os.path.samefile(compatibility, second.image_path)
+    assert first.image_path.read_bytes() != second.image_path.read_bytes()
+    assert not list(compatibility.parent.glob(".*.tmp"))
+
+
+def test_compatibility_image_is_copied_where_hard_links_are_refused(
+    display_transaction, monkeypatch,
+):
+    transaction, _state, _manager = display_transaction
+    monkeypatch.setattr(
+        transaction_module.os, "link",
+        lambda *_args: (_ for _ in ()).throw(OSError("operation not permitted")),
+    )
+
+    commit = transaction.commit(transaction.prepare(_image("red")), task_context=_context())
+    compatibility = transaction.compatibility_image_path
+
+    assert compatibility.read_bytes() == commit.image_path.read_bytes()
+    assert not os.path.samefile(compatibility, commit.image_path)
+    assert not list(compatibility.parent.glob(".*.tmp"))
