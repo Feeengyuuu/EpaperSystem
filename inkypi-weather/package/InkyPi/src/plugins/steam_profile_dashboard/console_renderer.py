@@ -34,10 +34,10 @@ AWAY = (234, 176, 72)
 MEDALS = ((249, 202, 77), (196, 212, 226), (222, 160, 96))
 PLAIN = (222, 214, 206)
 
-# The banner: the profile background fades out at its foot, and is never stronger than this, nor
+# Every picture on the page fills its box to a clean edge; none fades into the page.
+# The banner's profile background is never stronger than this, nor
 # lighter on average (0-255) than this under the type.
 BANNER_BOX = (0, 0, 800, 186)
-BANNER_FADE = 110
 BANNER_STRENGTH = 0.42
 BANNER_LIGHT = 40
 # The avatar and its frame are one tile (avatar_frame's overlay canvas) drawn this size here. A
@@ -56,10 +56,10 @@ HEADING_Y = 202
 GAME_COLUMN = (16, 292)
 HOURS_COLUMN = (318, 570)
 FRIEND_COLUMN = (586, 796)
-# The focus game's art fades into the page on every side but the screen's own edge.
-GAME_ART = (0, 208, 306)
-GAME_ART_FADE = (0, 36, 60, 70)
-# A hero is moved in on by this much: its subject would stand small under the title otherwise.
+# The focus game's art: left, top, right; it ends this far above the title, which stands on the page.
+GAME_ART = (0, 218, 306)
+GAME_ART_GAP = 9
+# A hero is moved in on by this much: its subject would stand small otherwise.
 GAME_ART_ZOOM = 1.25
 GAME_ICON = 46
 # The last line of the column stands here; the lines above it are this far apart.
@@ -71,10 +71,12 @@ FRIEND_PLAYING_ROWS = 3
 FRIEND_PLAYING_PITCH, FRIEND_PLAYING_H = 58, 54
 FRIEND_PLAYING_AVATAR = 42
 FRIEND_GAME_ICON = 16
-# The game art in a row is this strong beside the words; under them it is dimmed until its average
-# lightness is FRIEND_TEXT_LIGHT, so white type keeps its edges on the six-colour panel.
+# Pictures in the friends' column run from here to the screen's edge. A row's game art is at most this
+# strong, and dimmed until its average lightness under the words is FRIEND_TEXT_LIGHT, so white type
+# keeps its edges on the six-colour panel.
+FRIEND_ART_LEFT = 580
 FRIEND_ART_STRENGTH = 0.9
-FRIEND_TEXT_LIGHT = 32
+FRIEND_TEXT_LIGHT = 40
 # A name takes a second line before it gets hard to read.
 FRIEND_NAME_STEPS = ((1, 14), (1, 13), (1, 12), (2, 11), (2, 10))
 # Everyone else: a row each with name and state, two to a line with the name, or portraits alone.
@@ -275,21 +277,6 @@ def _friend_plan(count, more, height):
     return 0, 0, height // line_height, faces
 
 
-def _fade(size, left=0, top=0, right=0, bottom=0):
-    """A mask easing in over that many pixels from each side."""
-    def ease(share):
-        share = max(0.0, min(1.0, share))
-        return share * share * (3 - 2 * share)
-
-    def line(length, start, end):
-        return bytes(round(255 * (ease((at + 0.5) / start) if start else 1)
-                           * (ease((length - at - 0.5) / end) if end else 1)) for at in range(length))
-
-    across = Image.frombytes("L", (size[0], 1), line(size[0], left, right)).resize(size)
-    down = Image.frombytes("L", (1, size[1]), line(size[1], top, bottom)).resize(size)
-    return ImageChops.multiply(across, down)
-
-
 def _strength(image, light, most):
     """How strong ``image`` may stand on the dark page for an average lightness of ``light``."""
     mean = ImageStat.Stat(image.convert("L")).mean[0]
@@ -393,12 +380,9 @@ class _Console:
     def paste(self, image, xy):
         self.image.paste(image, (round(xy[0]), round(xy[1])), image if image.mode == "RGBA" else None)
 
-    def picture(self, image, box, fade, strength=1.0):
-        """``image`` (already the box's size) running into the page through ``fade``."""
-        mask = _fade(image.size, *fade)
-        if strength < 1:
-            mask = mask.point(lambda value: round(value * strength))
-        self.image.paste(image.convert("RGB"), box[:2], mask)
+    def picture(self, image, xy, strength=1.0):
+        """``image`` with its corner at ``xy``, whole to its edges, as strong on the page as ``strength``."""
+        self.image.paste(image.convert("RGB"), xy[:2], Image.new("L", image.size, round(255 * strength)))
 
     def symbol(self, name, x, y, size, colour):
         """A one-colour bundled symbol centred on the line ``y``."""
@@ -436,16 +420,16 @@ class _Console:
 
     def profile_backdrop(self):
         """The owner's equipped mini profile (else profile) background behind the banner, sharp, and
-        faint enough for the type on it; a glow in the page's hue without one."""
+        faint enough for the type on it; the page's quiet surface without one."""
         record = self.data.get("profile_background") or {}
         loader = getattr(self.plugin, "_profile_background_image", None)
         source = loader(record.get("url")) if loader is not None and record.get("url") else None
         size = (BANNER_BOX[2], BANNER_BOX[3])
         if source is None:
-            self.picture(Image.new("RGB", size, self.c["surface"]), BANNER_BOX, (0, 0, 0, BANNER_BOX[3]))
+            self.picture(Image.new("RGB", size, self.c["surface"]), BANNER_BOX)
             return
         art = ImageOps.fit(source.convert("RGB"), size, method=Image.Resampling.LANCZOS, centering=(0.5, 0.35))
-        self.picture(art, BANNER_BOX, (0, 0, 0, BANNER_FADE), _strength(art, BANNER_LIGHT, BANNER_STRENGTH))
+        self.picture(art, BANNER_BOX, _strength(art, BANNER_LIGHT, BANNER_STRENGTH))
 
     def framed_avatar(self, url):
         """The avatar in the next frame of the rotation, the frame drawn whole."""
@@ -589,11 +573,10 @@ class _Console:
         first_y = last_y - (len(lines) - 1) * line_height
 
         x, y, art_right = GAME_ART
-        art_size = (art_right - x, round(status_y - 10 - y))
+        art_size = (art_right - x, round(first_y - size / 2 - GAME_ART_GAP - y))
         art = self.plugin._game_background(data, appid, art_size, zoom=GAME_ART_ZOOM) if appid else None
-        fade = (*GAME_ART_FADE[:3], GAME_ART_FADE[3] + (len(lines) - 1) * line_height)
         if art is not None:
-            self.picture(art, (x, y), fade)
+            self.picture(art, (x, y))
         else:
             # No art at all: the plain page with a quiet controller where the art would stand.
             self.symbol("heading_game", x + (art_size[0] - 110) / 2, (HEADING_Y + 14 + first_y - size) / 2, 110,
@@ -755,7 +738,7 @@ class _Console:
                 appid = _appid(friend.get("gameid"))
                 if appid and appid not in art:
                     art[appid] = retain(self.plugin._game_background(
-                        data, appid, (SIZE[0] - FRIEND_COLUMN[0] - 24, FRIEND_PLAYING_H)))
+                        data, appid, (SIZE[0] - FRIEND_ART_LEFT, FRIEND_PLAYING_H)))
             for friend in rows + shown:
                 appid = _appid(friend.get("gameid"))
                 if appid and appid not in icons:
@@ -763,7 +746,7 @@ class _Console:
             portraits = {id(friend): retain(avatar)
                          for friend, avatar in load_mosaic_avatars(self.plugin, records, 46)} if records else {}
             for index, friend in enumerate(rows):
-                self._playing_friend(friend, FRIENDS_TOP + 8 + index * FRIEND_PLAYING_PITCH, art, icons, portraits)
+                self._playing_friend(friend, FRIENDS_TOP + index * FRIEND_PLAYING_PITCH, art, icons, portraits)
             bottom = self._other_friends(shown, total - len(rows) - len(shown), top, plan, icons, portraits)
         self._friend_backdrop(bottom)
 
@@ -783,8 +766,8 @@ class _Console:
         return middle
 
     def _playing_friend(self, friend, y, art, icons, portraits):
-        """A friend in a game: portrait, name and the game's whole name, its art running in from the
-        right and dimmed under the words only as far as they reach."""
+        """A friend in a game: portrait, name and the game's whole name on its art, which fills the
+        row and is as strong as the words on it allow."""
         left, right = FRIEND_COLUMN
         text_x, middle = left + 3 + FRIEND_PLAYING_AVATAR + 9, y + FRIEND_PLAYING_H / 2
         appid = _appid(friend.get("gameid"))
@@ -799,14 +782,8 @@ class _Console:
             x = SIZE[0] - source.width
             words = max(*(text_x + self.width(line, name_size, True) for line in name_lines),
                         *(game_x + self.width(line, game_size) for line in game_lines)) + 8 - x
-            under = _strength(source.crop((0, 0, max(1, min(source.width, round(words))), source.height)),
-                              FRIEND_TEXT_LIGHT, FRIEND_ART_STRENGTH)
-            clear = 44
-            dim = Image.frombytes("L", (source.width, 1), bytes(
-                round(255 * (under + (FRIEND_ART_STRENGTH - under) * max(0.0, min(1.0, (at - words) / clear))))
-                for at in range(source.width))).resize(source.size)
-            self.image.paste(source.convert("RGB"), (x, y),
-                             ImageChops.multiply(_fade(source.size, 60, 9, 0, 9), dim))
+            under = source.crop((text_x - x, 0, max(text_x - x + 1, min(source.width, round(words))), source.height))
+            self.picture(source, (x, y), _strength(under, FRIEND_TEXT_LIGHT, FRIEND_ART_STRENGTH))
         self._face(friend, left + 3, round(middle - FRIEND_PLAYING_AVATAR / 2), FRIEND_PLAYING_AVATAR, portraits)
         game_y = self._words(y, FRIEND_PLAYING_H, (name_size, name_lines, text_x), (game_size, game_lines, game_x))
         if icon is not None:
@@ -883,7 +860,7 @@ class _Console:
         """This hour's quiet scene in what is left of the column under the friends, when there is
         enough of it to look at."""
         top = round(top) + 8
-        size = (SIZE[0] - FRIEND_COLUMN[0], SIZE[1] - top)
+        size = (SIZE[0] - FRIEND_ART_LEFT, SIZE[1] - top)
         if size[1] < FRIEND_BACKDROP_LEAST:
             return
         try:
@@ -897,7 +874,7 @@ class _Console:
         except OSError:
             return
         with scene:
-            self.picture(scene, (FRIEND_COLUMN[0], top), (50, min(60, size[1] // 2), 0, 24), FRIEND_BACKDROP_STRENGTH)
+            self.picture(scene, (FRIEND_ART_LEFT, top), FRIEND_BACKDROP_STRENGTH)
 
 
 def render_console(plugin, data, dimensions, theme_context=None):
