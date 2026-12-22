@@ -8,7 +8,8 @@ import feedparser
 import icalendar
 
 from plugins.simple_calendar.game_event_sources import (
-    TIME_RE, TIMEZONES, Announcement, SourceBatch, _date_from_text, _split_sentences, _time_from_text,
+    TIME_RE, TIMEZONES, Announcement, SourceBatch, _date_from_text, _scheduled_date, _split_sentences,
+    _time_from_text,
 )
 from runtime.refresh_contracts import TaskCancelled
 
@@ -106,7 +107,7 @@ def _newsroom_keynote(html, url):
 
     def upcoming(text):
         # Stories dated on or after the keynote report on it; they never schedule it.
-        day = _date_from_text(text, published.year)
+        day = _scheduled_date(text, published.year, published)
         return day if day and day > published else None
 
     event_date = starts_at = zone = None

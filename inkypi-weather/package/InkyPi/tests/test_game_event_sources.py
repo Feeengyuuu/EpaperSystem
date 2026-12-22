@@ -394,3 +394,57 @@ def test_source_error_detail_keeps_short_message_without_query_strings():
     assert detail.startswith("www.ign.com: OSError: 404 Client Error: Not Found for url: https://www.ign.com/rss/articles/feed")
     assert "?" not in detail and "session" not in detail
     assert len(detail) <= len("www.ign.com: OSError: ") + 120
+
+
+@pytest.mark.parametrize("published,url", [
+    ("2026-12-22T17:00:00Z", "https://news.xbox.com/en-us/developer-direct/"),
+    ("Tue, 22 Dec 2026 17:00:00 GMT", "https://news.xbox.com/en-us/developer-direct/"),
+    ("", "https://news.xbox.com/en-us/2026/12/22/developer-direct/"),
+])
+def test_december_notice_of_a_january_show_means_the_coming_january(published, url):
+    item, = parse_announcement(
+        f'<meta property="article:published_time" content="{published}"><h1>Developer_Direct Returns in January</h1>'
+        "<article><p>Tune in to Developer_Direct on Thursday, January 21 at 10am PT.</p></article>",
+        url=url, source_id="xbox", now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert item.event_date == date(2027, 1, 21)
+    assert item.starts_at == datetime(2027, 1, 21, 18, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("body", [
+    "Microsoft has announced Developer_Direct returns January 21 at 10am PT.",
+    "Developer_Direct goes live on January 21 and will last about 45 minutes.",
+    "New games will be revealed during the Developer_Direct broadcast, scheduled for January 21.",
+])
+def test_words_about_the_coming_show_are_not_taken_for_a_look_back(body):
+    item, = parse_announcement(f"<h1>Developer_Direct returns</h1><article><p>{body}</p></article>",
+                               url="https://news.xbox.com/en-us/2026/12/22/developer-direct/", source_id="xbox",
+                               now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert item.event_date == date(2027, 1, 21)
+
+
+@pytest.mark.parametrize("body,expected", [
+    # A stated year, a look back and a day only weeks old all stay in the article's year.
+    ("Tune in to Developer_Direct on January 21, 2026 at 10am PT.", date(2026, 1, 21)),
+    ("Watch Developer_Direct again: the show aired live on January 21.", date(2026, 1, 21)),
+    ("Watch the Developer_Direct broadcast live on December 3.", date(2026, 12, 3)),
+    # Half a year ahead is no announcement: more likely a past show named in passing.
+    ("Tune in to the Developer_Direct show on June 7.", date(2026, 6, 7)),
+])
+def test_a_december_article_keeps_other_days_in_its_own_year(body, expected):
+    item, = parse_announcement(f"<h1>Developer_Direct news</h1><article><p>{body}</p></article>",
+                               url="https://news.xbox.com/en-us/2026/12/22/developer-direct/", source_id="xbox",
+                               now=datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert item.event_date == expected
+
+
+@pytest.mark.parametrize("start,text,expected", [
+    ("2026-12-30T07:00:00Z", "Tune in January 14 at 7am PT.", date(2027, 1, 14)),
+    ("2026-12-30T07:00:00Z", "Tune in December 30 at 7am PT.", date(2026, 12, 30)),
+])
+def test_nintendo_description_without_a_year_may_cross_new_year(start, text, expected):
+    data = {"event": {"__typename": "NintendoDirect", "id": "d", "slug": "d", "name": "Nintendo Direct",
+                      "startDate": start, "description": {"text": text}}}
+    items, _ = parse_source_page(
+        "nintendo", '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(data) + "</script>",
+        "https://www.nintendo.com/us/nintendo-direct/", datetime(2026, 12, 23, tzinfo=timezone.utc))
+    assert [item.event_date for item in items] == [expected]

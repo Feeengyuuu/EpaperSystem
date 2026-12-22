@@ -261,3 +261,18 @@ def test_newsroom_failure_keeps_the_event_page_calendar(tmp_path):
     event, = result.events
     assert event["starts_at"] == "2026-09-09T17:00:00+00:00" and not event["pending_verification"]
     assert result.sources["apple"]["error"] == "apple.com/newsroom: ValueError"
+
+
+@pytest.mark.parametrize("block,expected", [
+    ("Watch the Apple Event keynote on January 12 at 10 a.m. PST.", ["2027-01-12"]),
+    ("Apple introduced it at the keynote on January 12.", []),
+])
+def test_december_newsroom_notice_reaches_the_coming_january(tmp_path, block, expected):
+    url = "https://www.apple.com/newsroom/2026/12/apple-event-returns/"
+    web = Web()
+    web.calendar = "BEGIN:VCALENDAR\nVERSION:2.0\nEND:VCALENDAR\n"
+    web.stories = {url: newsroom_story("Apple Event returns", "2026-12-21", block)}
+    web.newsroom = newsroom_feed((url, "Apple Event returns"))
+    result = AppleEventProvider(tmp_path, fetch_text=web).refresh(
+        SETTINGS, now=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    assert [event["event_date"] for event in result.events] == expected

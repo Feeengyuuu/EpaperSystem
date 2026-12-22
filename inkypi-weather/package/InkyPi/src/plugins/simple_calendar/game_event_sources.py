@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import escape
 import json
@@ -92,6 +92,16 @@ BROADCAST_CUE = re.compile(
 SHOW_WORD_RE = re.compile(r"\b(?:show(?:case)?|broadcast|stream|livestream|presentation|direct|ceremony|preview|kick(?:s|ing)? off|tune in|watch)\b", re.I)
 OTHER_SCHEDULE_RE = re.compile(r"pre.?show|post.?show|countdown|pre.?orders?|releases?\b|launch(?:es|ed)?\b|early access|\bon sale\b", re.I)
 
+# A day named without its year belongs to the next one only when a notice looks ahead: the day is
+# long past by the notice's own year, and close after the notice by the next.
+PAST_YEAR_DAYS = 60
+NEXT_YEAR_DAYS = 120
+LOOKING_BACK_RE = re.compile(
+    r"\b(?:was|were|had|aired|streamed|returned|debuted|took place|held (?:on|in)|kicked off|earlier|previous(?:ly)?|ago|"
+    r"since|back (?:in|on)|last (?:year|month|week|january|time|edition|show|broadcast|direct|showcase))\b|"
+    r"\bannounced (?:at|during)\b|"
+    r"(?<!be )\b(?:revealed|unveiled|introduced|shown|previewed)\b.{0,60}?\b(?:at|during|on)\b", re.I)
+
 
 @dataclass(frozen=True)
 class Announcement:
@@ -161,6 +171,46 @@ def _date_from_text(text, year):
         return None
 
 
+def _scheduled_date(text, year, noticed=None):
+    """The first day ``text`` names. ``noticed`` is the notice's own date: a December notice of
+    "January 21" means the coming January, unless its sentence looks back at a past one."""
+    found = _date_from_text(text, year)
+    if found is None or noticed is None or found >= noticed - timedelta(days=PAST_YEAR_DAYS):
+        return found
+    sentence = next((part for part in _split_sentences(text) if _date_from_text(part, year)), text)
+    # Another year asked of the same words only moves a day that states none of its own.
+    ahead = _date_from_text(sentence, year + 1)
+    if (ahead is None or ahead.year == found.year or (ahead - noticed).days > NEXT_YEAR_DAYS
+            or LOOKING_BACK_RE.search(sentence)):
+        return found
+    return ahead
+
+
+def _meta_datetime(raw):
+    """A page's ISO, or a feed's RFC 822, timestamp in UTC; None when it has neither."""
+    try:
+        stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            stamp = parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            return None
+    return stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+
+
+def _notice_date(publication, url):
+    """The day a story came out, from its own metadata or the dated path of its address."""
+    stamp = _meta_datetime(str(publication.get("content", ""))) if publication else None
+    if stamp is not None:
+        return stamp.date()
+    if match := re.search(r"/(20\d{2})/(\d{2})/(\d{2})/", url):
+        try:
+            return date(*map(int, match.groups()))
+        except ValueError:
+            pass
+    return None
+
+
 def _time_from_text(text, event_date):
     match = TIME_RE.search(text)
     if not match:
@@ -185,12 +235,12 @@ def _split_sentences(text):
     return re.split(r"(?<=[.!?])(?<![apAP]\.[mM]\.)\s+(?=[A-Z])", text)
 
 
-def _dated_time_sentence(sentences, event_date, year):
+def _dated_time_sentence(sentences, event_date, year, noticed=None):
     """Return a sentence that gives the show's own date together with a clock time."""
     for sentence in sentences:
         if RUMOR_RE.search(sentence) or OTHER_SCHEDULE_RE.search(sentence) or not SHOW_WORD_RE.search(sentence):
             continue
-        if TIME_RE.search(sentence) and _date_from_text(sentence, year) == event_date:
+        if TIME_RE.search(sentence) and _scheduled_date(sentence, year, noticed) == event_date:
             return sentence
     return ""
 
@@ -215,6 +265,7 @@ def parse_announcement(html: str, *, url: str, source_id: str, now: datetime) ->
     publication = soup.find("meta", attrs={"property": "article:published_time"})
     year_match = re.search(r"20\d{2}", publication.get("content", "") if publication else url)
     year = int(year_match[0]) if year_match else now.year
+    noticed = _notice_date(publication, url)
     blocks = [node.get_text(" ", strip=True) for node in body.select("p, li")]
     if not blocks:
         blocks = [text]
@@ -229,8 +280,9 @@ def parse_announcement(html: str, *, url: str, source_id: str, now: datetime) ->
     new_schedule = from_to[2] if from_to else rescheduled[1] if rescheduled else ""
     previous_text = from_to[1] if from_to else previous[1] if previous else ""
     previous_date = _date_from_text(previous_text, year) if new_schedule else None
-    new_date = _date_from_text(new_schedule, year)
-    event_date = new_date or _date_from_text(title, year) or _date_from_text(evidence_text, year)
+    new_date = _scheduled_date(new_schedule, year, noticed)
+    event_date = (new_date or _scheduled_date(title, year, noticed)
+                  or _scheduled_date(evidence_text, year, noticed))
     if event_date is None:
         return []
     own_host = urlsplit(url).hostname in OFFICIAL_HOSTS[family]
@@ -254,25 +306,14 @@ def parse_announcement(html: str, *, url: str, source_id: str, now: datetime) ->
     if starts_at is None:
         # "The showcase will kick off on Tuesday, October 20 at 10am PT" may sit
         # outside the cue sentences that supplied the date.
-        time_text = _dated_time_sentence(blocks, event_date, year) or time_text
+        time_text = _dated_time_sentence(blocks, event_date, year, noticed) or time_text
         starts_at = _time_from_text(time_text, event_date)
     time_match = TIME_RE.search(time_text)
     event_timezone = TIMEZONES[time_match[4].upper()] if time_match else DEFAULT_TIMEZONES[family]
     if edition == "japan" and re.search(r"immediately following|after (?:the )?(?:first|main)", text, re.I):
         starts_at = None
     modified = soup.find("meta", attrs={"property": "article:modified_time"}) or publication
-    published_at = None
-    if modified:
-        raw_date = str(modified.get("content", ""))
-        try:
-            published_at = datetime.fromisoformat(raw_date.replace("Z", "+00:00"))
-        except ValueError:
-            try:
-                published_at = parsedate_to_datetime(raw_date)
-            except (TypeError, ValueError):
-                pass
-        if published_at is not None:
-            published_at = published_at.replace(tzinfo=timezone.utc) if published_at.tzinfo is None else published_at.astimezone(timezone.utc)
+    published_at = _meta_datetime(str(modified.get("content", ""))) if modified else None
     return [Announcement(family, display_title, event_date, starts_at, source_id, url,
                          authority=3 if own_host else 1, official_url=official_url,
                          edition=edition, status=status, published_at=published_at,
@@ -355,7 +396,7 @@ def _parse_nintendo(html, url, now):
             continue
         name = str(item.get("name") or "Nintendo Direct")
         description = _rich_text(item.get("description", {}))
-        event_date = _date_from_text(description, event_date.year) or event_date
+        event_date = _scheduled_date(description, event_date.year, event_date) or event_date
         event_url = urljoin("https://www.nintendo.com/us/nintendo-direct/", str(item.get("slug", "")) + "/")
         if event_date >= now.date():
             links.append(event_url)
