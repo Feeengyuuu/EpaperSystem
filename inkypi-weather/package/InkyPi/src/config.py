@@ -3,11 +3,18 @@ import os
 import json
 import logging
 import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path
 
 from dotenv import load_dotenv
-from config_store import ConfigConflictError, ConfigStore, ConfigStoreError
+from config_store import (
+    ConfigCommitUncertainError,
+    ConfigConflictError,
+    ConfigStore,
+    ConfigStoreError,
+    ConfigStoreFencedError,
+)
 from model import PlaylistManager, RefreshInfo
 from plugins.plugin_manifest import CapabilityCache, PluginManifest
 from secret_schema import SecretSchema
@@ -274,8 +281,20 @@ def _detach_json(value):
     return value
 
 
+def _config_content(value):
+    """Detach a config document without the envelope fields the store assigns."""
+
+    return {
+        key: item
+        for key, item in _detach_json(value).items()
+        if key not in {"schema_version", "config_revision"}
+    }
+
+
 class Config:
     CONFIG_COMMIT_ATTEMPTS = 4
+    # One immediate reload clears a momentary card error; the second waits briefly.
+    CONFIG_FENCE_RELOAD_DELAYS = (0.0, 0.25)
 
     # Base path for the project directory
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1551,7 +1570,7 @@ class Config:
             candidate.update(updates)
             candidate["playlist_config"] = playlist_manager.to_dict()
             try:
-                self._config_store.commit(expected_config_version, candidate)
+                self._commit_candidate(expected_config_version, snapshot_data, candidate)
             except ConfigConflictError:
                 self._reload_authoritative_models()
                 raise
@@ -1588,6 +1607,53 @@ class Config:
         self.playlist_manager = self.load_playlist_manager()
         self.refresh_info = self.load_refresh_info()
 
+    def _commit_candidate(self, expected_version, expected_data, candidate):
+        """Commit through the store, reconciling a fenced one a bounded number of times.
+
+        One unreadable backup or one failed directory sync fences the store until
+        ``load()`` runs. A reload may only repeat the commit while the disk still holds
+        the exact revision and content the candidate was built from; anything else is
+        reported as the ordinary version conflict.
+        """
+
+        store = self._config_store
+        try:
+            return store.commit(expected_version, candidate)
+        except (ConfigStoreFencedError, ConfigCommitUncertainError) as error:
+            fence = error
+        for delay in self.CONFIG_FENCE_RELOAD_DELAYS:
+            if delay > 0:
+                time.sleep(delay)
+            state = store.load()
+            snapshot = state.snapshot
+            if snapshot is None or not state.status.writable:
+                continue
+            loaded = _config_content(snapshot.data)
+            if (
+                isinstance(fence, ConfigCommitUncertainError)
+                and snapshot.version > expected_version
+                and loaded == _config_content(candidate)
+            ):
+                # The replace itself had landed; only its directory sync was in doubt.
+                logger.warning(
+                    "Config store recovered after an uncertain commit. | version: %d",
+                    snapshot.version,
+                )
+                return snapshot
+            if snapshot.version != expected_version or loaded != _config_content(expected_data):
+                raise ConfigConflictError(expected_version, snapshot.version) from fence
+            try:
+                committed = store.commit(expected_version, candidate)
+            except (ConfigStoreFencedError, ConfigCommitUncertainError) as error:
+                fence = error
+                continue
+            logger.warning(
+                "Config store recovered from a storage fence. | version: %d",
+                committed.version,
+            )
+            return committed
+        raise fence
+
     def _commit_updates(self, updates, *, model_values=None, replace=False):
         last_conflict = None
         model_baseline = _UNSET_MODEL_BASELINE
@@ -1621,7 +1687,7 @@ class Config:
             if model_values is not None:
                 candidate.update(_detach_json(model_values))
             try:
-                self._config_store.commit(expected_version, candidate)
+                self._commit_candidate(expected_version, snapshot_data, candidate)
             except ConfigConflictError as error:
                 last_conflict = error
                 continue

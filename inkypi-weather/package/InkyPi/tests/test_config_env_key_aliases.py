@@ -2159,3 +2159,127 @@ def test_read_config_formats_the_loaded_config_only_for_debug_logging(tmp_path, 
         record.getMessage().startswith("Loaded config:") and '"name": "Frame"' in record.getMessage()
         for record in caplog.records
     )
+
+
+def _device_config_document():
+    return {
+        "display_type": "mock",
+        "resolution": [800, 480],
+        "orientation": "horizontal",
+        "timezone": "UTC",
+        "playlist_config": {"playlists": [], "active_playlist": None},
+    }
+
+
+def _fail_first_backup_read(monkeypatch, store, *, times=1):
+    real_read = store._read_path
+    failures = [times]
+
+    def read(path, source):
+        if source == "lkg1" and failures[0] > 0:
+            failures[0] -= 1
+            return _unreadable_backup(path, source)
+        return real_read(path, source)
+
+    monkeypatch.setattr(store, "_read_path", read)
+
+
+def _unreadable_backup(path, source):
+    from config_store import _ReadResult
+
+    return _ReadResult(path, source, True, None, None, "read_failed")
+
+
+def test_one_unreadable_backup_does_not_block_later_saves(monkeypatch, tmp_path):
+    config, path = _device_config(monkeypatch, tmp_path, _device_config_document())
+    config.update_value("alpha", 1)
+    version = config._config_store.snapshot().version
+    _fail_first_backup_read(monkeypatch, config._config_store)
+
+    config.update_value("alpha", 2)
+
+    assert config.get_config("alpha") == 2
+    assert json.loads(path.read_text(encoding="utf-8"))["alpha"] == 2
+    assert config._config_store.snapshot().version == version + 1
+    assert config._config_store.status().writable is True
+
+
+def test_fence_recovery_is_bounded_and_keeps_the_original_error(monkeypatch, tmp_path):
+    from config_store import ConfigStoreFencedError
+
+    config, path = _device_config(monkeypatch, tmp_path, _device_config_document())
+    config.update_value("alpha", 1)
+    before = path.read_bytes()
+    _fail_first_backup_read(monkeypatch, config._config_store, times=1000)
+    loads = []
+    real_load = config._config_store.load
+    monkeypatch.setattr(
+        config._config_store, "load", lambda: loads.append(1) or real_load()
+    )
+    monkeypatch.setattr(config_module.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(ConfigStoreFencedError):
+        config.update_value("alpha", 2)
+
+    assert len(loads) == len(Config.CONFIG_FENCE_RELOAD_DELAYS)
+    assert path.read_bytes() == before
+
+
+def test_fence_recovery_rebases_when_the_disk_moved_to_a_newer_revision(monkeypatch, tmp_path):
+    config, path = _device_config(monkeypatch, tmp_path, _device_config_document())
+    config.update_value("alpha", 1)
+    _fail_first_backup_read(monkeypatch, config._config_store)
+    newer = json.loads(path.read_text(encoding="utf-8"))
+    newer["config_revision"] += 1
+    newer["written_elsewhere"] = True
+    path.write_text(json.dumps(newer), encoding="utf-8")
+
+    config.update_value("alpha", 2)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["written_elsewhere"] is True
+    assert saved["alpha"] == 2
+    assert saved["config_revision"] == newer["config_revision"] + 1
+
+
+def test_uncertain_directory_sync_is_reconciled_without_a_second_revision(monkeypatch, tmp_path):
+    import config_store
+    from utils.atomic_file import AtomicCommitUncertainError
+
+    config, path = _device_config(monkeypatch, tmp_path, _device_config_document())
+    config.update_value("alpha", 1)
+    version = config._config_store.snapshot().version
+    real_write = config_store.atomic_write_json
+    pending = [True]
+
+    def uncertain_once(target, payload, *, mode):
+        real_write(target, payload, mode=mode)
+        if Path(target) == path and pending:
+            pending.clear()
+            raise AtomicCommitUncertainError(path)
+
+    monkeypatch.setattr(config_store, "atomic_write_json", uncertain_once)
+
+    config.update_value("alpha", 2)
+
+    assert config.get_config("alpha") == 2
+    assert config._config_store.snapshot().version == version + 1
+    config.update_value("alpha", 3)
+    assert config._config_store.snapshot().version == version + 2
+
+
+def test_detached_playlist_commit_survives_one_unreadable_backup(monkeypatch, tmp_path):
+    config, _path = _device_config(monkeypatch, tmp_path, _device_config_document())
+    config.update_value("alpha", 1)
+    version, data, playlist, manager = config.capture_detached_playlist_transaction()
+    _fail_first_backup_read(monkeypatch, config._config_store)
+
+    config.commit_detached_playlist_transaction(
+        expected_config_version=version,
+        expected_config_data=data,
+        expected_playlist_config=playlist,
+        playlist_manager=manager,
+        config_updates={"alpha": 5},
+    )
+
+    assert config.get_config("alpha") == 5
