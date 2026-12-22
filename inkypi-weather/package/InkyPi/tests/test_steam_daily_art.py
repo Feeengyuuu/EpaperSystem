@@ -2604,3 +2604,47 @@ def test_a_spent_time_budget_ends_the_search_instead_of_failing_every_address(tm
     # The game's logo comes first in a refresh and stops there as well.
     with pytest.raises(DataDeadlineExceeded):
         plugin._download_first_available_logo(item)
+
+
+def test_released_today_means_todays_date_where_the_frame_stands():
+    from zoneinfo import ZoneInfo
+
+    here = ZoneInfo("America/Los_Angeles")
+    plugin = SteamDailyArt({"id": "steam_daily_art"})
+    now = datetime(2026, 12, 22, 9, 0, tzinfo=here)
+
+    def told(*released):
+        facts = {"release": int(datetime(*released, tzinfo=here).timestamp())}
+        return plugin._release_label(facts, now), plugin._shelf_reasons({}, facts, now)
+
+    assert told(2026, 12, 21, 10) == ("12/21 发售", [("new", "新品")])
+    assert told(2026, 12, 22, 0, 5) == ("今日发售", [("new", "今日发售")])
+    assert told(2026, 12, 22, 10) == ("今日发售", [("new", "今日发售")])
+    assert told(2026, 12, 23, 10) == ("12/23 发售", [])
+    assert told(2025, 12, 22, 10) == ("2025 年发售", [])
+
+
+def test_a_stalled_steam_address_leaves_time_for_the_next_one(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    waits = []
+
+    class Policy:
+        def resolve_and_validate(self, url):
+            return url
+
+    def stalled(_approved, *, timeout, **_kwargs):
+        waits.append(timeout)
+        raise RuntimeError("stalled")
+
+    monkeypatch.setattr(steam_daily_art_module, "get_ssrf_policy", Policy)
+    monkeypatch.setattr(plugin, "_validate_steam_target", lambda target, **_kwargs: target)
+    monkeypatch.setattr(plugin, "_request_approved_target", stalled)
+    for fetch in (lambda: plugin._download_image("https://shared.akamai.steamstatic.com/a.jpg"),
+                  lambda: plugin._download_logo(STEAM_LOGO_URL),
+                  lambda: plugin._fetch_bytes("https://store.steampowered.com/api", label="api", max_bytes=10)):
+        with pytest.raises(RuntimeError):
+            fetch()
+
+    # A download may meet two stalled addresses and still have a third of the refresh left.
+    assert len(waits) == 3
+    assert all(2 * wait <= steam_daily_art_module.MAX_DATA_SECONDS * 2 / 3 for wait in waits)

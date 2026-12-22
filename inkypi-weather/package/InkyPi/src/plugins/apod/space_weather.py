@@ -426,7 +426,7 @@ def _parse_alert_message(
         return None
 
     kind_match = re.search(
-        r"(?im)^(?:EXTENDED\s+)?(ALERT|WARNING|WATCH|SUMMARY)\s*:\s*(.+?)\s*$",
+        r"(?im)^(?:(?:EXTENDED|CONTINUED)\s+)?(ALERT|WARNING|WATCH|SUMMARY)\s*:\s*(.+?)\s*$",
         message,
     )
     if kind_match is None:
@@ -434,6 +434,9 @@ def _parse_alert_message(
     kind = kind_match.group(1).upper()
     headline = kind_match.group(2).strip()
     severity_match = re.search(r"(?im)^NOAA Scale:\s*([GRS][1-5])\b", message)
+    if severity_match is None and kind == "WATCH":
+        # A watch has no scale line: its headline says "Geomagnetic Storm Category G1 Predicted".
+        severity_match = re.search(r"(?i)\bCategory\s+(G[1-5])\b", headline)
     severity = severity_match.group(1).upper() if severity_match else None
 
     try:
@@ -470,7 +473,7 @@ def _parse_alert_message(
     except ValueError:
         event_start, event_end = None, None
     replaced_match = re.search(
-        r"(?im)^(?:Extension to|Replaces|Supersedes) Serial Number:\s*"
+        r"(?im)^(?:Extension to|Continuation of|Replaces|Supersedes) Serial Number:\s*"
         r"([A-Za-z0-9-]+)\s*$",
         message,
     )
@@ -583,6 +586,12 @@ def _watch_forecast_dates(message: str, *, issued_at: datetime) -> list[Any]:
     forecast_text = message[marker.start() :] if marker is not None else "\n".join(
         line for line in message.splitlines() if re.search(r"(?i)\bDay\s*\d+\b", line)
     )
+    by_day = re.search(r"(?i)Highest Storm Level Predicted by Day:", message)
+    if by_day is not None:
+        # "Dec 23:  None (Below G1)   Dec 24:  G1 (Minor)": the days that have a storm level.
+        forecast_text = "\n".join(re.findall(
+            r"(?i)\b([a-z]{3,9}\s+\d{1,2})\s*:\s*G[1-5]\b", message[by_day.end():]
+        ))
     dates = set()
     for match in re.finditer(r"\b(20\d{2})-(\d{2})-(\d{2})\b", forecast_text):
         try:

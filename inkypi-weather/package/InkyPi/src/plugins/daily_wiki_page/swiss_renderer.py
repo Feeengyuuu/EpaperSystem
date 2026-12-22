@@ -933,7 +933,7 @@ class _Page:
         for index, row in enumerate(selected):
             height = row["height"] + extra + (1 if index < remainder else 0)
             top = y + row["inset"]
-            year_text = self.year_ink(row["year"], self.history_left, top, row["year_font"])
+            year_text = self.year_ink(row["year_label"], self.history_left, top, row["year_font"])
             rule_x = row["text_x"] - self.px(9)
             self.draw.line((rule_x, top, rule_x, top + row["content_height"]),
                            fill=self.palette["rule"], width=self.px(1))
@@ -1145,17 +1145,19 @@ class _Page:
                     return full_width - image_size[0] - self.px(8)
                 return full_width
             lines = self.wrap(text, font, line_width)
+            # The feed's -45 is 45 BC, which a Chinese page writes "前45".
+            label = f"前{year[1:]}" if self.cjk and re.fullmatch(r"-\d+", year) else year
             year_font_size = self.px(34)
-            year_font = self.font(year, year_font_size, bold=True)
-            while not re.fullmatch(r"-?\d+", year) and self.width_of(year, year_font) > self.px(62):
+            year_font = self.font(label, year_font_size, bold=True)
+            while not re.fullmatch(r"-?\d+", label) and self.width_of(label, year_font) > self.px(62):
                 year_font_size -= 1
                 if year_font_size < self.minimum_font:
                     raise LayoutOverflowError("The complete event year cannot fit its label.")
-                year_font = self.font(year, year_font_size, bold=True)
+                year_font = self.font(label, year_font_size, bold=True)
             text_height = (len(lines) - 1) * step + self.glyph_height(lines[-1], font) if lines else 0
-            content_height = max(text_height, self.glyph_height(year, year_font),
+            content_height = max(text_height, self.glyph_height(label, year_font),
                                  image_size[1] if image_size else 0)
-            rows.append({"text": text, "year": year, "font": font, "year_font": year_font,
+            rows.append({"text": text, "year": year, "year_label": label, "font": font, "year_font": year_font,
                          "lines": lines, "step": step, "text_x": text_x, "image_size": image_size,
                          "content_height": content_height, "inset": inset, "line_width": line_width,
                          "height": content_height + inset + below})

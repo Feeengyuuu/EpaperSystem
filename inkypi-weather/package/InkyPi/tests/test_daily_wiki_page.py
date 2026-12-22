@@ -2259,3 +2259,32 @@ def test_a_cancelled_refresh_is_not_taken_for_a_failed_fetch(tmp_path, monkeypat
             monkeypatch.setattr(plugin, "_convert_payload_short_texts", lambda payload: payload)
             monkeypatch.setattr(plugin, "_fetch_zh_cn_page", cancelled)
             plugin._apply_simplified_chinese_variant({"on_this_day": [], "most_read": []}, {})
+
+
+def test_date_page_reads_years_before_the_common_era_as_the_feed_writes_them(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    html = """<h2 id="大事记">大事记</h2>
+    <ul><li>前45年：罗马共和国独裁官尤利乌斯·凯撒规定开始使用儒略历，取代旧有的罗马历。</li></ul>
+    <h2 id="出生">出生</h2>"""
+    monkeypatch.setattr(plugin, "_get_json", lambda *_args, **_kwargs: {"parse": {"text": html}})
+
+    assert plugin._fetch_zh_date_page_events(datetime(2027, 1, 1, 10, 0)) == [
+        {"year": "-45", "text": "罗马共和国独裁官尤利乌斯·凯撒规定开始使用儒略历，取代旧有的罗马历。"}]
+
+
+@pytest.mark.parametrize("item,where,name", [
+    ("在大多数年份，这一天是冬至。", "", "冬至"),
+    ("日本：天皇诞生日（平成，1989年至2018年）", "日本", "天皇诞生日"),
+    ("瑞典：王后寿辰（希尔维亚王后，1976年－）", "瑞典", "王后寿辰"),
+    ("云南起义纪念日[1]: 1", "", "云南起义纪念日"),
+    ("印度：国家数学日（英语：National Mathematics Day (India)）", "印度", "国家数学日"),
+    # What already read well is left as it was.
+    ("越南：军人节", "越南", "军人节"),
+    ("中华人民共和国：毛泽东诞辰日（毛诞）。中国非官方节日", "中华人民共和国", "毛泽东诞辰日（毛诞）"),
+    ("世界上大多数国家的新年，这一天是公历新一年的开始。", "", "世界上大多数国家的新年"),
+    ("日本[2]：12月节", "日本", "12月节"),
+])
+def test_holiday_names_come_whole_out_of_notes_citations_and_sentences(item, where, name):
+    from plugins.daily_wiki_page import almanac
+
+    assert almanac.parse_holiday(almanac.item_text(item, lambda text: text)) == {"where": where, "name": name}

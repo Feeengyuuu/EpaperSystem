@@ -1169,3 +1169,14 @@ def test_contained_size_is_the_size_image_ops_contain_gives():
             assert swiss_renderer.contained_size(size, box) == expected, (size, box)
     assert swiss_renderer.contained_size((10, 10), (5, 0)) == swiss_renderer.ImageOps.contain(
         Image.new("L", (10, 10)), (5, 0)).size
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_a_year_before_the_common_era_is_named_in_chinese(plugin, payload, mode):
+    payload["on_this_day"][-1] = {"year": "-45", "text": "罗马共和国独裁官尤利乌斯·凯撒规定开始使用儒略历。"}
+
+    audit = plugin._render_page((800, 480), payload, settings(mode), NOW).info["daily_wiki_layout"]
+
+    row = audit["events"][-1]
+    assert (row["year"], row["year_label"]["text"]) == ("-45", "前45")
+    assert row["year_label"]["bounds"][2] <= row["lines"][0]["bounds"][0] - 9
