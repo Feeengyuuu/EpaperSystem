@@ -14,6 +14,8 @@ from plugins.sports_dashboard.common import (
     _ACTIVE_COLORS,
     DAY_COLORS,
     DEEP_NIGHT_COLORS,
+    LOCAL_LCK_LOGO_PATH,
+    LOCAL_MSI_LOGO_PATH,
     LOCAL_WORLDS_WORDMARK_PATHS,
     TEAM_LOGO_LIGHT_INFO_KEY,
 )
@@ -731,6 +733,21 @@ def test_worlds_header_emblem_uses_the_theme_ink_at_night():
         _ACTIVE_COLORS.reset(token)
 
     assert _count(image, DEEP_NIGHT_COLORS["text"]) > 200
+
+
+@pytest.mark.parametrize("path", [LOCAL_LCK_LOGO_PATH, LOCAL_MSI_LOGO_PATH])
+def test_dark_league_marks_take_the_ink_at_night_only(path):
+    plugin = _plugin()
+    for palette in (DAY_COLORS, DEEP_NIGHT_COLORS):
+        token = _ACTIVE_COLORS.set(palette)
+        try:
+            image = Image.new("RGB", (120, 70), palette["panel"])
+            plugin._draw_lpl_logo(image, ImageDraw.Draw(image), 4, 4, 74, 38, logo_path=path)
+        finally:
+            _ACTIVE_COLORS.reset(token)
+        inked = _count(image, palette["text"])
+        # By day the marks keep their own colour (MSI's is black, which may be the ink itself).
+        assert inked > 200 if palette is DEEP_NIGHT_COLORS else path == LOCAL_MSI_LOGO_PATH or inked == 0
 
 
 def test_settings_expose_the_worlds_toggle():

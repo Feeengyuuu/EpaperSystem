@@ -201,8 +201,8 @@ def _featured(c, row, images, now, bottom):
     else:
         with art.convert("RGBA") as product:
             stand(c.image, product, (8, 51, 164, foot))
-    c.pill((172, y-51), "精选 · "+row["category"], 12, fill="#0054ad", color=WHITE, height=21, pad=9)
-    c.text((257, y-40), row["source"]+"  /  "+_stamp(now, row)+" 发布", 12, "muted", anchor="lm")
+    pill_width = c.pill((172, y-51), "精选 · "+row["category"], 12, fill="#0054ad", color=WHITE, height=21, pad=9)
+    c.text((172+pill_width+8, y-40), row["source"]+"  /  "+_stamp(now, row)+" 发布", 12, "muted", anchor="lm")
     if row["score"]:
         c.text((612, y-40), f"推荐 +{row['score']}", 13, "green", anchor="rm")
     _title(c, row["title"], 172, y-2, 436, featured=True)

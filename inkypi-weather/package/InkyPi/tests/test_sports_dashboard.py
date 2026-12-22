@@ -2,6 +2,7 @@ import hashlib
 import sys
 import types
 import json
+import os
 import urllib.request
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
@@ -2840,7 +2841,7 @@ def test_write_lol_live_state_uses_msi_file(monkeypatch, tmp_path):
     assert payload["team_a"] == "T1"
     assert not (tmp_path / "cache" / "lpl_live_state.json").exists()
 
-def test_lpl_generic_playoff_stages_are_inferred_from_schedule_order():
+def test_lpl_generic_playoff_stages_are_not_given_an_invented_round():
     tz = timezone.utc
     events = [
         {
@@ -2861,14 +2862,11 @@ def test_lpl_generic_playoff_stages_are_inferred_from_schedule_order():
 
     annotated = SportsDashboard._annotate_lpl_stage_labels(events)
 
-    labels = {event["team_a"]: event["stage_label"] for event in annotated}
-    assert labels["FNL"] == "Final"
-    assert labels["SF2A"] == "Semi-Final"
-    assert labels["SF1A"] == "Semi-Final"
-    assert labels["QF2A"] == "Quarter-Final"
+    assert {event["stage_label"] for event in annotated} == {"Playoffs"}
+    assert SportsDashboard._lpl_stage_label(annotated[-1]) == "Playoffs"
 
 
-def test_lpl_generic_stage_respects_explicit_future_final():
+def test_lpl_generic_stage_before_a_named_final_stays_playoffs():
     tz = timezone.utc
     events = [
         {
@@ -2898,8 +2896,8 @@ def test_lpl_generic_stage_respects_explicit_future_final():
 
     labels = {event["team_a"]: event["stage_label"] for event in annotated}
     assert labels["TBD"] == "Final"
-    assert labels["BLG"] == "Semi-Final"
-    assert labels["EARLY"] == "Semi-Final"
+    assert labels["BLG"] == "Playoffs"
+    assert labels["EARLY"] == "Playoffs"
 
 
 def test_lpl_focus_stage_label_uses_stage_without_series_score():
@@ -2931,6 +2929,33 @@ def test_lpl_focus_stage_label_uses_stage_without_series_score():
 
     assert "Semi-Final" in seen_texts
     assert "0-0" not in seen_texts
+
+
+@pytest.mark.parametrize("palette", [DAY_COLORS, DEEP_NIGHT_COLORS])
+def test_game_score_and_score_unit_are_drawn_in_ink(monkeypatch, palette):
+    plugin = _plugin()
+    drawn = {}
+    monkeypatch.setattr(plugin, "_draw_esports_match_text",
+                        lambda draw, box, text, font, color, align="center": drawn.__setitem__(text, tuple(color)))
+    monkeypatch.setattr(plugin, "_load_team_logo", lambda *_args: None)
+    start = datetime(2026, 8, 22, 11, 0, tzinfo=timezone.utc)
+    now = start + timedelta(hours=1)
+    lol = {"start": start, "state": "inprogress", "team_a": "BLG", "team_b": "AL", "team_a_logo": "", "team_b_logo": "",
+           "wins_a": 1, "wins_b": 1, "little_round": {"score": "12-8"}}
+    cs2 = {"series": "CS", "start": start, "state": "inProgress", "team_a": "FURIA", "team_b": "G2", "wins_a": 1,
+           "wins_b": 0, "best_of": 3, "score_kind": "MAPS", "source": "PandaScore"}
+    token = sports_dashboard_module._ACTIVE_COLORS.set(palette)
+    try:
+        image = Image.new("RGB", (800, 480), palette["paper"])
+        draw = ImageDraw.Draw(image)
+        plugin._draw_lpl_focus_card(image, draw, 555, 245, 78, lol, now, True)
+        plugin._draw_valve_esports_focus_card(
+            image, draw, 555, 245, 78, {"series": "CS", "sport": "CS2", "event_name": "PGL Major", "status": "LIVE"},
+            cs2, now, palette["red"])
+    finally:
+        sports_dashboard_module._ACTIVE_COLORS.reset(token)
+
+    assert drawn["\u672c\u5c40 12-8"] == drawn["MAPS"] == tuple(palette["text"])
 
 
 def test_lpl_focus_stage_label_draws_along_the_card_foot():
@@ -9231,7 +9256,7 @@ def test_isolated_region_render_invokes_only_requested_dashboard_region(
     monkeypatch.setattr(
         plugin,
         "_apply_sports_region_cache",
-        lambda _image, region, _box, provenance: (
+        lambda _image, region, _box, provenance, _now: (
             calls.append(f"cache:{region}") or provenance
         ),
     )
@@ -9286,7 +9311,7 @@ def _render_dashboard_with_source_states(
     monkeypatch.setattr(
         plugin,
         "_apply_sports_region_cache",
-        lambda _image, _region_name, _box, provenance: provenance,
+        lambda _image, _region_name, _box, provenance, _now: provenance,
     )
     if left_provenance is None:
         left_panel = None
@@ -9465,8 +9490,49 @@ def test_forced_composite_refresh_promotes_new_live_panels_alongside_labeled_sta
     assert "inkypi_skip_cache" not in image.info
 
 
+def _region_at(plugin, drawn_at, now, provenance):
+    """What a region shows at ``now``, and its state, when its last good picture is from ``drawn_at``."""
+    box = (0, 0, 120, 80)
+    plugin._apply_sports_region_cache(
+        Image.new("RGB", (120, 80), (18, 140, 70)), "football", box, SourceProvenance.LIVE, drawn_at)
+    stamp = drawn_at.timestamp()
+    os.utime(plugin._sports_region_cache_path("football", box), (stamp, stamp))
+    drawn = Image.new("RGB", (120, 80), (180, 30, 30))
+    state = plugin._apply_sports_region_cache(drawn, "football", box, provenance, now)
+    return drawn.getpixel((20, 20)), state
+
+
+@pytest.mark.parametrize("state", ["PANDASCORE STALE LIMIT", "PANDASCORE STALE NO KEY", "PANDASCORE STALE PARTIAL AUTH"])
+def test_a_panel_of_kept_data_is_no_placeholder_whatever_blocks_its_source(state):
+    assert SportsDashboard._sports_source_state_provenance(state) is SourceProvenance.STALE_CACHE
+    assert SportsDashboard._sports_source_state_provenance(state.replace("STALE ", "")) is SourceProvenance.LOCAL_FALLBACK
+
+
+def test_a_region_drawn_from_kept_data_is_not_covered_by_its_old_picture(monkeypatch, tmp_path):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    now = datetime(2026, 12, 22, 20, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+    assert _region_at(_plugin(), now - timedelta(minutes=15), now, SourceProvenance.STALE_CACHE) == (
+        (180, 30, 30), SourceProvenance.STALE_CACHE)
+
+
+@pytest.mark.parametrize("hour, minutes_ago, stands_in", [
+    (20, 30, True), (20, 90, False), (20, 24 * 60, False), (0, 30, False)])
+def test_an_old_region_picture_stands_in_for_a_placeholder_only_within_the_hour_and_the_day(
+        monkeypatch, tmp_path, hour, minutes_ago, stands_in):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    now = datetime(2026, 12, 22, hour, 10, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+    shown = _region_at(_plugin(), now - timedelta(minutes=minutes_ago), now, SourceProvenance.LOCAL_FALLBACK)
+
+    assert shown == (((18, 140, 70), SourceProvenance.STALE_CACHE) if stands_in else
+                     ((180, 30, 30), SourceProvenance.LOCAL_FALLBACK))
+
+
 def test_sports_regions_restore_only_the_failed_region_from_its_last_success(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    # Noon of the running day, so that the test's own run cannot cross a midnight.
+    now = datetime.now(timezone(timedelta(hours=12 - datetime.now(timezone.utc).hour)))
     plugin = _plugin()
     box = (0, 0, 120, 80)
 
@@ -9477,6 +9543,7 @@ def test_sports_regions_restore_only_the_failed_region_from_its_last_success(mon
         "football",
         box,
         SourceProvenance.LIVE,
+        now,
     ) is SourceProvenance.LIVE
 
     second = Image.new("RGB", (240, 80), "white")
@@ -9486,6 +9553,7 @@ def test_sports_regions_restore_only_the_failed_region_from_its_last_success(mon
         "football",
         box,
         SourceProvenance.LOCAL_FALLBACK,
+        now,
     )
 
     assert effective is SourceProvenance.STALE_CACHE
@@ -10802,6 +10870,7 @@ def test_hltv_major_results_parser_normalizes_payload_for_existing_cs_parser():
             "id": 2395002,
             "event": "IEM Cologne Major 2026",
             "date": "2026-06-21",
+            "finished_at": "2026-06-21T18:05:59+00:00",
             "best_of": 5,
             "source": "HLTV",
             "team1": {
@@ -10984,6 +11053,33 @@ def test_valve_loader_does_not_revive_archived_ti_through_opendota(monkeypatch):
     assert selected["primary"] is None
     assert selected["rotation_pool"] == []
     assert source_state == "DOTA2 ARCHIVE"
+
+
+def test_the_next_ti_is_found_by_name_once_the_archived_edition_is_long_over(monkeypatch):
+    """The official league id is one edition's: next August OpenDota has to supply the new one."""
+    plugin = _plugin()
+    event_end = datetime(2026, 8, 24, 7, 0, tzinfo=timezone.utc)
+    now = datetime(2027, 8, 20, 12, 0, tzinfo=timezone.utc)
+    final = {"match_id": "ti-final", "start": event_end - timedelta(hours=4), "state": "completed"}
+    archived_card = {
+        "series": "TI", "event_name": "The International 2026", "status": "RECENT", "window_active": False,
+        "main": final, "live": [], "upcoming": [], "recent": [final], "event_end": event_end, "end": event_end,
+    }
+    row = {
+        "match_id": 3001, "league_name": "The International 2027",
+        "start_time": int((now - timedelta(hours=3)).timestamp()),
+        "radiant_name": "Team Liquid", "dire_name": "Team Spirit", "radiant_score": 31, "dire_score": 20,
+    }
+    monkeypatch.setattr(SportsDashboard, "_valve_dota2_preview_enabled", staticmethod(lambda: False))
+    monkeypatch.setattr(plugin, "_load_valve_opendota_matches", lambda *_args: ([row], "OPENDOTA LIVE", None))
+    monkeypatch.setattr(plugin, "_load_valve_opendota_team_profiles", lambda *_args: {})
+
+    selected, source_state = plugin._load_valve_esports(
+        {"valveEsportsHltvEnabled": False}, timezone.utc, now, official_ti_result=(archived_card, "DOTA2 ARCHIVE"),
+    )
+
+    assert selected["primary"]["event_name"] == "The International 2027"
+    assert source_state == "OPENDOTA LIVE"
 
 
 def _sample_valve_ti_payload():
@@ -12653,6 +12749,77 @@ def test_valve_hltv_parser_selects_active_major_and_excludes_qualifiers():
     assert card["main"]["team_b_id"] == 11283
     assert SportsDashboard._valve_score_label(card["main"]) == "1:2"
     assert SportsDashboard._valve_match_detail_label(card["main"], compact=True) == "Mirage 13-8  |  Anubis 14-16  |  Dust2 12-16"
+
+
+def _hltv_singapore_final(**changes):
+    return {
+        "id": 2400796, "event": "PGL Major Singapore 2026", "date": "2026-12-13",
+        "finished_at": "2026-12-13T14:50:30+00:00", "best_of": 5, "source": "HLTV",
+        "team1": {"name": "Natus Vincere", "score": 1}, "team2": {"name": "FURIA", "score": 3}, **changes,
+    }
+
+
+def test_hltv_result_keeps_its_finish_and_claims_no_start_time():
+    la = ZoneInfo("America/Los_Angeles")
+    now = datetime(2026, 12, 13, 13, 0, tzinfo=la)
+
+    final = SportsDashboard._parse_valve_cs_major_cards([_hltv_singapore_final()], la, now, {})[0]["main"]
+
+    assert final["end"] == datetime(2026, 12, 13, 6, 50, 30, tzinfo=la)
+    assert SportsDashboard._valve_match_datetime_labels(final) == ("12/13", "")
+    # The day is the frame's own: 01:30 UTC on the 14th is still the 13th in California.
+    late = _hltv_singapore_final(date="2026-12-14", finished_at="2026-12-14T01:30:00+00:00")
+    late = SportsDashboard._parse_valve_cs_major_cards([late], la, now, {})[0]["main"]
+    assert SportsDashboard._valve_match_datetime_labels(late) == ("12/13", "")
+    # A row cached before the finish was kept is still read, by its day.
+    old = _hltv_singapore_final()
+    old.pop("finished_at")
+    old = SportsDashboard._parse_valve_cs_major_cards([old], la, now, {})[0]["main"]
+    assert old["end"] is None and SportsDashboard._valve_match_datetime_labels(old) == ("12/13", "")
+
+
+@pytest.mark.parametrize("hour, finish", [(8, True), (13, True), (23, True), (13, False), (23, False)])
+def test_hltv_result_does_not_displace_the_same_final_with_its_schedule(hour, finish):
+    la = ZoneInfo("America/Los_Angeles")
+    now = datetime(2026, 12, 13, hour, 0, tzinfo=la)
+    row = _hltv_singapore_final()
+    if not finish:  # cached before the finish was kept
+        row.pop("finished_at")
+    hltv = SportsDashboard._parse_valve_cs_major_cards([row], la, now, {})[0]
+    hltv["source_state"] = "HLTV LIVE"
+    final = {
+        "match_id": "bo3:1", "start": datetime(2026, 12, 13, 2, 50, tzinfo=la),
+        "end": datetime(2026, 12, 13, 6, 48, 13, tzinfo=la), "state": "completed", "feed_fresh": True,
+        "team_a": "FURIA", "team_b": "Natus Vincere", "wins_a": 3, "wins_b": 1, "best_of": 5,
+    }
+    followed = {
+        "series": "CS", "event_name": "PGL Major Singapore 2026", "status": "RECENT", "window_active": False,
+        "auto_follow": True, "main": final, "live": [], "upcoming": [], "recent": [final], "source_state": "BO3 LIVE",
+    }
+
+    result = SportsDashboard._right_sidebar_fresh_result([], {"cards": [followed, hltv]}, "", now)
+    assert result["source_state"] == "BO3 LIVE"
+    assert result["selected"]["primary"]["main"] is final
+    # On its own the HLTV result still stands in.
+    assert SportsDashboard._right_sidebar_fresh_result([], {"cards": [hltv]}, "", now)["source_state"] == "HLTV LIVE"
+
+
+def test_hltv_card_draws_the_day_and_no_clock(monkeypatch):
+    plugin = _plugin()
+    la = ZoneInfo("America/Los_Angeles")
+    now = datetime(2026, 12, 13, 13, 0, tzinfo=la)
+    rows = [_hltv_singapore_final(), _hltv_singapore_final(id=2400795, best_of=3, finished_at="2026-12-13T09:38:24+00:00")]
+    card = SportsDashboard._parse_valve_cs_major_cards(rows, la, now, {})[0]
+    badges = []
+    monkeypatch.setattr(plugin, "_draw_valve_match_time_badge",
+                        lambda draw, box, label, *args, **kwargs: badges.append(label))
+    monkeypatch.setattr(plugin, "_load_team_logo", lambda *_args: None)
+
+    plugin._draw_valve_esports_sidebar(
+        Image.new("RGB", (800, 480), COLORS["paper"]), 552, {"primary": card}, "HLTV LIVE", now)
+
+    # The headline's badge carries the date; the RECENT row has its date alone.
+    assert badges == ["12/13"]
 
 
 def test_valve_hltv_parser_marks_major_break_after_bo5_final_result():

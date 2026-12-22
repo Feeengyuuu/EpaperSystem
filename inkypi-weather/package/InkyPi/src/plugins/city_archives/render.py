@@ -10,6 +10,8 @@ from utils.page_canvas import PageCanvas
 from .catalog import CITIES, COMPARISONS
 
 LOGO = Path(__file__).resolve().parents[1] / "base_plugin" / "assets" / "source_logos" / "loc.png"
+# A scan so pale that its greys span a sixth of the scale: stretched, or it prints as an empty plate.
+FAINT = {"2018704895"}
 DAY = {"paper": "#fff6de", "ink": "#211e18", "red": "#a43223", "green": "#135354", "rule": "#a08967"}
 NIGHT = {"paper": "#101b1c", "ink": "#fff3d8", "red": "#ff9278", "green": "#8ddfd4", "rule": "#867451"}
 
@@ -67,7 +69,7 @@ def _wide(c, item, photo):
 def _portrait_detail(c, x, item, photo):
     # Use only the space left beside a full-height portrait. A small crop of
     # the same print is labelled explicitly, never presented as a second date.
-    centers = {"90713569": (.55, .565), "2017770824": (.50, .32), "2018704895": (.55, .30),
+    centers = {"90713569": (.55, .565), "2017770824": (.50, .32), "2018704895": (.55, .55),
                "2003663583": (.62, .55), "2018705128": (.43, .55), "2011631173": (.59, .51)}
     cx, cy = centers.get(item.record, (.5, .5))
     w, h = 790-x, 208
@@ -137,6 +139,8 @@ def _paired(c, item, photo, modern, pair):
 
 def render(item, photo, date, number, total, night=False, dimensions=(800, 480), *, modern=None):
     c = PageCanvas(NIGHT if night else DAY)
+    if item.record in FAINT:
+        photo = ImageOps.autocontrast(photo, cutoff=1)
     comparison = COMPARISONS.get(item.record)
     if comparison and modern is not None:
         _paired(c, item, photo, modern, comparison)

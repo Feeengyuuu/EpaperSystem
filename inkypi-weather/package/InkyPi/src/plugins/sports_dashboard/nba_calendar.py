@@ -47,7 +47,7 @@ def _months(start, end):
 def _compact(event):
     keys = ("id", "date", "status", "season", "series", "venue", "broadcasts", "odds")
     result = {key: event[key] for key in keys if key in event}
-    competition_keys = (*keys, "competitors", "notes", "type")
+    competition_keys = (*keys, "timeValid", "competitors", "notes", "type")
     result["competitions"] = [
         {key: item[key] for key in competition_keys if key in item}
         for item in event.get("competitions", [])[:1]

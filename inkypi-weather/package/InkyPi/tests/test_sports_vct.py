@@ -19,6 +19,7 @@ from plugins.sports_dashboard.common import (
     DEFAULT_VCT_LEAGUE_IDS,
     LOCAL_TEAM_LOGO_DIR,
     LOCAL_VCT_LOGO_DIR,
+    LOCAL_VCT_MARBLE_FILLER_PATH,
     LOCAL_VCT_WORDMARK_DIR,
     VCT_LEAGUE_LABELS,
     VCT_LIVE_STATE_VERSION,
@@ -213,6 +214,39 @@ def _draw_vct_sidebar(plugin, monkeypatch, slug):
     return marks, texts
 
 
+def test_a_vct_row_outside_the_headers_league_names_its_league(monkeypatch):
+    plugin = _plugin()
+    events = [_vct_match("main", NOW + timedelta(hours=3), "unstarted", "vct_emea", "Playoffs"),
+              _vct_match("other", NOW + timedelta(hours=5), "unstarted", "vct_americas", "Playoffs"),
+              _vct_match("same", NOW + timedelta(hours=7), "unstarted", "vct_emea", "Playoffs"),
+              _vct_match("gc", NOW - timedelta(days=1), "completed", "game_changers_championship", "Finals", (3, 2)),
+              _vct_match("own", NOW - timedelta(days=2), "completed", "vct_emea", "Playoffs", (2, 1))]
+    labels = []
+    fit = plugin._fit_text_ellipsis
+    monkeypatch.setattr(plugin, "_fit_text_ellipsis", lambda draw, text, *args, **kwargs: labels.append(text)
+                        or fit(draw, text, *args, **kwargs))
+
+    plugin._draw_lpl_sidebar(Image.new("RGB", (800, 480), DAY_COLORS["paper"]), 552,
+                             SportsDashboard._select_lck_events(events, NOW), "VCT LIVE DATA", NOW, league_key="VCT")
+
+    assert [text for text in labels if text in VCT_LEAGUE_LABELS.values()] == ["Americas", "Game Changers"]
+
+
+def test_a_vct_card_without_further_matches_draws_valorants_own_art(monkeypatch):
+    plugin = _plugin()
+    loaded = []
+    load = plugin._load_local_logo
+    monkeypatch.setattr(plugin, "_load_local_logo", lambda path, *args, **kwargs: loaded.append(path)
+                        or load(path, *args, **kwargs))
+    monkeypatch.setattr(plugin, "_load_lpl_sidebar_filler", lambda _size: pytest.fail("the LoL cup is League's"))
+    live = _vct_match("l", NOW - timedelta(minutes=30), "inprogress", "vct_emea", "Finals", (1, 1))
+
+    plugin._draw_lpl_sidebar(Image.new("RGB", (800, 480), DAY_COLORS["paper"]), 552,
+                             SportsDashboard._select_lck_events([live], NOW), "VCT LIVE DATA", NOW, league_key="VCT")
+
+    assert LOCAL_VCT_MARBLE_FILLER_PATH in loaded
+
+
 def test_the_vct_header_names_the_league_by_its_official_wordmark(monkeypatch):
     # A partner league: its mark, then its wordmark; no typed name.
     marks, texts = _draw_vct_sidebar(_plugin(), monkeypatch, "vct_americas")
@@ -323,6 +357,29 @@ def test_a_league_schedule_is_kept_between_renders_and_serves_when_the_provider_
     assert len(calls) == 2
     with pytest.raises(ConnectionError):
         plugin._lol_schedule_payload("https://example.test/schedule", timezone.utc, now + timedelta(days=2))
+
+
+@pytest.mark.parametrize("bad", [
+    {"data": None, "errors": [{"message": "internal"}]}, {"errors": [{"message": "internal"}]},
+    {"data": {"schedule": {"events": None}}}, {"data": {"schedule": {"events": [None]}}}, None,
+])
+def test_an_answer_without_a_schedule_never_replaces_the_kept_one(monkeypatch, bad):
+    plugin = _plugin()
+    answers = [_schedule(), bad]
+
+    class FakeSession:
+        def get(self, url, headers=None, timeout=None):
+            if not answers:
+                raise ConnectionError("down")
+            return _FakeResponse(answers.pop(0))
+
+    monkeypatch.setattr(sports_dashboard_module, "get_http_session", lambda: FakeSession())
+    now = datetime.now(timezone.utc)
+    url = "https://example.test/schedule-without-data"
+    first, _fresh = plugin._lol_schedule_payload(url, timezone.utc, now)
+
+    assert plugin._lol_schedule_payload(url, timezone.utc, now + timedelta(hours=2)) == (first, False)
+    assert plugin._lol_schedule_payload(url, timezone.utc, now + timedelta(hours=4)) == (first, False)
 
 
 def test_vct_refreshes_live_schedule_and_does_not_replay_an_outage_as_live(monkeypatch, tmp_path):

@@ -207,7 +207,7 @@ class BasketballRenderMixin:
         self._draw_vertical_split(draw, split_x + 6, lower_y1, y2)
         if state == "scheduled":
             tiles = [
-                ("FACE-OFF" if spec.sport == "NHL" else "TIP-OFF", SportsDashboard._kit_countdown_label(event.get("start"), now)),
+                ("FACE-OFF" if spec.sport == "NHL" else "TIP-OFF", SportsDashboard._kit_countdown_label(event.get("start"), now, event.get("time_tbd"))),
                 ("TV", str(event.get("broadcast") or "").strip() or "TBD"),
                 ("O/U", str(event.get("over_under") or "").replace("O/U", "").strip() or "--"),
             ]
@@ -433,7 +433,7 @@ class BasketballRenderMixin:
         self._draw_centered_in_box(draw, (px1 + marker, y1, px1 + pill_w, y1 + 16), pill, pill_font, COLORS["paper_text"] if state == "final" else COLORS["text"])
         if state == "scheduled":
             start = event.get("start")
-            time_text = SportsDashboard._format_time(start) if isinstance(start, datetime) else "TBD"
+            time_text = SportsDashboard._format_time(start) if isinstance(start, datetime) and not event.get("time_tbd") else "TBD"
             time_text, time_font = self._fit_text(draw, time_text, x2 - x1, 24, bold=True, min_size=14)
             self._draw_centered_in_box(draw, (x1, y1 + 20, x2, y1 + 50), time_text, time_font, COLORS["text"])
             sub = str(event.get("broadcast") or "").strip()
@@ -509,7 +509,7 @@ class BasketballRenderMixin:
             active = current == index + 1
             fill = COLORS[spec.tag] if active else COLORS["panel"]
             draw.rounded_rectangle((left, y1, right, y2), radius=3, fill=fill, outline=COLORS["border"], width=2 if active else 1)
-            label = hockey.period_label(index + 1) if hockey_game else SportsDashboard._kit_quarter_label(index + 1)
+            label = SportsDashboard._basketball_period_label(event, index + 1)
             a = scores_a[index] if index < len(scores_a) else None
             b = scores_b[index] if index < len(scores_b) else None
             value = f"{a}-{b}" if a is not None and b is not None else "—"
@@ -832,7 +832,7 @@ class BasketballRenderMixin:
                 detail = "-".join(str(scores.get(str(main.get(f"team_{key}_code") or ""), "")) for key in ("a", "b"))
             elif dated:
                 status = "今天" if now is not None and start.date() == now.date() else "周" + "一二三四五六日"[start.weekday()]
-                detail = f"{start.hour % 12 or 12}:{start:%M}"
+                detail = "TBD" if game.get("time_tbd") else f"{start.hour % 12 or 12}:{start:%M}"
             else:
                 status, detail = "", "—"
             self._draw_game_jersey(image, draw, label_box[:2], GAME_JERSEY_SLOT_SIZE, number, COLORS["panel"],
@@ -861,7 +861,7 @@ class BasketballRenderMixin:
             state = SportsDashboard._hub_event_state(event)
             side = SportsDashboard._nba_winner_side(event) if state == "final" else ""
             codes = {key: str(event.get(f"team_{key}_code") or "") for key in ("a", "b")}
-            slots[number] = {"state": state, "start": event.get("start"), "winner": codes.get(side, ""),
+            slots[number] = {"state": state, "start": event.get("start"), "time_tbd": event.get("time_tbd"), "winner": codes.get(side, ""),
                              "scores": {codes[key]: SportsDashboard._lpl_int_value(event.get(f"wins_{key}")) for key in ("a", "b")}}
         return slots
 
@@ -916,7 +916,8 @@ class BasketballRenderMixin:
         elif state == "final":
             when = "FINAL" + (f" {bottom}" if bottom in ("OT",) else "")
         elif isinstance(start, datetime):
-            when = f"{'今天' if today else '周' + '一二三四五六日'[start.weekday()]} {SportsDashboard._format_time(start)}"
+            time_text = "TBD" if event.get("time_tbd") else SportsDashboard._format_time(start)
+            when = f"{'今天' if today else '周' + '一二三四五六日'[start.weekday()]} {time_text}"
         else:
             when = top
         when, when_font = self._fit_text(draw, when, x1 + 132 - x, 10 if tall else 9, bold=state == "live", min_size=7)
@@ -964,7 +965,7 @@ class BasketballRenderMixin:
             y += 31
         if state == "scheduled":
             tiles = [
-                ("TIP-OFF", SportsDashboard._kit_countdown_label(event.get("start"), now)),
+                ("TIP-OFF", SportsDashboard._kit_countdown_label(event.get("start"), now, event.get("time_tbd"))),
                 ("O/U", str(event.get("over_under") or "").replace("O/U", "").strip() or "--"),
             ]
             tiles_bottom = self._draw_kit_tiles(draw, (left, y + 4, right, y2), tiles, spec, image=image, glass=True)
@@ -1041,8 +1042,30 @@ class BasketballRenderMixin:
         return wins
 
     @staticmethod
+    def _basketball_period_label(event, period):
+        """'Q2', 'OT', '2OT'; hockey's 'P2', and 'SO' for the fifth period of a game outside the
+        playoffs, which is always the shootout."""
+        if str((event or {}).get("sport") or "").upper() != "NHL":
+            return SportsDashboard._kit_quarter_label(period)
+        if period == hockey.REGULATION_PERIODS + 2 and not event.get("postseason"):
+            return "SO"
+        return hockey.period_label(period)
+
+    @staticmethod
+    def _basketball_extra_time(event):
+        """'OT' or, in hockey, 'SO' after a final decided beyond regulation, else ''."""
+        detail = str((event or {}).get("status_detail") or (event or {}).get("status_text") or "").upper()
+        if str((event or {}).get("sport") or "").upper() == "NHL" and re.search(r"\bSO\b|SHOOTOUT", detail):
+            return "SO"
+        return "OT" if "OT" in detail else ""
+
+    @staticmethod
     def _basketball_live_clock_label(event):
-        label = SportsDashboard._kit_clock_label(event, SportsDashboard._kit_quarter_label)
+        label = SportsDashboard._kit_clock_label(
+            event, lambda period: SportsDashboard._basketball_period_label(event, period))
+        if label.startswith("SO "):
+            # A shootout has no clock.
+            return "SO"
         if label in {"LIVE", ""}:
             text = str((event or {}).get("status_text") or "").strip().upper()
             return text or "LIVE"
@@ -1054,9 +1077,9 @@ class BasketballRenderMixin:
         if state == "live":
             return SportsDashboard._basketball_live_clock_label(event)
         if state == "final":
-            detail = str((event or {}).get("status_detail") or (event or {}).get("status_text") or "").upper()
-            return "FINAL/OT" if "OT" in detail else "FINAL"
-        return SportsDashboard._kit_start_label((event or {}).get("start"), now)
+            extra = SportsDashboard._basketball_extra_time(event)
+            return f"FINAL/{extra}" if extra else "FINAL"
+        return SportsDashboard._kit_start_label((event or {}).get("start"), now, (event or {}).get("time_tbd"))
 
     @staticmethod
     def _basketball_context_label(event, state):
@@ -1110,9 +1133,5 @@ class BasketballRenderMixin:
             head, _separator, tail = clock.partition(" ")
             return head, tail
 
-        def final_bottom(final_event):
-            detail = str(final_event.get("status_detail") or final_event.get("status_text") or "").upper()
-            return "OT" if "OT" in detail else ""
-
         live_key = {"WNBA": "wnba_live", "NHL": "nhl_live"}.get(str((event or {}).get("sport") or "").upper(), "nba_live")
-        return SportsDashboard._kit_schedule_state_labels(event, now, live_labels, live_key, final_bottom)
+        return SportsDashboard._kit_schedule_state_labels(event, now, live_labels, live_key, SportsDashboard._basketball_extra_time)

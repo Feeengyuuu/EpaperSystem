@@ -24,6 +24,8 @@ CONDITIONS = {
     "53": ("小雨", "rain"), "56": ("冻毛毛雨", "rain"), "57": ("冻雨", "rain"), "71": ("小雪", "snow"),
     "73": ("中雪", "snow"), "77": ("雪粒", "snow"),
 }
+# OpenWeather's smoke, haze, dust, ash, squalls and tornado, which come with the fog's icon.
+MURKY_AIR = {711: "烟", 721: "霾", 731: "沙尘", 751: "沙尘", 761: "沙尘", 762: "火山灰", 771: "飑", 781: "龙卷风"}
 # Scenes that differ by day and night; the others read the same at any hour.
 SCENES_WITH_NIGHT = {"clear", "cloudy"}
 # The hero's illustration for each condition (art/hero/, generated as one set): "<name>-day"
@@ -74,6 +76,8 @@ RAIN_BASE, RAIN_HEIGHT = 96, 22
 # With no rain in the 24 hours the curve takes the rain bars' band too.
 DRY_CURVE_BOTTOM = 86
 LABEL_STEP = 3
+# From this chance in any hour the heading no longer says the 24 hours are dry.
+SLIGHT_RAIN_CHANCE = 20
 # A drop this large (in Celsius) over the next 12 hours is worth a tip of its own.
 COOLING_TIP_C = 6
 # The umbrella and sun-cream tips as their pills show them: the icon (render/weather_glyphs.html)
@@ -104,6 +108,8 @@ def build_view(params, now, *, art_dir=None):
     sun = _sun(params.get("astronomy"), now)
     code = _icon_code(params.get("current_day_icon"))
     condition, scene = CONDITIONS.get(code, ("", "cloudy"))
+    if scene == "fog":
+        condition = MURKY_AIR.get(params.get("condition_id"), condition)
     if scene in SCENES_WITH_NIGHT:
         scene = f"{scene}-{'night' if sun.get('night') else 'day'}"
     hourly = _hourly(params.get("hourly_forecast") or [], now, params.get("astronomy"))
@@ -247,8 +253,8 @@ def _celsius(value, units):
 
 def _summary(hourly):
     """The next 24 hours in short parts beside the chart's heading, each led by its icon (the page
-    dots them apart): when rain may start (or that none is due) and when it is warmest, in time
-    order, "明天" said once ([rain] "明天 02:00 起 63%", [warm] "13:00 18°")."""
+    dots them apart): when rain may start (else its highest chance, or that none is due) and when it
+    is warmest, in time order, "明天" said once ([rain] "明天 02:00 起 63%", [warm] "13:00 18°")."""
     points = hourly.get("points") or []
     if not points:
         return []
@@ -262,7 +268,9 @@ def _summary(hourly):
         parts.append({"icon": icon, "text": f"{point['time'] if tomorrow else point['when']} {text}"})
         tomorrow = tomorrow or point["when"] != point["time"]
     if not wet:
-        parts.append({"icon": "umbrella-off", "text": "24 小时无雨"})
+        chance = max(point["rain_chance"] for point in points)
+        parts.append({"icon": "rain", "text": f"最高 {chance}%"} if chance >= SLIGHT_RAIN_CHANCE
+                     else {"icon": "umbrella-off", "text": "24 小时无雨"})
     return parts
 
 
@@ -740,10 +748,10 @@ def _mascot_line(view, scene, celsius):
         return f"{soon['when']} 要下雨，带伞哦"
     if scene == "snow":
         return "下雪啦！小心路滑"
-    if scene == "fog":
-        return "雾大，开车慢一点"
     if aqi_level >= 2:
         return "空气不好，少开窗"
+    if scene == "fog" and view.get("condition") not in MURKY_AIR.values():
+        return "雾大，开车慢一点"
     if uv >= 6 and not sun.get("night"):
         return "紫外线强，记得防晒"
     if force >= 5:

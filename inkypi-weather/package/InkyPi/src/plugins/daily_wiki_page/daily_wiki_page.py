@@ -779,9 +779,11 @@ class DailyWikiPage(BasePlugin):
         events = []
         for item_html in re.findall(r"<li\b[^>]*>(.*?)</li>", section_html, flags=re.IGNORECASE | re.DOTALL):
             item_text = self._html_text(item_html)
-            match = re.match(r"^\s*(\d{1,4})\u5e74\s*[\uff1a:]\s*(.+)$", item_text)
+            match = re.match(r"^\s*(\u524d?)(\d{1,4})\u5e74\s*[\uff1a:]\s*(.+)$", item_text)
             if match:
-                events.append({"year": match.group(1), "text": self._clean_text(match.group(2))})
+                # The feed gives a year before the common era as a negative one ("\u524d45\u5e74" is -45).
+                year = f"-{match.group(2)}" if match.group(1) else match.group(2)
+                events.append({"year": year, "text": self._clean_text(match.group(3))})
         try:
             day_almanac = almanac.almanac_from_html(html_text, now.year, self._html_text)
         except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:

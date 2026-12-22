@@ -15,7 +15,7 @@ from html import unescape
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from plugins.daily_ai_news.news_text import TRADITIONAL_PHRASE_REPLACEMENTS, TRADITIONAL_TO_SIMPLIFIED
+from plugins.daily_ai_news.news_text import convert_traditional
 from plugins.base_plugin.source_book import primary_source_context
 from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.http_client import HttpClientError, HttpStatusError, create_single_attempt_http_client, get_http_client
@@ -443,10 +443,7 @@ ZHWIKI_FEED_URL = "https://zh.wikipedia.org/api/rest_v1/feed/featured/{day:%Y/%m
 
 
 def _simplified(text):
-    value = str(text or "")
-    for traditional, replacement in TRADITIONAL_PHRASE_REPLACEMENTS:
-        value = value.replace(traditional, replacement)
-    return value.translate(TRADITIONAL_TO_SIMPLIFIED)
+    return convert_traditional(str(text or ""))
 
 
 def view_trend(article):

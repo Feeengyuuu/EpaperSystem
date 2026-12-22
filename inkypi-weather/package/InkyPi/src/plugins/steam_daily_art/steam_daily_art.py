@@ -117,6 +117,10 @@ MAX_DATA_NEW_MEDIA = 8
 CACHE_IMAGE_NAME_RE = re.compile(r"[0-9A-Za-z_-]+\.png")
 MAX_DATA_ATTEMPTS = 16
 MAX_DATA_SECONDS = 45
+# How long one address may stay silent. Well under MAX_DATA_SECONDS: a stalled connection has to
+# leave time for the host's next address and for another picture.
+JSON_TIMEOUT_SECONDS = 10
+MEDIA_TIMEOUT_SECONDS = 12
 MAX_JSON_BYTES = 4 * 1024 * 1024
 MAX_MEDIA_BYTES = 12 * 1024 * 1024
 MAX_MEDIA_REDIRECTS = 4
@@ -1580,6 +1584,12 @@ class SteamDailyArt(BasePlugin):
             return None
         return (now - datetime.fromtimestamp(int(released), tz=now.tzinfo)).total_seconds() / 86400
 
+    @staticmethod
+    def _released_today(facts, now):
+        """Released on today's date where the frame stands, not within the last 24 hours."""
+        released = facts.get("release")
+        return bool(released) and datetime.fromtimestamp(int(released), tz=now.tzinfo).date() == now.date()
+
     def _shelf_reasons(self, item, facts, now):
         """Why the game is here, the owner's own reasons first; at most three."""
         tags = set(item.get("_category_tags") or [])
@@ -1591,7 +1601,7 @@ class SteamDailyArt(BasePlugin):
             reasons.append(("daily_deal", "今日特惠"))
         elif "specials" in tags and not item.get("_wishlist"):
             reasons.append(("deal", "特惠"))
-        if age is not None and 0 <= age < 1:
+        if self._released_today(facts, now):
             reasons.append(("new", "今日发售"))
         elif "new_releases" in tags or (age is not None and 0 <= age < NEW_RELEASE_DAYS):
             reasons.append(("new", "新品"))
@@ -1631,9 +1641,7 @@ class SteamDailyArt(BasePlugin):
             return ""
         day = datetime.fromtimestamp(int(released), tz=now.tzinfo)
         age = (now - day).total_seconds() / 86400
-        if age < 0:
-            return f"{day:%m/%d} 发售"
-        if age < 1:
+        if self._released_today(facts, now):
             return "今日发售"
         if age < NEW_RELEASE_DAYS:
             return f"{day:%m/%d} 发售"
@@ -1685,7 +1693,7 @@ class SteamDailyArt(BasePlugin):
         response = self._request_approved_target(
             approved,
             headers={"Accept": "application/json" if kind == "json" else "*/*", "User-Agent": agent},
-            timeout=20,
+            timeout=JSON_TIMEOUT_SECONDS,
             deadline=deadline,
         )
         try:
@@ -1980,7 +1988,7 @@ class SteamDailyArt(BasePlugin):
         cache[str(url)] = now + OPTIONAL_MEDIA_NEGATIVE_TTL_SECONDS
 
     def _download_image(self, url):
-        payload = self._download_media_bytes(url, max_bytes=MAX_MEDIA_BYTES, timeout=40)
+        payload = self._download_media_bytes(url, max_bytes=MAX_MEDIA_BYTES, timeout=MEDIA_TIMEOUT_SECONDS)
         return safe_open_image(
             BytesIO(payload),
             limits=ImageLimits(
@@ -2000,7 +2008,7 @@ class SteamDailyArt(BasePlugin):
         def fetch():
             attempt["started"] = True
             try:
-                payload = self._download_media_bytes(url, max_bytes=MAX_MEDIA_BYTES, timeout=30)
+                payload = self._download_media_bytes(url, max_bytes=MAX_MEDIA_BYTES, timeout=MEDIA_TIMEOUT_SECONDS)
                 image = safe_open_image(BytesIO(payload), limits=ImageLimits(
                     max_bytes=MAX_MEDIA_BYTES, max_width=8192, max_height=8192,
                     max_pixels=32_000_000,

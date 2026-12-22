@@ -1116,7 +1116,7 @@ class ScorebugKitMixin:
         x1, y1, x2, y2 = [int(value) for value in box]
         live_count = sum(1 for event in games if SportsDashboard._hub_event_state(event) == "live")
         if title is None:
-            title = "TONIGHT" if any(SportsDashboard._hub_event_state(event) != "final" for event in games[:4]) else "RESULTS"
+            title = SportsDashboard._kit_ticker_title(games[:4], now)
         y = self._draw_kit_column_header(draw, x1, y1, x2, spec, title, f"{live_count} LIVE" if live_count else "")
         if not games:
             self._draw_text_in_box(draw, (x1 + 4, y, x2, y + 14), f"No other {spec.sport} games", self._font(9, True), COLORS["muted"])
@@ -1173,13 +1173,24 @@ class ScorebugKitMixin:
     # Shared labels ------------------------------------------------------------
 
     @staticmethod
+    def _kit_ticker_title(games, now):
+        """RESULTS when every game listed is over, TONIGHT with one on or still to come today, else UP NEXT."""
+        ahead = [event for event in games if SportsDashboard._hub_event_state(event) != "final"]
+        if not ahead:
+            return "RESULTS"
+        if any(SportsDashboard._hub_event_state(event) == "live" or SportsDashboard._kit_day_slot(event, now) is None
+               for event in ahead):
+            return "TONIGHT"
+        return "UP NEXT"
+
+    @staticmethod
     def _kit_day_slot(event, now):
         """('SUN', '10:00') for a game still to come on a later day, else None. Schedule columns
         give every start on the 24-hour clock, so the times line up as one column."""
         start = (event or {}).get("start")
         if SportsDashboard._hub_event_state(event) != "scheduled" or not isinstance(start, datetime) or start.date() == now.date():
             return None
-        return start.strftime("%a").upper(), SportsDashboard._format_time_24h(start)
+        return start.strftime("%a").upper(), "TBD" if event.get("time_tbd") else SportsDashboard._format_time_24h(start)
 
     @staticmethod
     def _kit_ticker_clock(event, now, spec):
@@ -1189,11 +1200,11 @@ class ScorebugKitMixin:
         if state == "live":
             return f"{top} {bottom}".strip(), key
         if state == "final":
-            return ("FINAL/OT" if bottom == "OT" else "FINAL"), key
+            return (f"FINAL/{bottom}" if bottom in ("OT", "SO") else "FINAL"), key
         start = (event or {}).get("start")
         if not isinstance(start, datetime):
             return "TBD", key
-        time_text = SportsDashboard._format_time_24h(start)
+        time_text = "TBD" if event.get("time_tbd") else SportsDashboard._format_time_24h(start)
         if start.date() == now.date():
             return time_text, key
         return f"{start.strftime('%a').upper()} {time_text}", key
@@ -1222,11 +1233,11 @@ class ScorebugKitMixin:
         return live + upcoming + finals
 
     @staticmethod
-    def _kit_start_label(start, now):
-        """'TODAY 1:05 PM', 'MON 5:15 PM' within a week, else '10/27 11:25 AM'."""
+    def _kit_start_label(start, now, time_tbd=False):
+        """'TODAY 1:05 PM', 'MON 5:15 PM' within a week, else '10/27 11:25 AM'; 'MON TBD' without a set time."""
         if not isinstance(start, datetime):
             return "NEXT"
-        time_text = SportsDashboard._format_time(start)
+        time_text = "TBD" if time_tbd else SportsDashboard._format_time(start)
         days = (start.date() - now.date()).days
         if days == 0:
             return f"TODAY {time_text}"
@@ -1243,8 +1254,8 @@ class ScorebugKitMixin:
         return re.findall(r"(\d+)([DHM])", value)
 
     @staticmethod
-    def _kit_countdown_label(start, now):
-        if not isinstance(start, datetime):
+    def _kit_countdown_label(start, now, time_tbd=False):
+        if time_tbd or not isinstance(start, datetime):
             return "TBD"
         minutes = int((start - now).total_seconds() // 60)
         if minutes <= 0:
@@ -1273,7 +1284,7 @@ class ScorebugKitMixin:
             return "FINAL", bottom, "text"
         if not isinstance(start, datetime):
             return "TBD", "", "text"
-        time_text = SportsDashboard._format_time(start)
+        time_text = "TBD" if event.get("time_tbd") else SportsDashboard._format_time(start)
         if start.date() == now.date():
             return time_text, str(event.get("broadcast") or "").strip(), "text"
         return start.strftime("%a").upper(), time_text, "text"

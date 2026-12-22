@@ -126,6 +126,27 @@ def test_the_ufc_card_shows_the_fight_night_in_progress_then_the_result_then_the
     assert ufc.build_card([], NOW) is None
 
 
+def test_a_kept_reading_does_not_leave_a_fight_or_a_match_in_play_for_ever(monkeypatch):
+    fights = ufc.parse_scoreboard(UFC)
+    fights["events"][0]["fights"][0]["state"] = "in"
+    boards = {"ATP": tennis.parse_scoreboard(ATP, "ATP")}
+    data = {"ufc": fights, "tennis": boards}
+    state = {}
+    monkeypatch.setattr(extra_feeds, "load", lambda _plugin, _settings, name, *_args, label: (data[name], f"{label} {state['now']}"))
+
+    def shown(name, feed, now):
+        state["now"] = name
+        card, _state = feed.load_card(None, {}, now)
+        return card["status"], [match["state"] for column in tennis.card_columns(card) for match in column["shown"]]
+
+    # The bout under way is of a card whose main event was due at 0:00; the match began at 22:10.
+    midway, over = datetime(2026, 11, 1, 1, 0, tzinfo=timezone.utc), datetime(2026, 11, 1, 5, 0, tzinfo=timezone.utc)
+    assert [shown("STALE", ufc, midway)[0], shown("STALE", ufc, over)[0], shown("LIVE", ufc, over)[0]] == ["LIVE", "NEXT", "LIVE"]
+    midway, over = datetime(2026, 11, 7, 1, 0, tzinfo=timezone.utc), datetime(2026, 11, 7, 5, 0, tzinfo=timezone.utc)
+    assert shown("STALE", tennis, midway)[1] == ["in", "pre", "post"] == shown("LIVE", tennis, over)[1]
+    assert shown("STALE", tennis, over)[1] == ["pre", "post"]
+
+
 def test_a_numbered_ufc_card_takes_the_panel_on_fight_night_over_a_regular_game():
     events = ufc.parse_scoreboard(UFC)["events"]
     fight_day = datetime(2026, 11, 14, 22, 0, tzinfo=timezone.utc)
@@ -190,6 +211,61 @@ def test_tennis_leads_with_live_play_then_the_next_start_and_a_result():
     shown = card["tours"]["ATP"]["shown"]
     assert [match["state"] for match in shown] == ["in", "pre", "post"]
     assert tennis.build_card({"ATP": {"tournaments": []}}, NOW) is None
+
+
+def _brisbane():
+    """A combined event as both tours' boards carry it: the women's draw and the men's."""
+    def draw(tour, first, second):
+        return {"grouping": {"displayName": f"{tour} Singles"}, "competitions": [
+            _match("Round 1", "2026-11-07T19:00Z", "pre", _player("61", first, "", ""), _player("62", second, "", ""))]}
+
+    return {"id": "1-2027", "name": "Brisbane International presented by ANZ", "venue": {"displayName": "Brisbane, Australia"},
+            "previousWinners": [{"displayName": "Jiri Lehecka", "type": {"slug": "mens-singles"}},
+                                {"displayName": "Aryna Sabalenka", "type": {"slug": "womens-singles"}}],
+            "groupings": [draw("Women's", "Kimberly Birrell", "Olga Danilovic"),
+                          draw("Men's", "James Duckworth", "Alex Michelsen")]}
+
+
+def test_each_tour_keeps_its_own_draw_and_champion_of_a_combined_event():
+    week = {tour: tennis.parse_scoreboard({"events": [_brisbane()]}, tour) for tour in tennis.TOURS}
+    card = tennis.build_card(week, NOW)
+
+    names = {column["tour"]: [match["players"][0]["name"] for match in column["shown"]] for column in card["columns"]}
+    assert names == {"ATP": ["James Duckworth"], "WTA": ["Kimberly Birrell"]}
+    assert {tour: board["tournaments"][0]["champion"] for tour, board in week.items()} == {
+        "ATP": "Jiri Lehecka", "WTA": "Aryna Sabalenka"}
+
+
+def test_a_grand_slams_board_is_read_whole(tmp_path, monkeypatch):
+    import contextlib
+    from types import SimpleNamespace
+
+    from utils.http_client import ResponseTooLarge
+
+    size = 2_073_027  # ESPN's WTA board of 2026-07-06, during Wimbledon.
+
+    class Client:
+        def request_json(self, method, url, *, max_bytes, timeout):
+            if size > max_bytes:
+                raise ResponseTooLarge(max_bytes)
+            return SimpleNamespace(data={"events": [_brisbane()]})
+
+    monkeypatch.setattr(extra_feeds, "create_single_attempt_http_client", lambda: contextlib.nullcontext(Client()))
+    card, state = tennis.load_card(_Plugin(tmp_path), {}, NOW)
+    assert state == "ESPN TENNIS LIVE" and set(card["tours"]) == {"ATP", "WTA"}
+
+
+def test_an_event_ranks_by_its_own_tours_level():
+    # 1000s for the women, 500s for the men.
+    for name in ("Dubai Duty Free Tennis Championships", "Qatar ExxonMobil Open", "China Open"):
+        levels = {tour: (tennis.tournament_category({"name": name, "tour": tour}), tennis.tournament_tier({"name": name, "tour": tour}))
+                  for tour in tennis.TOURS}
+        assert levels == {"ATP": ("500", "C"), "WTA": ("1000", "B")}, name
+    for name in ("BNP Paribas Open", "Miami Open presented by Itau", "Rolex Monte-Carlo Masters", "Mutua Madrid Open",
+                 "Internazionali BNL d'Italia", "National Bank Open", "Cincinnati Open", "Rolex Shanghai Masters",
+                 "Rolex Paris Masters"):
+        assert tennis.tournament_category({"name": name, "tour": "ATP"}) == "1000", name
+        assert tennis.tournament_tier({"name": name, "tour": "ATP"}) == "B", name
 
 
 def test_an_early_round_at_a_small_event_is_not_a_live_game():
@@ -410,6 +486,13 @@ def test_motogp_reads_the_weekend_its_sessions_the_last_race_and_the_standings()
     ranked = motogp.normalize_standings({"classification": [row]})[0]
     assert (ranked["uuid"], ranked["wins"], ranked["podiums"], ranked["sprint_wins"]) == (
         "23e50438-a657-4fb0-a190-3262b5472f29", 7, 8, 10)
+
+
+def test_every_grand_prix_name_of_the_feed_has_its_chinese_name():
+    assert motogp.grand_prix_zh("GRAND PRIX OF THE UNITED STATES") == "美国大奖赛"
+    assert motogp.grand_prix_zh("GRAND PRIX DE FRANCE") == "法国大奖赛"
+    assert motogp.grand_prix_zh("GRAND PRIX OF THE AMERICAS") == "美洲大奖赛"
+    assert motogp.grand_prix_zh("GRAND PRIX OF NOWHERE") == ""
 
 
 # Two rows of the 2026 table as /v2/results/world-standings answers it (trimmed to the fields read).

@@ -3,7 +3,7 @@ import json
 import sys
 import threading
 from types import SimpleNamespace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageStat
@@ -974,6 +974,13 @@ def test_simplifies_traditional_characters_seen_in_live_ai_output():
     simplified = plugin._simplify_chinese_text("礦物質傷腎，這批短劇從業者稱人贏不了AI，老闆賺得滿鉢滿")
 
     assert simplified == "矿物质伤肾，这批短剧从业者称人赢不了AI，老板赚得满钵满"
+
+
+def test_written_words_with_zhu_keep_it():
+    plugin = _plugin()
+
+    assert plugin._simplify_chinese_text("著名导演去世，其著作影响显著") == "著名导演去世，其著作影响显著"
+    assert plugin._simplify_chinese_text("他看著遠方") == "他看着远方"
 
 
 def test_simplifies_common_english_news_terms_and_chinese_spacing():
@@ -2009,6 +2016,23 @@ def test_recent_titles_and_news_context_include_the_lead(monkeypatch, tmp_path):
 
     assert "尼日利亚确诊埃博拉病例" in plugin._load_recent_news_titles(now)
     assert [item["title"] for item in written["items"]] == ["尼日利亚确诊埃博拉病例", "数字人民币体系升级"]
+
+
+def test_the_model_is_told_yesterdays_titles_before_older_ones(monkeypatch, tmp_path):
+    from plugins.daily_ai_news.news_brief import news_request
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_cache_dir", lambda create=True: tmp_path)
+    now = datetime(2026, 12, 22, 7, 30)
+    for age in (3, 2, 1):
+        stories = [{"title": f"{age}天前的第{index}条", "why": ""} for index in range(22)]
+        plugin._record_recent_news_titles({"brief": {"mainland": stories[:11], "world": stories[11:]}},
+                                          now - timedelta(days=age))
+
+    sent = news_request([], plugin._load_recent_news_titles(now), now)["recent_titles"]
+
+    assert [sum(title.startswith(f"{age}天前") for title in sent) for age in (1, 2)] == [22, 22]
+    assert sent[0].startswith("1天前")
 
 
 def test_an_empty_world_section_never_borrows_mainland_stories():

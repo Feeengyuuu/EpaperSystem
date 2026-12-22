@@ -37,12 +37,16 @@ WEATHER_TIPS = {
 DAYPART_GREETINGS = {"dawn": "早上好！", "dusk": "傍晚好，辛苦了", "night": "晚安，明天见"}
 WEEKDAY_NAMES = "一二三四五六日"
 
-# (key, title patterns, Chinese name, greeting, host)
+# (key, title patterns, Chinese name, greeting, host); an eve stands before its festival, whose
+# name its title contains.
 FESTIVALS = (
+    ("christmas_eve", ("christmas eve", "平安夜"), "平安夜", "平安夜快乐！", "sky_runner"),
+    ("spring_festival_eve", ("lunar new year's eve", "chinese new year's eve", "spring festival eve", "除夕"),
+     "除夕", "过年好！", "lightning_messenger"),
     ("halloween", ("halloween", "万圣"), "万圣节", "万圣节快乐！", "moon_magnet"),
     ("christmas", ("christmas", "圣诞"), "圣诞节", "圣诞快乐！", "sky_runner"),
     ("new_year", ("new year's day", "new years day", "元旦"), "元旦", "新年快乐！", "sky_runner"),
-    ("spring_festival", ("lunar new year", "chinese new year", "spring festival", "春节", "除夕"),
+    ("spring_festival", ("lunar new year", "chinese new year", "spring festival", "春节"),
      "春节", "过年好！", "lightning_messenger"),
     ("lantern", ("lantern festival", "元宵"), "元宵节", "元宵节快乐！", "umbrella_glider"),
     ("mid_autumn", ("mid-autumn", "mid autumn", "中秋"), "中秋节", "中秋快乐！", "moon_magnet"),
@@ -56,6 +60,8 @@ FESTIVALS = (
     ("labor_day", ("labor day", "labour day", "劳动节"), "劳动节", "劳动节快乐！", "shield_skater"),
     ("qingming", ("qingming", "清明"), "清明节", "清明安康", "umbrella_glider"),
 )
+# Eves wear their festival's costume; the countdown is to the festival itself.
+EVES = {"christmas_eve": "christmas", "spring_festival_eve": "spring_festival"}
 OCCASION_HOSTS = {
     "birthday": "sky_runner",
     "appointment": "clockwork_robot",
@@ -107,7 +113,9 @@ def _title(event):
 def festival_of(event):
     """(key, name, greeting, host) of a festival event, or None."""
     title = _title(event).lower()
-    if not title:
+    # A make-up workday ("补班（春节）") names the festival it pays for; a public holiday moved to a
+    # weekday ("Christmas Day (substitute)") is not the day either.
+    if not title or (event or {}).get("day_off") == "work" or title.startswith("补班") or "substitute" in title:
         return None
     for key, patterns, name, greeting, host in FESTIVALS:
         if any(pattern in title for pattern in patterns):
@@ -182,11 +190,13 @@ def choose_scene(events, today, now, weather_slug=None):
     next_plan = (f"{clock_text(upcoming_today[0]['starts_at'])} {plan_kind(upcoming_today[0])}"
                  if upcoming_today else None)
 
+    own_days = _own_days(events)
     for event in todays:
         festival = festival_of(event)
-        if festival:
+        # A day off before the festival itself is not greeted as it: the countdown goes on.
+        if festival and own_days.get(festival[0], today) <= today:
             key, _name, greeting, host = festival
-            return Scene(host, "wave", key, _lines(greeting, next_plan), part, f"festival:{key}")
+            return Scene(host, "wave", EVES.get(key, key), _lines(greeting, next_plan), part, f"festival:{key}")
     if any(_BIRTHDAY.search(_title(event)) for event in todays):
         return Scene(OCCASION_HOSTS["birthday"], "wave", "birthday", _lines("生日快乐！", next_plan),
                      part, "birthday")
@@ -232,6 +242,12 @@ def _lines(first, second=None):
     return (first, second) if second and second != first else (first,)
 
 
+def _own_days(events):
+    """{festival key: its own day}, where the source tells it. Days off can start before the festival
+    (清明节 on their second or third), so for these only that day counts."""
+    return {festival_of(event)[0]: event["date"] for event in events if event.get("festival_day") and festival_of(event)}
+
+
 def _next_notable(events, today):
     """The nearest notable day within COUNTDOWN_DAYS, as one bubble line."""
     tomorrow = today + timedelta(days=1)
@@ -240,12 +256,15 @@ def _next_notable(events, today):
         key=lambda event: event["starts_at"],
     )
     candidates = []
+    own_days = _own_days(events)
     for event in events:
         days = (event["date"] - today).days
         if not 1 <= days <= COUNTDOWN_DAYS:
             continue
         festival = festival_of(event)
         if festival:
+            if festival[0] in EVES or festival[0] in own_days and not event.get("festival_day"):
+                continue
             candidates.append((days, 0, days_text(days, festival[1])))
         elif _BIRTHDAY.search(_title(event)):
             candidates.append((days, 1, days_text(days, "生日")))

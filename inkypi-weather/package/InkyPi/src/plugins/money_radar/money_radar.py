@@ -195,8 +195,9 @@ class MoneyRadar(BasePlugin):
         items = sorted((item for result in days for item in result["data"].get("items") or []),
                        key=lambda item: item["date"])
         error = next((result["error"] for result in days if result.get("error")), "")
-        return {"data": {"items": items, "source": "nasdaq", "days": len(days)}, "state": state, "error": error,
-                "fetched_at": None}
+        # With a day unread, an empty list is no sign that nobody reports.
+        data = {"items": items, "source": "nasdaq", "days": len(days)} if items or UNAVAILABLE not in states else {}
+        return {"data": data, "source": "nasdaq", "state": state, "error": error, "fetched_at": None}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(settings, device_config, theme_render_only=True,

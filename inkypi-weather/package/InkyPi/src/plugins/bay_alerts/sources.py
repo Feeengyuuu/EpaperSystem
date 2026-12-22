@@ -53,10 +53,14 @@ EVENT_NAMES = {
     "Flood Watch": "洪水监视", "Flood Warning": "洪水警告", "Flood Advisory": "洪水提示",
     "Flash Flood Warning": "山洪警告", "Flash Flood Watch": "山洪监视",
     "Coastal Flood Advisory": "沿海洪水提示", "Coastal Flood Warning": "沿海洪水警告",
+    "Coastal Flood Watch": "沿海洪水监视",
     "Beach Hazards Statement": "海滩危险声明", "Rip Current Statement": "离岸流声明",
-    "High Surf Advisory": "大浪提示", "High Surf Warning": "大浪警告",
-    "Dense Fog Advisory": "浓雾提示", "Dense Smoke Advisory": "浓烟提示", "Air Quality Alert": "空气质量警报",
+    "High Surf Advisory": "大浪提示", "High Surf Warning": "大浪警告", "High Surf Watch": "大浪监视",
+    "Dense Fog Advisory": "浓雾提示", "Freezing Fog Advisory": "冻雾提示",
+    "Dense Smoke Advisory": "浓烟提示", "Air Quality Alert": "空气质量警报",
     "Frost Advisory": "霜冻提示", "Freeze Warning": "冰冻警告", "Freeze Watch": "冰冻监视",
+    "Cold Weather Advisory": "寒冷天气提示", "Extreme Cold Warning": "极端严寒警告", "Extreme Cold Watch": "极端严寒监视",
+    "Blizzard Warning": "暴风雪警告", "Snow Squall Warning": "雪飑警告",
     "Winter Storm Warning": "冬季风暴警告", "Winter Storm Watch": "冬季风暴监视",
     "Winter Weather Advisory": "冬季天气提示", "Special Weather Statement": "特别天气声明",
     "Severe Thunderstorm Warning": "强雷暴警告", "Severe Thunderstorm Watch": "强雷暴监视",
@@ -158,7 +162,7 @@ def hazard_kind(event):
     text = str(event or "").lower()
     for kind, words in (
         ("fire", ("fire", "red flag")), ("heat", ("heat",)), ("wind", ("wind", "gale")),
-        ("storm", ("thunder", "tornado")), ("snow", ("winter", "snow", "freeze", "frost", "ice")),
+        ("storm", ("thunder", "tornado")), ("snow", ("winter", "snow", "blizzard", "cold", "freeze", "frost", "ice")),
         ("flood", ("flood", "surf", "rip", "tsunami", "beach", "coastal")),
         ("haze", ("fog", "smoke", "air quality", "dust")),
     ):

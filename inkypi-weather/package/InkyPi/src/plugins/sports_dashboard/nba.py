@@ -3,9 +3,12 @@ from runtime.refresh_contracts import TaskCancelled
 from .common import *
 from .nba_free_odds import attach_free_odds
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
+from .espn_status import called_off
 from .nba_calendar import load_calendar
 
 SportsDashboard = None
+# ESPN's season.type of a playoff game (1 is the preseason, 2 the regular season).
+ESPN_PRESEASON, ESPN_POSTSEASON = 1, 3
 
 
 class NBAMixin:
@@ -15,6 +18,11 @@ class NBAMixin:
             events = self._nba_take_parsed_events(payload, timezone_info)
             if events is None:
                 events = self._parse_nba_espn_events(payload, timezone_info)
+            if source_state == "ESPN STALE":
+                # A kept reading never says that a game ended: past its window it is no longer in play.
+                now = datetime.now(timezone.utc)
+                events = [event for event in events
+                          if not self._is_nba_live_event(event) or now < event["start"] + NBA_INFERRED_LIVE_WINDOW]
             return events, source_state
         except TaskCancelled:
             raise
@@ -65,7 +73,7 @@ class NBAMixin:
             if (series or {}).get("type") != "playoff" or not any(str(event.get("id")) == event_id for event in events):
                 continue
             games = []
-            for event in events[:7]:
+            for event in [event for event in events if not called_off({"type": event.get("statusType")})][:7]:
                 teams = []
                 for competitor in event.get("competitors") or []:
                     if isinstance(competitor, Mapping):
@@ -74,7 +82,7 @@ class NBAMixin:
                                       "score": str(competitor.get("score") or ""), "winner": competitor.get("winner") is True})
                 games.append({"id": str(event.get("id") or ""), "date": str(event.get("date") or ""),
                               "state": str((event.get("statusType") or {}).get("state") or event.get("status") or ""),
-                              "teams": teams[:2]})
+                              "teams": teams[:2], **({"timeValid": False} if event.get("timeValid") is False else {})})
             return {"title": str(series.get("title") or ""), "summary": str(series.get("summary") or ""), "games": games}
         return {}
 
@@ -85,13 +93,13 @@ class NBAMixin:
         parsed = []
         for number, game in enumerate((series or {}).get("games") or [], start=1):
             teams = [team for team in (game or {}).get("teams") or [] if isinstance(team, Mapping)]
-            start = SportsDashboard._parse_start_time(game.get("date"), timezone_info) if isinstance(game, Mapping) else None
+            start, time_tbd = SportsDashboard._espn_game_start(game, game, timezone_info) if isinstance(game, Mapping) else (None, False)
             if not start or len(teams) != 2:
                 continue
             state = {"post": "final", "in": "live"}.get(str(game.get("state") or ""), "scheduled")
             codes = [SportsDashboard._wnba_normalized_team_code(team.get("code"), team.get("name")) for team in teams]
             parsed.append({
-                "number": number, "event_id": str(game.get("id") or ""), "start": start, "state": state, "codes": codes,
+                "number": number, "event_id": str(game.get("id") or ""), "start": start, "time_tbd": time_tbd, "state": state, "codes": codes,
                 "scores": ({code: SportsDashboard._lpl_int_value(team.get("score")) for code, team in zip(codes, teams)}
                            if state != "scheduled" else {}),
                 "winner": next((code for code, team in zip(codes, teams) if team.get("winner")), "") if state == "final" else "",
@@ -210,10 +218,9 @@ class NBAMixin:
         for event in (payload or {}).get("events") or []:
             competitions = event.get("competitions") or []
             competition = competitions[0] if competitions else {}
-            start_time = SportsDashboard._parse_start_time(
-                competition.get("date") or event.get("date"),
-                timezone_info,
-            )
+            if called_off(competition.get("status") or event.get("status")):
+                continue
+            start_time, time_tbd = SportsDashboard._espn_game_start(event, competition, timezone_info)
             if not start_time:
                 continue
             away, home = SportsDashboard._nba_competitors_by_side(competition.get("competitors") or [])
@@ -231,6 +238,7 @@ class NBAMixin:
                 {
                     "event_id": str(event.get("id") or competition.get("id") or "").strip(),
                     "start": start_time,
+                    "time_tbd": time_tbd,
                     "state": state,
                     "team_a": team_a,
                     "team_b": team_b,
@@ -275,13 +283,25 @@ class NBAMixin:
         return SportsDashboard._normalize_nba_series_wins(unique)
 
     @staticmethod
+    def _espn_game_start(event, competition, timezone_info):
+        """(start, time_tbd). A game without a set time carries midnight US Eastern of its day and
+        ``timeValid`` false: here it stands at that day's end, after the day's timed games."""
+        start = SportsDashboard._parse_start_time(competition.get("date") or event.get("date"), timezone_info)
+        if not start or competition.get("timeValid") is not False:
+            return start, False
+        day = start.astimezone(ZoneInfo("America/New_York")).date()
+        return datetime(day.year, day.month, day.day, 23, 59, tzinfo=timezone_info), True
+
+    @staticmethod
     def _basketball_scorebug_fields(event, competition, away, home, state):
         """Scorebug details from the ESPN scoreboard: clock, team colours,
         game leaders, the event headline and the playoff series line."""
         status = (competition or {}).get("status") or (event or {}).get("status") or {}
         status_type = status.get("type") or {}
         series = (competition or {}).get("series") if isinstance((competition or {}).get("series"), Mapping) else {}
+        season = (event or {}).get("season") if isinstance((event or {}).get("season"), Mapping) else {}
         return {
+            "postseason": SportsDashboard._lpl_int_value(season.get("type")) == ESPN_POSTSEASON,
             "clock": str(status.get("displayClock") or "").strip() if state == "inprogress" else "",
             "status_detail": str(status_type.get("shortDetail") or status_type.get("detail") or "").strip(),
             "team_a_color": SportsDashboard._football_team_color(away),
@@ -1581,7 +1601,8 @@ class NBAMixin:
         label, label_font = self._fit_text(draw, "\u4e0b\u5b63\u9996\u6218", 78, 10, bold=True, min_size=7)
         draw.text((x1 + 25, next_y1 + 5), label, font=label_font, fill=COLORS["muted"])
         if next_event:
-            primary = f"{next_event['start'].strftime('%m/%d')} {self._format_time(next_event['start'])}"
+            time_text = "TBD" if next_event.get("time_tbd") else self._format_time(next_event["start"])
+            primary = f"{next_event['start'].strftime('%m/%d')} {time_text}"
             secondary = f"{next_event.get('team_a', 'TBD')} vs {next_event.get('team_b', 'TBD')}"
         else:
             primary = "\u8d5b\u7a0b\u5f85\u516c\u5e03"

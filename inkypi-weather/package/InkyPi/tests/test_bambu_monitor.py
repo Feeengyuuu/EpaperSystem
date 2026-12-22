@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import sys
@@ -1742,3 +1743,44 @@ def test_a_failed_capture_does_not_draw_the_frame_decoded_before(tmp_path, monke
 
     assert status["camera_stale"] is True
     assert drawn.getpixel((4, 3))[1] > 150
+
+
+class _Packets:
+    """A socket that has these reports waiting, then times out."""
+
+    def __init__(self, *reports):
+        packets = (bambu_module._encode_utf8("device/SERIAL/report") + json.dumps(report).encode() for report in reports)
+        self.data = b"".join(b"\x30" + bambu_module._encode_remaining_length(len(packet)) + packet for packet in packets)
+
+    def recv(self, size):
+        if not self.data:
+            raise bambu_module.socket.timeout("timed out")
+        head, self.data = self.data[:size], self.data[size:]
+        return head
+
+
+def _waited_report(*reports):
+    client = bambu_module.BambuMqttClient("192.0.2.55", 8883, "SERIAL", "secret", 6)
+    client.sock = _Packets(*reports)
+    return client.wait_for_report()
+
+
+FULL_REPORT = {"print": {
+    "command": "push_status", "msg": 0, "gcode_state": "RUNNING", "mc_percent": 63, "mc_remaining_time": 147,
+    "layer_num": 87, "total_layer_num": 240, "subtask_name": "desk organizer", "nozzle_temper": 220, "bed_temper": 60,
+    "ams": {"tray_now": "0", "ams": []}}}
+
+
+def test_the_changed_fields_a_printer_pushes_are_not_its_status():
+    changed = {"print": {"command": "push_status", "msg": 1, "bed_temper": 59.9}}
+    state = {"print": {"command": "push_status", "msg": 1, "gcode_state": "PAUSE"}}
+    reply = {"print": {"command": "gcode_line", "result": "success"}}
+
+    assert _waited_report(changed, state, reply, FULL_REPORT)["print"] == FULL_REPORT["print"]
+    # Alone they are no status: the caller then keeps the last one it has.
+    with pytest.raises(bambu_module.MqttProtocolError, match="Timed out"):
+        _waited_report(changed, state)
+    # A status that arrives in pieces is one once every field the page reads has come.
+    first = {"print": {key: FULL_REPORT["print"][key] for key in ("command", "gcode_state", "mc_percent", "ams")} | {"msg": 1}}
+    rest = {"print": {key: value for key, value in FULL_REPORT["print"].items() if key not in first["print"]} | {"msg": 1}}
+    assert _waited_report(first, rest)["print"]["layer_num"] == 87

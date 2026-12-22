@@ -42,9 +42,14 @@ ROLE_WEIGHTS = (
 MINOR_ROLES = ("偶像团体", "声优", "配音员", "艺人", "模特", "主持人", "超模", "退伍军人")
 _PERSON = re.compile(r"^\s*(\d{1,4})年\s*[：:]\s*(.+)$")
 _OTHER_YEAR = re.compile(r"[（(]\s*(\d{1,4})年(?:出生|逝世)\s*[）)]")
-_CITATION = re.compile(r"\[\d+\]")
+# A citation mark, with the page number some print after it ("云南起义纪念日[1]: 1").
+_CITATION = re.compile(r"\[\d+\](?:\s*[：:]\s*\d+(?:[-–]\d+)?(?!\w))?")
 # The note a page prints after a link to an article it lacks ("银行转账日（英语：Bank Transfer Day）").
-_LANGUAGE_NOTE = re.compile(r"\s*[（(][^（）()]*?语\s*[：:][^（）()]*[）)]")
+_LANGUAGE_NOTE = re.compile(r"\s*[（(][^（）()]*?语\s*[：:](?:[^（）()]|[（(][^（）()]*[）)])*[）)]")
+# A bracketed note that holds a comma or colon of its own ("天皇诞生日（平成，1989年至2018年）").
+_BRACKET_NOTE = re.compile(r"\s*[（(][^（）()，。；：:]*[，。；：:][^（）()]*[）)]")
+# A holiday told as a sentence: "在大多数年份，这一天是冬至。"
+_THIS_DAY_IS = re.compile(r"^[^，。；：:]*年份，这一?天是\s*([^，。；]+)")
 _ITEM = re.compile(r"<li\b[^>]*>(.*?)</li>", flags=re.IGNORECASE | re.DOTALL)
 _LIST_TAG = re.compile(r"<(/?)(li|ul|ol)\b[^>]*>", flags=re.IGNORECASE)
 _NESTED_LIST = re.compile(r"<(?:ul|ol)\b", flags=re.IGNORECASE)
@@ -182,7 +187,10 @@ def parse_person(text):
 def parse_holiday(text):
     """"墨西哥、 巴西：亡灵节" -> {"name": "亡灵节", "where": "墨西哥、巴西"}; what follows the
     name's first comma or full stop is a note about it ("和平纪念日，纪念一次大战…")."""
-    text = " ".join(text.split())
+    text = _BRACKET_NOTE.sub("", " ".join(text.split()))
+    told = _THIS_DAY_IS.search(text)
+    if told:
+        text = told.group(1)
     where, sep, name = text.rpartition("：") if "：" in text else text.rpartition(":")
     if not sep:
         where, name = "", text

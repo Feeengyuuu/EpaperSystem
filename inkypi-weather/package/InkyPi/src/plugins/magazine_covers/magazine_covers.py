@@ -238,6 +238,8 @@ HISTORICAL_CATALOG_REFRESH_HOURS = 24
 LATEST_COVER_REFRESH_HOURS = 6
 DEFAULT_SELECTION_HOLD_HOURS = 3
 DEFAULT_HISTORICAL_PERCENT = 80
+# Archives whose pictures no longer load: their catalog entries would only use up download attempts.
+UNREACHABLE_ARCHIVES = frozenset({"gallica"})
 HISTORICAL_CATALOG_PAGE_SIZE = 40
 MAX_PROVIDER_REDIRECTS = 4
 MAX_HTML_BYTES = 2 * 1024 * 1024
@@ -1097,10 +1099,10 @@ class MagazineCovers(BasePlugin):
     def _gallery_page(self, images, records, dimensions, settings):
         """The newsstand: each cover framed over its card (magazine, issue date and price,
         headline, category and shop)."""
-        this_year = self._now_utc().year
+        today = self._now_utc().date()
         count = min(len(images), TRIPTYCH_COVER_COUNT)
-        labels = [cover_info.gallery_label(record, this_year) for record in list(records)[:count]]
-        labels += [cover_info.gallery_label({}, this_year)] * (count - len(labels))
+        labels = [cover_info.gallery_label(record, today) for record in list(records)[:count]]
+        labels += [cover_info.gallery_label({}, today)] * (count - len(labels))
         now = datetime.now()
         shops = sorted({cover_info.provider_label(record) for record in list(records)[:count]} - {""})
         return cover_gallery.compose(
@@ -1339,6 +1341,8 @@ class MagazineCovers(BasePlugin):
         include_adult = self._include_adult(settings)
         eligible = []
         for candidate in candidates:
+            if candidate.provider in UNREACHABLE_ARCHIVES:
+                continue
             if candidate.category not in selected_categories:
                 continue
             if candidate.adult and not include_adult:

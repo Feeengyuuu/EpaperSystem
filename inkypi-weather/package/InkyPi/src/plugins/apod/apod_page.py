@@ -1032,6 +1032,15 @@ def planets_copy(sky) -> str:
     return "今夜可见 " + " · ".join(parts) if parts else ""
 
 
+def _arrival_copy(value) -> str:
+    """When a CME is predicted to reach Earth: "预计 12-23 04:00Z"; "" without a time."""
+    try:
+        when = datetime.fromisoformat(value).astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return ""
+    return f"预计 {when:%m-%d %H:%M}Z"
+
+
 def _alert_copy(snapshot, sky=None) -> tuple[str, tuple[int, int, int]]:
     alert = snapshot.alert if isinstance(snapshot.alert, Mapping) else None
     if alert:
@@ -1050,7 +1059,7 @@ def _alert_copy(snapshot, sky=None) -> tuple[str, tuple[int, int, int]]:
         kind = str(event.get("kind") or "EVENT")
         detail = str(
             event.get("class_type")
-            or event.get("arrival_time_utc")
+            or _arrival_copy(event.get("predicted_arrival_utc"))
             or event.get("event_id")
             or "active"
         )

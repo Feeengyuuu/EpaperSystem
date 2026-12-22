@@ -2493,3 +2493,59 @@ def test_a_cancelled_refresh_is_not_counted_as_a_failed_candidate(tmp_path, monk
         plugin.generate_image(bound_settings(), FakeDeviceConfig())
     with pytest.raises(TaskCancelled):
         plugin._generate_bucketed_image(bound_settings(), FakeDeviceConfig())
+
+
+def test_the_days_works_hang_on_the_wall_of_the_present_theme(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    calls = []
+    now = {"value": datetime(2026, 12, 22, 0, 8)}
+    monkeypatch.setattr(plugin, "_now_for_device", lambda _device: now["value"])
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda *_args: calls.append("pool") or [art_candidate(i) for i in range(3)])
+    monkeypatch.setattr(plugin, "_download_image_preview",
+                        lambda url, *_args: calls.append(url) or Image.new("RGB", (240, 420), "red"))
+    monkeypatch.setattr(daily_art_module, "write_context", lambda *_args, **_kwargs: None)
+    base = bound_settings(cadence="daily", layoutMode="auto_gallery", galleryCount="3")
+
+    def corner(mode):
+        with plugin.generate_image({**base, "_inkypi_theme": theme_context(mode)}, FakeDeviceConfig()) as page:
+            return page.getpixel((3, 240))
+
+    night = corner("night")
+    assert len(calls) == 4
+    now["value"] = datetime(2026, 12, 22, 12, 0)
+    day = corner("day")
+    assert max(night) < 80 and min(day) > 200
+    assert corner("night") == night
+    assert len(calls) == 4  # the same works, neither chosen nor downloaded again
+
+    # With no work to be had the next day, the last ones stay up, on the present theme's wall.
+    now["value"] = datetime(2026, 12, 23, 0, 8)
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda *_args: [])
+    assert (corner("day"), corner("night")) == (day, night)
+    now["value"] = datetime(2026, 12, 22, 12, 0)
+
+    # A theme change between two refreshes hangs them on its own wall too, never yesterday's works.
+    with plugin.kept_theme_picture(base, FakeDeviceConfig(), "day") as kept:
+        assert kept.getpixel((3, 240)) == day
+        assert read_source_provenance(kept) is SourceProvenance.FRESH_CACHE
+    now["value"] = datetime(2026, 12, 23, 0, 8)
+    assert plugin.kept_theme_picture(base, FakeDeviceConfig(), "day") is None
+    assert plugin.kept_theme_picture(bound_settings(cadence="every_refresh"), FakeDeviceConfig(), "day") is None
+
+
+def test_a_days_record_of_an_earlier_release_is_shown_without_choosing_again(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    monkeypatch.setattr(plugin, "_now_for_device", lambda _device: datetime(2026, 12, 22, 12, 0))
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda *_args: pytest.fail("chose other works"))
+    monkeypatch.setattr(daily_art_module, "write_context", lambda *_args, **_kwargs: None)
+    settings = bound_settings(cadence="daily")
+    path = tmp_path / "2026-12-22.png"
+    Image.new("RGB", (800, 480), "navy").save(path)
+    plugin._write_daily_cache({
+        "schema": daily_art_module.CACHE_SCHEMA_VERSION, "image_path": str(path), "artworks": [{"title": "Old"}],
+        "cache_key": plugin._cache_key(settings, (800, 480), "2026-12-22"),
+    })
+
+    with plugin.generate_image(settings, FakeDeviceConfig()) as page:
+        assert page.getpixel((3, 240)) == (0, 0, 128)
+    assert plugin.kept_theme_picture(settings, FakeDeviceConfig(), "night") is None

@@ -408,14 +408,13 @@ class GcdComicCovers(BasePlugin):
         bank.save(document)
         ready = bank.ready_records(profile, prune=True)
         if not ready:
-            return attach_source_provenance(
-                self._fallback_image(
-                    dimensions,
-                    "GCD Comic Covers",
-                    "No usable cover image",
-                ),
-                SourceProvenance.LOCAL_FALLBACK,
+            placeholder = self._fallback_image(
+                dimensions,
+                "GCD Comic Covers",
+                "No usable cover image",
             )
+            placeholder.info["inkypi_skip_cache"] = True
+            return attach_source_provenance(placeholder, SourceProvenance.LOCAL_FALLBACK)
         current = bank.ensure_current(
             document,
             profile,

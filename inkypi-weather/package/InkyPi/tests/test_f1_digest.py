@@ -1,6 +1,9 @@
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
-from plugins.sports_dashboard import f1_digest
+import requests
+
+from plugins.sports_dashboard import f1, f1_digest
 from plugins.sports_dashboard.sports_dashboard import SportsDashboard
 
 START = datetime(2026, 10, 31, 20, 0, tzinfo=timezone.utc)
@@ -96,3 +99,80 @@ def test_while_a_session_runs_it_waits_and_serves_what_it_has(tmp_path):
     assert plugin.calls == ["sessions"]
     assert "digest" not in selected["weekend_sessions"][0]
 
+
+
+class _Http:
+    """OpenF1 as it answers: a session named in ``statuses`` (or a whole endpoint) with that status."""
+
+    def __init__(self, sessions, statuses):
+        self.sessions, self.statuses, self.asked = sessions, statuses, []
+
+    def get(self, url, params=None, **_kwargs):
+        endpoint = url.rsplit("/", 1)[-1]
+        key = (params or {}).get("session_key")
+        self.asked.append((endpoint, key))
+        status = self.statuses.get((endpoint, key), 200)
+        rows = {"sessions": self.sessions, "drivers": DRIVERS,
+                "session_result": [{"position": 1, "driver_number": 12, "duration": 76.4}]}[endpoint]
+
+        def raise_for_status():
+            if status >= 400:
+                raise requests.HTTPError(f"{status} Client Error")
+
+        return SimpleNamespace(status_code=status, raise_for_status=raise_for_status,
+                               json=lambda: rows if status == 200 else {"detail": "No results found."})
+
+
+def _weekend(tmp_path, monkeypatch, statuses):
+    kinds = ("Practice 1", "Practice 2", "Qualifying")
+    http = _Http([_session(index, name, START + timedelta(hours=4 * index), name=name) for index, name in enumerate(kinds, 1)],
+                 statuses)
+    monkeypatch.setattr(f1, "get_http_session", lambda: http)
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    monkeypatch.setattr(plugin, "_f1_digest_cache_path", lambda: tmp_path / "digests.json")
+    monkeypatch.setattr(plugin, "_f1_openf1_state_path", lambda: tmp_path / "state.json")
+
+    def render(minutes, settings=None):
+        selected = {"weekend_sessions": [{"label": name, "start": START + timedelta(hours=4 * index)}
+                                         for index, name in enumerate(kinds, 1)]}
+        plugin._attach_f1_session_digests(selected, settings or {}, START + timedelta(hours=15, minutes=minutes))
+        return [session["label"] for session in selected["weekend_sessions"] if session.get("digest")]
+
+    return http, render
+
+
+def test_a_session_without_results_does_not_hold_back_the_others(tmp_path, monkeypatch):
+    # OpenF1 answers an empty result with 404 (Las Vegas practice 1 of 2026 never got one).
+    http, render = _weekend(tmp_path, monkeypatch, {("session_result", 1): 404})
+
+    shown = [render(minutes) for minutes in (0, 5, 10, 15)]
+    assert shown == [[], ["Practice 2"], ["Practice 2", "Qualifying"], ["Practice 2", "Qualifying"]]
+    # Asked once, its drivers not at all, and the season's sessions once.
+    assert http.asked == [("sessions", None), ("session_result", 1), ("session_result", 2), ("drivers", 2),
+                          ("session_result", 3), ("drivers", 3)]
+    # Results that come late are still taken, after a while.
+    http.statuses.clear()
+    assert render(65) == ["Practice 1", "Practice 2", "Qualifying"]
+
+
+def test_a_summary_without_its_drivers_is_not_kept(tmp_path, monkeypatch):
+    http, render = _weekend(tmp_path, monkeypatch, {("drivers", 1): 404})
+    assert render(0) == [] and render(5) == ["Practice 2"]
+    http.statuses.clear()
+    render(65)
+    assert render(70) == ["Practice 1", "Practice 2", "Qualifying"]
+
+
+def test_an_openf1_failure_keeps_the_summaries_it_has(tmp_path, monkeypatch):
+    http, render = _weekend(tmp_path, monkeypatch, {})
+    assert render(0) == ["Practice 1"]
+    http.statuses[("session_result", 2)] = 500
+    assert render(5) == ["Practice 1"]
+    assert render(10) == ["Practice 1", "Qualifying"]
+    # The list of sessions is due again and cannot be had: the summaries stay up.
+    http.statuses[("sessions", None)] = 500
+    assert render(7 * 60) == ["Practice 1", "Qualifying"]
+    # A theme-only redraw asks nothing.
+    asked = len(http.asked)
+    assert render(8 * 60, {"_theme_render_only": True}) == ["Practice 1", "Qualifying"]
+    assert len(http.asked) == asked

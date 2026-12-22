@@ -12,7 +12,7 @@ import logging
 from plugins.ai_papers import translate
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance, parse_utc
 from runtime.long_task_executor import (
     current_instance_identity, current_instance_identity_validator, task_context_or_default,
 )
@@ -101,11 +101,13 @@ class PrintInspiration(BasePlugin):
                                 validate=sources.valid_details, timeout_seconds=12), group="details")
             details[model["id"]] = (found.get("data") or {}).get("details") or {}
         book.log_summary(PLUGIN_ID, context)
-        # The all-time list is long; the page shows this turn's three of it.
-        shown = sources.classics_turn((classics.get("data") or {}).get("models") or [], now)
+        # The all-time list is long; the page shows three of it, those of the turn its lists were read
+        # in: a later redraw from the cache has pictures and Chinese names for no others.
+        fetched_at = parse_utc(pool.get("fetched_at"))
+        shown = sources.classics_turn((classics.get("data") or {}).get("models") or [], fetched_at or now)
         lists = sources.lists(models, shown, details)
         # A design's page only adds detail; the lists alone decide whether the page is current.
-        return {**lists, "provenance": combined_provenance([pool, classics])}
+        return {**lists, "fetched_at": fetched_at, "provenance": combined_provenance([pool, classics])}
 
     def _translations(self, models, device_config, *, allow_network, context, settings):
         kept = translate.Translations(self._cache_root() / "translations.json")

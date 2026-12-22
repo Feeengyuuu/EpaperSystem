@@ -34,6 +34,7 @@ def _full_refresh_plugin(monkeypatch, store_requests):
     monkeypatch.setattr(plugin, "_fetch_store_appdetails_map", store)
     monkeypatch.setattr(plugin, "_fetch_store_appdetails", lambda *_a, **_k: {})
     monkeypatch.setattr(plugin, "_fetch_game_progress", lambda *_a, **_k: ({}, 0))
+    monkeypatch.setattr(plugin, "_fetch_list_facts", lambda *_a, **_k: ({}, 0))
     return plugin
 
 

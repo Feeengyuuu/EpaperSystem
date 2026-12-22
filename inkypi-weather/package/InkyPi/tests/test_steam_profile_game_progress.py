@@ -100,6 +100,81 @@ def test_no_hero_game_asks_nothing(plugin, monkeypatch):
     assert plugin._fetch_game_progress("k", "1", None) == ({}, 0)
 
 
+class ListClient:
+    """Achievements and current players by game; an exception is raised instead."""
+
+    def __init__(self, achievements, players):
+        self.answers = {"GetPlayerAchievements": achievements, "GetNumberOfCurrentPlayers": players}
+        self.calls = []
+
+    def request_json(self, method, url, params=None, **kwargs):
+        name = url.rstrip("/").split("/")[-2]
+        self.calls.append((name, params))
+        answer = self.answers[name].get(str(params["appid"]))
+        if isinstance(answer, BaseException):
+            raise answer
+        return SimpleNamespace(data=answer)
+
+
+def _listed(minutes=None):
+    minutes = {10: 600, 20: 300, 30: 60, **(minutes or {})}
+    return {"profile": {}, "recent_games": [], "game_progress": {"appid": "10", "achievements": {
+                "total": 4, "unlocked": 3, "rarest": {"name": "x", "percent": 1.0}}},
+            "owned_games": [{"appid": appid, "name": str(appid), "playtime_forever": played}
+                            for appid, played in minutes.items()]}
+
+
+def _count(number):
+    return {"response": {"player_count": number, "result": 1}}
+
+
+def test_the_listed_games_achievements_are_asked_for_once_a_day_or_after_play(plugin, monkeypatch):
+    client = ListClient({"20": PLAYER, "30": HttpStatusError("GET", "https://api.steampowered.com/x", 400)},
+                        {"10": _count(900), "20": _count(20000), "30": {"response": {"result": 42}}})
+    monkeypatch.setattr(module, "get_http_client", lambda: client)
+    clock = [1_000_000.0]
+    monkeypatch.setattr(module.time, "time", lambda: clock[0])
+
+    facts, calls = plugin._fetch_list_facts("secret-key", "1", _listed())
+
+    # The focus game's were read with its progress; a game without any is remembered as such.
+    assert facts["10"]["achievements"] == {"total": 4, "unlocked": 3} and facts["20"]["achievements"] == {"total": 4, "unlocked": 3}
+    assert facts["30"]["achievements"] is None
+    assert [facts[appid]["players"] for appid in ("10", "20", "30")] == [900, 20000, None]
+    assert calls == len(client.calls) == 5
+    # The owner's key goes with their achievements alone.
+    assert all(("key" in params) == (name == "GetPlayerAchievements") for name, params in client.calls)
+
+    client.calls.clear()
+    clock[0] += 3600
+    again, _calls = plugin._fetch_list_facts("secret-key", "1", _listed({20: 360}), facts)
+    assert [params["appid"] for name, params in client.calls if name == "GetPlayerAchievements"] == ["20"]
+    assert again["30"] == facts["30"]
+
+    client.calls.clear()
+    clock[0] += 25 * 3600
+    plugin._fetch_list_facts("secret-key", "1", _listed({20: 360}), again)
+    assert [params["appid"] for name, params in client.calls if name == "GetPlayerAchievements"] == ["20", "30"]
+
+
+def test_a_failed_request_keeps_the_saved_achievements_but_no_old_player_count(plugin, monkeypatch):
+    client = ListClient({"20": OSError("down"), "30": HttpStatusError("GET", "https://api.steampowered.com/x", 503)},
+                        dict.fromkeys(("10", "20", "30"), OSError("down")))
+    monkeypatch.setattr(module, "get_http_client", lambda: client)
+    saved = {appid: {"achievements": {"total": 9, "unlocked": 2}, "players": 5, "minutes": 1, "at": 1.0} for appid in ("20", "30")}
+
+    facts, _calls = plugin._fetch_list_facts("k", "1", _listed(), saved)
+
+    for appid in ("20", "30"):
+        assert facts[appid] == {"achievements": {"total": 9, "unlocked": 2}, "players": None, "minutes": 1, "at": 1.0}
+
+
+def test_cancelling_the_listed_games_requests_is_never_swallowed(plugin, monkeypatch):
+    monkeypatch.setattr(module, "get_http_client", lambda: ListClient({"20": TaskCancelled("stop")}, {"10": _count(1)}))
+    with pytest.raises(TaskCancelled):
+        plugin._fetch_list_facts("k", "1", _listed())
+
+
 def _data(progress):
     return {
         "profile": {"personaname": "AshenOne", "personastate": 1, "gameid": "1245620", "gameextrainfo": "ELDEN RING"},

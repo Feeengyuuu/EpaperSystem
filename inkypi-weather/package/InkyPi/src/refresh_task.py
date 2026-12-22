@@ -3286,6 +3286,10 @@ class RefreshTask:
             if plugin_resolves_theme_for_each_display(plugin_config):
                 # These views resolve theme and source age at display time.
                 continue
+            if instance.plugin_id in _HEAVYWEIGHT_RENDERER_PLUGIN_IDS:
+                # Its start margin is more memory than a 448 MB frame ever has free: this would only
+                # take another page's admission. The next data refresh brings the new theme.
+                continue
             resolved_theme = _resolved_theme_context_for_instance(
                 instance,
                 plugin_config,
@@ -6816,6 +6820,18 @@ class RefreshTask:
             else None
         )
         if presentation == "media" and theme_mode in {"day", "night"}:
+            kept_picture = getattr(plugin, "kept_theme_picture", None)
+            image = kept_picture(settings, self.device_config, theme_mode) if callable(kept_picture) else None
+            if image is not None:
+                if theme_mode == "night":
+                    image = apply_media_theme_chrome(
+                        image,
+                        instance.plugin_id,
+                        thaw_payload(resolved_theme_context),
+                        resolve_dimensions(self.device_config),
+                    )
+                image.info["inkypi_theme_mode"] = theme_mode
+                return image
             for source_path in self._theme_cache_reuse_paths(instance, theme_mode):
                 if not os.path.exists(source_path):
                     continue

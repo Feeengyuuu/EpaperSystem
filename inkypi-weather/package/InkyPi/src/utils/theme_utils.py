@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_DAY_START = time(7, 0)
 DEFAULT_NIGHT_START = time(19, 0)
 EFFECTIVE_THEME_CONTEXT_INFO_KEY = "inkypi_effective_theme_context"
+# Sunrise and sunset do not age within their day, however old the weather is. A weather record also
+# names those of the next days, so one last written this long ago can still serve.
+SUN_CONTEXT_MAX_AGE_SECONDS = 4 * 86400
 
 _PINNED_THEME_CONTEXT: ContextVar[dict[str, Any] | None] = ContextVar(
     "inkypi_pinned_theme_context",
@@ -416,20 +419,22 @@ def _latest_weather_astronomy(current: datetime) -> dict[str, Any] | None:
         contexts = read_contexts(
             ["weather"],
             now=current.astimezone(timezone.utc),
-            include_stale=False,
+            max_age_seconds=SUN_CONTEXT_MAX_AGE_SECONDS,
+            include_stale=True,
         )
     except Exception as exc:
         logger.warning("Could not read weather context for theme mode: %s", exc)
         return None
 
     for entry in contexts:
-        if entry.get("stale") is True:
-            continue
         payload = entry.get("payload") or {}
-        astronomy = payload.get("astronomy") if isinstance(payload, dict) else None
-        validated = _validated_astronomy_state(astronomy, current)
-        if validated is not None:
-            return validated
+        if not isinstance(payload, dict):
+            continue
+        coming = payload.get("astronomy_next")
+        for astronomy in (payload.get("astronomy"), *(coming if isinstance(coming, list) else ())):
+            validated = _validated_astronomy_state(astronomy, current)
+            if validated is not None:
+                return validated
     return None
 
 

@@ -92,6 +92,7 @@ F1_COUNTRY_FLAGS = {
     "netherlands": "nl", "italy": "it", "azerbaijan": "az", "malaysia": "my",
     "singapore": "sg", "mexico": "mx", "brazil": "br", "qatar": "qa", "uae": "ae",
     "united arab emirates": "ae", "bahrain": "bh", "saudi arabia": "sa",
+    "portugal": "pt", "turkey": "tr",
 }
 
 

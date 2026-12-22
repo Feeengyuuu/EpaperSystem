@@ -1,6 +1,6 @@
 from utils.resource_cache import cached_resource_image, measured_image_response, prune_resource_images
 from pathlib import Path
-from plugins.steam_profile_dashboard.console_renderer import render_console
+from plugins.steam_profile_dashboard.console_renderer import hour_rows, render_console
 from plugins.steam_profile_dashboard.avatar_frame import next_avatar_frame
 from plugins.steam_profile_dashboard.game_assets import SteamGameAssets
 from plugins.base_plugin.base_plugin import BasePlugin
@@ -13,7 +13,7 @@ from plugins.base_plugin.render_provenance import (
 )
 from plugins.context_cache import write_context
 from utils.atomic_file import atomic_write_bytes, atomic_write_image
-from utils.http_client import get_http_client, get_http_session
+from utils.http_client import HttpStatusError, get_http_client, get_http_session
 from utils.safe_image import safe_open_image
 from utils.secret_redaction import redact_sensitive_text
 from utils.steam_font import steam_font
@@ -36,8 +36,9 @@ STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
 STEAM_COMMUNITY_PROFILE_URL = "https://steamcommunity.com/profiles/{steam_id}/"
 DEFAULT_STEAM_ID = "76561198176386838"
 STEAM_NAME_DISPLAY_VERSION = "zh-store-full-single-fetch-v1"
-STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-profile-banner-v54"
+STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-listed-game-art-v55"
 STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES = (
+    "midnight-console-profile-banner-v54",
     "midnight-console-hero-foot-v53",
     "midnight-console-game-progress-v52",
     "midnight-console-full-cover-friends-v51",
@@ -74,6 +75,9 @@ OPTIONAL_MEDIA_NEGATIVE_TTL_SECONDS = 6 * 60 * 60
 STEAM_PROGRESS_LANGUAGE = "schinese"
 STEAM_PROGRESS_MAX_BYTES = 1024 * 1024
 STEAM_NEWS_COUNT = 3
+# What the games list says of each game: the owner's achievements in it, asked for again when it was
+# played since or after this long, and how many people play it now (keyless), asked for every time.
+STEAM_LIST_ACHIEVEMENTS_SECONDS = 24 * 60 * 60
 STEAM_NEWS_FEED = "steam_community_announcements"
 OPTIONAL_MEDIA_NEGATIVE_CACHE_LIMIT = 256
 
@@ -433,6 +437,7 @@ class SteamProfileDashboard(BasePlugin):
             data = self._fetch_dashboard_data(
                 api_key, steam_id, settings,
                 known_game_names=self._resolved_game_names(cached_data),
+                known_list_facts=(cached_data or {}).get("list_facts"),
             )
             data["_status_updated_at"] = now
             data["_full_updated_at"] = now
@@ -605,7 +610,7 @@ class SteamProfileDashboard(BasePlugin):
             )
         raise public_error
 
-    def _fetch_dashboard_data(self, api_key, steam_id, settings, known_game_names=None):
+    def _fetch_dashboard_data(self, api_key, steam_id, settings, known_game_names=None, known_list_facts=None):
         """Everything a full refresh shows. known_game_names are store names already looked up
         (appid -> record), so only games without one are asked for."""
         api_calls = 0
@@ -721,6 +726,8 @@ class SteamProfileDashboard(BasePlugin):
         if known_game_names:
             data["localized_game_names"] = dict(known_game_names)
         data["api_calls"] += self._enrich_localized_game_names(data)
+        data["list_facts"], fact_calls = self._fetch_list_facts(api_key, steam_id, data, known_list_facts)
+        data["api_calls"] += fact_calls
         return data
 
     def _fetch_game_progress(self, api_key, steam_id, appid):
@@ -768,6 +775,61 @@ class SteamProfileDashboard(BasePlugin):
         except Exception as e:
             logger.info("Steam news unavailable for %s: %s", appid, type(e).__name__)
         return progress, calls
+
+    def _fetch_list_facts(self, api_key, steam_id, data, known=None):
+        """({appid: {"achievements": {"total", "unlocked"} or None, "players", "minutes", "at"}},
+        requests made) for the games of the hours list. ``known`` are the saved ones: a game not played
+        since keeps its achievements for a day. A failed request leaves the saved value."""
+        known = known if isinstance(known, dict) else {}
+        client, now, facts, calls = get_http_client(), time.time(), {}, 0
+        progress = data.get("game_progress") if isinstance(data.get("game_progress"), dict) else {}
+        for row in hour_rows(self, data):
+            appid = self._normalize_appid(row["appid"])
+            if not appid:
+                continue
+            saved = known.get(appid) if isinstance(known.get(appid), dict) else {}
+            fact = {"achievements": saved.get("achievements"), "players": saved.get("players"),
+                    "minutes": saved.get("minutes"), "at": saved.get("at")}
+            if self._normalize_appid(progress.get("appid")) == appid and progress.get("achievements"):
+                # The focus game's were just read.
+                fact.update(achievements={key: progress["achievements"].get(key) for key in ("total", "unlocked")},
+                            minutes=row["total"], at=now)
+            elif saved.get("minutes") != row["total"] or not 0 <= now - float(saved.get("at") or 0) < STEAM_LIST_ACHIEVEMENTS_SECONDS:
+                calls += 1
+                try:
+                    player = client.request_json(
+                        "GET", f"{STEAM_API_BASE}/ISteamUserStats/GetPlayerAchievements/v1/",
+                        params={"key": api_key, "steamid": steam_id, "appid": appid},
+                        timeout=10, max_bytes=STEAM_PROGRESS_MAX_BYTES,
+                    ).data
+                    stats = player.get("playerstats") if isinstance(player, dict) else None
+                    rows = stats.get("achievements") if isinstance(stats, dict) and stats.get("success") else None
+                    summary = self._achievement_summary(rows, None) if isinstance(rows, list) else None
+                    fact.update(achievements=summary and {key: summary[key] for key in ("total", "unlocked")},
+                                minutes=row["total"], at=now)
+                except TaskCancelled:
+                    raise
+                except HttpStatusError as e:
+                    # Steam answers 400 for a game without achievements: that is known, too.
+                    if e.status == 400:
+                        fact.update(achievements=None, minutes=row["total"], at=now)
+                except Exception as e:
+                    logger.info("Steam achievements unavailable for %s: %s", appid, type(e).__name__)
+            calls += 1
+            try:
+                players = client.request_json(
+                    "GET", f"{STEAM_API_BASE}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/",
+                    params={"appid": appid}, timeout=10, max_bytes=4096,
+                ).data
+                count = (players.get("response") or {}).get("player_count") if isinstance(players, dict) else None
+                fact["players"] = count if type(count) is int and count >= 0 else None
+            except TaskCancelled:
+                raise
+            except Exception as e:
+                logger.info("Steam player count unavailable for %s: %s", appid, type(e).__name__)
+                fact["players"] = None
+            facts[appid] = fact
+        return facts, calls
 
     @staticmethod
     def _achievement_summary(rows, rarity):

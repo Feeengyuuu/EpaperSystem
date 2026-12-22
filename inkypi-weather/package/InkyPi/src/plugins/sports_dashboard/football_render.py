@@ -404,7 +404,7 @@ class FootballRenderMixin:
         x1, y1, x2, y2 = [int(value) for value in box]
         spec = self._football_spec(sport)
         tiles = [
-            ("KICKOFF", SportsDashboard._kit_countdown_label(event.get("start"), now)),
+            ("KICKOFF", SportsDashboard._kit_countdown_label(event.get("start"), now, event.get("time_tbd"))),
             ("TV", str(event.get("broadcast") or "").strip() or "TBD"),
             ("O/U", str(event.get("over_under") or "").replace("O/U", "").strip() or "--"),
         ]
@@ -635,7 +635,7 @@ class FootballRenderMixin:
             return SportsDashboard._nfl_live_clock_label(event)
         if state == "final":
             return "FINAL/OT" if "OT" in str(event.get("status_detail") or "").upper() else "FINAL"
-        return SportsDashboard._kit_start_label(event.get("start"), now)
+        return SportsDashboard._kit_start_label(event.get("start"), now, event.get("time_tbd"))
 
     @staticmethod
     def _nfl_status_context_label(event, state):

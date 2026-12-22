@@ -47,6 +47,21 @@ def parse_bundle(payload, timezone_info):
     }
 
 
+def keep_last_season(payload, cache):
+    """``payload`` with the cached calendar, last result and standings where the new season has none
+    yet: "current" turns to it on 1 January, before its calendar and months before its first race."""
+    filled = dict(payload)
+    for key, rows in (
+        ("schedule", _f1_races_from_payload),
+        ("results", _f1_races_from_payload),
+        ("driver_standings", lambda section: _f1_standings_list(section, "DriverStandings")),
+        ("constructor_standings", lambda section: _f1_standings_list(section, "ConstructorStandings")),
+    ):
+        if not rows(payload.get(key)) and rows(cache.get(key)):
+            filled[key] = cache[key]
+    return filled
+
+
 def _f1_races_from_payload(payload):
     mr_data = (payload or {}).get("MRData") or {}
     race_table = mr_data.get("RaceTable") or {}
@@ -158,6 +173,7 @@ def _parse_f1_last_result(payload, timezone_info):
 
 def _parse_f1_driver_standings(payload):
     standings = _f1_standings_list(payload, "DriverStandings")
+    season = standings_through(payload).split("/")[0]
     result = []
     for item in standings[:5]:
         driver = item.get("Driver") or {}
@@ -171,6 +187,7 @@ def _parse_f1_driver_standings(payload):
                 "points": str(item.get("points") or "0"),
                 "wins": str(item.get("wins") or "0"),
                 "driver_id": str(driver.get("driverId") or "").strip(),
+                "season": season,
             }
         )
     return result

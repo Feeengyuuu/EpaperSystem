@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -174,6 +175,15 @@ def days_until(stamp, now):
     """'今天', '明天' or 'N 天后' for a date ahead (by calendar day); "" once it has passed."""
     days = (stamp.astimezone(now.tzinfo).date() - now.date()).days
     return "" if days < 0 else "今天" if days == 0 else "明天" if days == 1 else f"{days} 天后"
+
+
+def starts_when(stamp, now):
+    """When the next giveaway starts: '下周' for a day of the next calendar week, days_until otherwise."""
+    day, today = stamp.astimezone(now.tzinfo).date(), now.date()
+    monday = today - timedelta(days=today.weekday())
+    if (day - today).days > 1 and 7 <= (day - monday).days < 14:
+        return "下周"
+    return days_until(stamp, now)
 
 
 def time_left(stamp, now):
@@ -540,10 +550,12 @@ def _cover(image, size):
 def _epic(canvas, payload, images, now):
     data = epic_at(payload["epic"]["data"], now)
     current, upcoming = data.get("current", []), data.get("upcoming", [])
-    later = "、".join(item["title"] for item in upcoming[:2])
+    # Weekly on a Thursday, but daily over the holidays: the label says which it is.
+    when = [starts_when(parse_time(item["start"]), now) for item in upcoming]
+    later = "、".join(item["title"] for item, label in zip(upcoming[:2], when) if label == when[0])
     _card(canvas, EPIC_CARD, "epic_bar", "本周免费", logo=_logo("epic", 20),
-          detail=f"下周：{later}" if later else "")
-    cards = [(item, False) for item in current[:2]] + [(item, True) for item in upcoming[:2 - len(current[:2])]]
+          detail=f"{when[0]}：{later}" if later else "")
+    cards = [(item, "") for item in current[:2]] + list(zip(upcoming, when))[:2 - len(current[:2])]
     left, right = EPIC_CARD[0] + 8, EPIC_CARD[2] - 8
     if not cards:
         canvas.text((left, 140), "本周暂无免费游戏" if payload["epic"]["state"] != "unavailable"
@@ -551,7 +563,7 @@ def _epic(canvas, payload, images, now):
         return
     top, bottom = EPIC_CARD[1] + HEADER + 4, EPIC_CARD[3] - 8
     width = (right - left - 10) // 2
-    for index, (item, is_next) in enumerate(cards):
+    for index, (item, next_label) in enumerate(cards):
         x = left + index * (width + 10)
         image = images.get(item.get("image"))
         if image is not None:
@@ -562,12 +574,12 @@ def _epic(canvas, payload, images, now):
                       canvas.color("panel"))
         canvas.draw.rectangle((x, bottom - 22, x + width, bottom), fill=canvas.color("band"))
         end, start = parse_time(item.get("end")), parse_time(item.get("start"))
-        meta = (f"{start.astimezone(now.tzinfo):%m/%d} 开始" if is_next and start else
+        meta = (f"{start.astimezone(now.tzinfo):%m/%d} 开始" if next_label and start else
                 epic_end_label(end, now) if end else "")
         # The deadline is what matters here: bold on the band, and the days left on the cover's corner
         # (crimson on the last day).
         meta_width = canvas.text((x + width - 6, bottom - 11), meta, 12, (255, 255, 255), anchor="rm")
-        left_text = time_left(end, now) if end and not is_next else ""
+        left_text = time_left(end, now) if end and not next_label else ""
         if left_text:
             last_day = "小时" in left_text
             _corner_chip(canvas, x + width, top, left_text, "major" if last_day else "gold",
@@ -575,10 +587,10 @@ def _epic(canvas, payload, images, now):
         title_x = x + 6 + _game_icon(canvas, payload, images, item["title"], (x + 6, bottom - 19), 16)
         canvas.text((title_x, bottom - 11), item["title"], 13, (255, 255, 255), anchor="lm",
                     width=x + width - meta_width - 10 - title_x)
-        tag = "下周" if is_next else "免费领"
+        tag = next_label or "免费领"
         tag_width = canvas.width(tag, 12) + 12
         canvas.draw.rectangle((x, top, x + tag_width, top + 18),
-                              fill=canvas.color("maintenance" if is_next else "major"))
+                              fill=canvas.color("maintenance" if next_label else "major"))
         canvas.text((x + tag_width / 2, top + 9), tag, 12, "badge_ink", anchor="mm")
         _round_corners(canvas, (x, top, x + width, bottom), 8)
 

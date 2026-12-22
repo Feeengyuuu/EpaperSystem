@@ -3,6 +3,7 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 from .common import ESPN_SITE_API_BASE_URL, get_http_session
+from .espn_status import called_off
 from .football_espn import FOOTBALL_EVENT_LIMIT, fetch_scoreboard
 
 
@@ -492,6 +493,8 @@ class CSLMixin:
                 continue
 
             status = competition.get("status") or raw_event.get("status") or {}
+            if called_off(status):
+                continue
             state = CSLMixin._csl_espn_event_state(status)
             show_score = state in CSL_LIVE_STATES.union(CSL_FINISHED_STATES)
             home_info = CSLMixin._csl_team_info(home, show_score)
@@ -854,6 +857,8 @@ class CSLMixin:
             .upper()
         )
         combined = " ".join(part for part in (name, detail) if part)
+        if called_off(status):
+            return "POSTPONED"
         if (
             status_type.get("completed") is True
             or state == "post"
@@ -861,8 +866,6 @@ class CSLMixin:
             or detail in {"FT", "FINAL"}
         ):
             return "FT"
-        if "POSTPONED" in combined:
-            return "POSTPONED"
         in_progress = state in {"in", "live"} or "IN_PROGRESS" in name
         if not in_progress:
             return "TIMED"

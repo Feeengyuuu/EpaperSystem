@@ -12,10 +12,11 @@ from plugins.box_office_top_movies.china_source import ChinaFetchBudget
 import plugins.china_box_office_top_movies.china_box_office_top_movies as plugin_module
 from plugins.china_box_office_top_movies.china_box_office_top_movies import ChinaBoxOfficeTopMovies
 from plugins.china_box_office_top_movies.north_america_media import (
-    POSTER_LIMITS, canonical_movie_url, find_tmdb_film, matches_tmdb, movie_identity, page_poster,
+    POSTER_LIMITS, _download_official_poster, canonical_movie_url, find_tmdb_film, matches_tmdb, movie_identity, page_poster,
     presented_title, reuse_posters,
 )
 from runtime.refresh_contracts import TaskCancelled, TaskContext
+from utils.safe_image import ImageLimitError
 from tests.test_china_box_office_top_movies import DummyDeviceConfig, canonical_theme
 
 
@@ -196,6 +197,27 @@ def test_the_chart_page_asks_tmdb_through_the_presenter_rule(tmp_path, monkeypat
 
     assert plugin._search_tmdb_movie(None, None, HEXED, "en-US", "US") == FILM
     assert tmdb.calls == ["search:Disney’s Hexed", "details:8"]
+
+
+def test_the_publishers_largest_jpeg_posters_are_kept_and_large_pngs_refused(tmp_path):
+    saved, film = [], BoxOfficeMovie(rank=1, title="Avengers: Endgame", chart_url=MOVIE)
+    store = SimpleNamespace(save=lambda _url, image, **_kw: saved.append(image.size) or tmp_path / "poster.jpg")
+    plugin = SimpleNamespace(_poster_store=lambda: store, _protected_poster_urls=lambda: ())
+
+    def download(kind):
+        encoded = BytesIO()
+        with Image.new("RGB", (2764, 4096), (75, 135, 195)) as image:
+            image.save(encoded, format=kind)
+        response = SimpleNamespace(status_code=200, url=POSTER, headers={}, close=lambda: None,
+                                   iter_content=lambda chunk_size: iter([encoded.getvalue()]))
+        budget = SimpleNamespace(get=lambda *_args, **_kw: response)
+        _download_official_poster(plugin, film, budget, movie_identity(MOVIE), POSTER)
+
+    download("JPEG")
+    # Decoded at a reduced scale that still covers what the store keeps.
+    assert saved == [(691, 1024)] and film.poster_url == POSTER
+    with pytest.raises(ImageLimitError):
+        download("PNG")
 
 
 def test_publishers_full_size_poster_files_fit_the_download_limit():

@@ -21,7 +21,8 @@ DESIGN_URL = "https://makerworld.com/api/v1/design-service/design/{id}"
 USER_AGENT = "Mozilla/5.0 (compatible; InkyPi PrintInspiration/1.0)"
 REQUEST_TIMEOUT = 15
 LIST_MAX_BYTES = 768 * 1024
-DESIGN_MAX_BYTES = 1024 * 1024
+# Most designs answer 130-230 KB; one with many print profiles passed 1.1 MB.
+DESIGN_MAX_BYTES = 3 * 1024 * 1024
 LOCAL_TZ = ZoneInfo("America/Los_Angeles")
 IMAGE_HOST_SUFFIX = ".bblmw.com"
 # The trending pool (MakerWorld's hot ranking): its first models lead the page and the most printed
@@ -194,7 +195,9 @@ def normalize_hit(raw):
         "collections": _int(raw.get("collectionCount")), "views": _int(raw.get("readCount")),
         "rating": 0.0, "ratings": 0, "category": "",
         "maker": _text(creator.get("name"), 40), "avatar": resized(creator.get("avatar"), AVATAR_WIDTH),
-        "image": picture, "image_small": small, "pictures": [picture], "pictures_small": [small],
+        "image": picture, "image_small": small, "pictures": [picture],
+        # The image service hands some large PNGs back unresized at the small width only.
+        "pictures_small": [small, picture],
         "gcode": False, "published": published, "print": {}, "files": 0,
         "license": license_label(raw.get("license")), "tags": tags[:TAGS],
         "multi_material": False, "maker_level": 0, "maker_followers": 0, "gallery": [],

@@ -534,6 +534,22 @@ def test_media_chrome_supports_minimum_dimensions_and_converts_to_rgb():
     assert result.info["inkypi_skip_cache"] == "keep"
 
 
+def test_media_chrome_keeps_the_source_attestation_and_invents_none():
+    from plugins.base_plugin.render_provenance import (
+        SourceProvenance, attach_source_provenance, has_transient_network_failure, read_source_provenance,
+    )
+
+    theme = {"palette": {"background": (1, 2, 3), "accent": (4, 5, 6)}}
+    source = Image.new("RGB", (18, 18))
+    plain = _apply_media_theme_chrome(source, "minimum", theme, (18, 18))
+    assert read_source_provenance(plain) is None
+
+    attach_source_provenance(source, SourceProvenance.STALE_CACHE, transient_network_failure=True)
+    attested = _apply_media_theme_chrome(source, "minimum", theme, (18, 18))
+    assert read_source_provenance(attested) is SourceProvenance.STALE_CACHE
+    assert has_transient_network_failure(attested)
+
+
 def test_media_chrome_rejects_source_size_mismatch():
     theme = {
         "palette": {

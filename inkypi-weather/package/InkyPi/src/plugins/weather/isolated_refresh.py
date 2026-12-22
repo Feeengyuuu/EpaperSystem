@@ -79,6 +79,7 @@ _WEATHER_SETTING_KEYS = frozenset(
         "weatherProvider",
         "titleSelection",
         "customTitle",
+        "layoutStyle",
         "weatherTimeZone",
         "displayForecast",
         "displayGraph",
@@ -115,6 +116,7 @@ _WEATHER_CONTEXT_KEYS = frozenset(
         "background_slug",
         "weather_background_slug",
         "astronomy",
+        "astronomy_next",
     }
 )
 _EXECUTOR = None

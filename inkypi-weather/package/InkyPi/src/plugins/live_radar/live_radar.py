@@ -134,6 +134,8 @@ COVER_STALE_SECONDS = 10 * 60
 AVATAR_MAX_BYTES = 2 * 1024 * 1024
 AVATAR_MAX_SIZE = (256, 256)
 AVATAR_CACHE_SECONDS = 24 * 3600
+# A room whose request failed keeps its last answer this long.
+KEPT_STATUS_SECONDS = 15 * 60
 COVER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
@@ -501,7 +503,7 @@ class LiveRadar(BasePlugin):
                 finally:
                     self._status_refresh_deadline = previous_deadline
                 if self._results_have_success(fetched_results):
-                    results = fetched_results
+                    results = self._keep_recent_answers(rooms, fetched_results, cached_results, fetched, now_ts)
                     self._write_cache(cache_key, {"fetched_at": now_ts, "results": results})
                     provenance = SourceProvenance.LIVE
                 elif cache_has_success:
@@ -598,6 +600,27 @@ class LiveRadar(BasePlugin):
             and isinstance(result.get("status"), dict)
             for result in results
         )
+
+    def _keep_recent_answers(self, rooms, results, cached_results, fetched, now_ts):
+        """A failed room keeps its last answer, dated by when it was given so it cannot outlive its time."""
+        def has_answer(result):
+            # A provider may also report its failure inside a result it calls ok.
+            return self._results_have_success([result]) and not result["status"].get("isError")
+
+        kept_by_key = self._results_by_key(cached_results if isinstance(cached_results, list) else [])
+        answers = []
+        for room, result in zip(rooms, results):
+            previous = kept_by_key.get(self._room_key(room))
+            if (
+                not has_answer(result)
+                and not str(result.get("error") or "").endswith("_not_found")
+                and has_answer(previous)
+            ):
+                answered = unix_sample_time(previous.get("answered_at", fetched), now_ts)
+                if answered is not None and now_ts - answered < KEPT_STATUS_SECONDS:
+                    result = {**previous, "answered_at": answered}
+            answers.append(result)
+        return answers
 
     @staticmethod
     def _load_twitch_credentials(device_config):
@@ -713,7 +736,10 @@ class LiveRadar(BasePlugin):
                 fetch_avatars,
                 "bilibili",
             )
-            direct_by_key.update(self._results_by_key(fallback_results))
+            for key, result in self._results_by_key(fallback_results).items():
+                # A direct failure knows the streamer's name; a failed fallback does not.
+                if result.get("ok") is not False or key not in direct_by_key:
+                    direct_by_key[key] = result
         results = [
             direct_by_key.get(self._room_key(room), self._missing_source_result(room))
             for room in rooms
@@ -1216,6 +1242,7 @@ class LiveRadar(BasePlugin):
         mapping_now = self._bilibili_room_map_now()
         mapping_changed = False
         room_info_by_id = {}
+        asked_now = set()
         missing_room_ids = set()
         uids = []
         for room in rooms:
@@ -1248,6 +1275,7 @@ class LiveRadar(BasePlugin):
                     continue
                 cached_info = self._bilibili_room_info_for_cache(data)
                 room_info_by_id[room_id] = cached_info
+                asked_now.add(room_id)
                 uid = str(cached_info.get("uid") or "")
                 mapping_rooms[room_id] = {
                     "missing": False,
@@ -1308,6 +1336,24 @@ class LiveRadar(BasePlugin):
             uid = str(room_info.get("uid") or "")
             uid_status = status_by_uid.get(uid)
             entry = mapping_rooms.get(room_id)
+            if not isinstance(uid_status, dict) and room_id not in asked_now:
+                # The room map is days old: it names the streamer but cannot say who is live.
+                profile = self._bilibili_cached_profile(entry, uid)
+                status = self._default_status(room, is_error=True)
+                results.append(
+                    {
+                        "ok": False,
+                        "platform": "bilibili",
+                        "id": room_id,
+                        "error": "bilibili_direct_status_failed",
+                        "status": {
+                            **status,
+                            "owner": profile.get("uname") or status["owner"],
+                            "avatar": (profile.get("face") or "") if fetch_avatars else "",
+                        },
+                    }
+                )
+                continue
             if self._remember_bilibili_profile(entry, uid_status):
                 mapping_changed = True
             status = self._bilibili_status_from_payload(

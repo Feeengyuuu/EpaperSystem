@@ -17,6 +17,15 @@ def sequence(collection):
     return tuple(p for p in PRINTS if p.location == SF) if collection == "classic" else PRINTS
 
 
+# Leave room for the bridge crop, but keep even a noisy 4:3 RGB image below the
+# 1 MiB PNG cache read limit.
+MODERN_SIZE = (664, 498)
+
+
+def size_of(item):
+    return (960, 510) if item.record in COMPARISONS else (800, 480)
+
+
 class CityArchives(BasePlugin):
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(settings, device_config, theme_render_only=True,
@@ -50,7 +59,21 @@ class CityArchives(BasePlugin):
                 return image, image is not None
             return image, False
 
-        # Only today's item can trigger network traffic. Fall back to a smaller
+        def fetch_ahead(item):
+            """Keep tomorrow's pictures: the page turns at midnight, hours before the next refresh."""
+            wanted = [(url, size_of(item)) for url in dict.fromkeys((item.url, item.small_url))]
+            for url, size in wanted:
+                image, _live = get_picture(url, size, False)
+                if image is not None:
+                    image.close()
+                    break
+            comparison = COMPARISONS.get(item.record)
+            if comparison:
+                image, _live = get_picture(comparison.url, MODERN_SIZE, False)
+                if image is not None:
+                    image.close()
+
+        # Only today's item and tomorrow's can trigger network traffic. Fall back to a smaller
         # print of the same record, then to an intact older page with its date.
         for offset in range(8):
             ctx.raise_if_cancelled()
@@ -59,7 +82,7 @@ class CityArchives(BasePlugin):
             item = album[index]
             offline = cached or offset > 0
             comparison = COMPARISONS.get(item.record)
-            size = (960, 510) if comparison else (800, 480)
+            size = size_of(item)
             with ExitStack() as images:
                 photo, live = get_picture(item.url, size, offline)
                 if photo is None and item.small_url != item.url:
@@ -69,15 +92,15 @@ class CityArchives(BasePlugin):
                 images.enter_context(photo)
                 modern = None
                 if comparison:
-                    # Leave room for the bridge crop, but keep even a noisy
-                    # 4:3 RGB image below the 1 MiB PNG cache read limit.
-                    modern, fetched = get_picture(comparison.url, (664, 498), offline)
+                    modern, fetched = get_picture(comparison.url, MODERN_SIZE, offline)
                     if modern is not None:
                         images.enter_context(modern)
                         live = live or fetched
                 page = render(item, photo, date, index + 1, len(album), theme["mode"] == "night",
                               self.get_dimensions(device_config), modern=modern)
                 ctx.raise_if_cancelled()
+                if not cached:
+                    fetch_ahead(album[(day + timedelta(days=1)).toordinal() % len(album)])
                 state = SourceProvenance.LIVE if live else SourceProvenance.FRESH_CACHE
                 if offset:
                     state = SourceProvenance.STALE_CACHE

@@ -265,6 +265,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
         self.date_key = str(date_key)
         self.media = _PixivMediaStore(self.media_dir)
         self._loaded_document = None
+        self._previous_fingerprint = None
 
     @classmethod
     def require_shared_refill_admission(cls, state_path, media_dir):
@@ -299,6 +300,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
             profile = self._normalize_profile(profile)
             profiles[self.fingerprint] = profile
             self._make_profile_room(document, required_slots=0)
+        self._previous_fingerprint = document["instance_profiles"].get(self.instance_uuid)
         document["instance_profiles"][self.instance_uuid] = self.fingerprint
         document["active_fingerprint"] = self.fingerprint
         profile["last_used_at"] = _utc_now()
@@ -361,6 +363,7 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
     def save(self, document, *, before_commit=None):
         candidate = deepcopy(document)
         candidate["presentation_schema_version"] = SCHEMA_VERSION
+        self._keep_last_pictures(candidate)
         validate_state_payload_size(candidate)
         if before_commit is None:
             _secure_atomic_write_json(self.state_path, candidate)
@@ -370,6 +373,20 @@ class PixivPresentationBank(kit.SelectionBookkeeping):
                 candidate,
                 before_commit,
             )
+
+    def _keep_last_pictures(self, document):
+        """A new day's profile takes the instance over with its first picture: while Pixiv is out
+        of reach the last day's stay on show."""
+
+        profiles = document.get("profiles") or {}
+        new, previous = profiles.get(self.fingerprint), profiles.get(self._previous_fingerprint)
+        if (
+            isinstance(new, dict)
+            and not new.get("records")
+            and isinstance(previous, dict)
+            and previous.get("records")
+        ):
+            document["instance_profiles"][self.instance_uuid] = self._previous_fingerprint
 
     def ready_records(self, profile, *, prune):
         ready = []
