@@ -14438,6 +14438,22 @@ def test_local_redraw_skips_theme_catchup_without_consuming_admission(
     assert len(task.runtime_state.snapshot().theme_catchup_admissions) == 1
 
 
+def test_theme_catchup_leaves_out_the_page_that_can_never_start_it(monkeypatch):
+    task, _device, playlist, _configs, now = _prepare_theme_catchup_runtime("heavy-page-catchup")
+    monkeypatch.setattr(task, "_resource_sample", lambda: ResourceSample(available_mb=512, swap_percent=0))
+    target = playlist.plugins[1]
+    _write_runtime_theme_cache(task, playlist.plugins[0].snapshot(), "night")
+    heavy = refresh_task_module._HEAVYWEIGHT_RENDERER_PLUGIN_IDS
+    assert "sports_dashboard" in heavy
+
+    monkeypatch.setattr(refresh_task_module, "_HEAVYWEIGHT_RENDERER_PLUGIN_IDS", heavy | {target.plugin_id})
+    assert task._select_independent_refresh_command(now) is None
+    assert task.runtime_state.snapshot().theme_catchup_admissions == ()
+
+    monkeypatch.setattr(refresh_task_module, "_HEAVYWEIGHT_RENDERER_PLUGIN_IDS", heavy)
+    assert task._select_independent_refresh_command(now).intent is RefreshIntent.THEME_CATCHUP
+
+
 def test_theme_catchup_waits_for_exact_displayed_transition_then_uses_no_rotation(
     monkeypatch,
 ):

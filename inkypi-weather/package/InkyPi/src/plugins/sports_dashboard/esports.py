@@ -3,7 +3,7 @@ from runtime.refresh_contracts import TaskCancelled
 from .common import *
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
 from . import event_ranking
-from .cs2_cards import display_card as cs2_display_card, is_recent_result
+from .cs2_cards import display_card as cs2_display_card, is_recent_result, utc_datetime as cs2_utc_datetime
 from html.parser import HTMLParser
 
 SportsDashboard = None
@@ -209,12 +209,13 @@ class _HltvMajorResultsParser(HTMLParser):
         team2_name = " ".join(current.get("team2_name") or []).strip()
         if not (match_id.isdigit() and timestamp.isdigit() and score_match and team1_name and team2_name):
             return
-        match_date = datetime.fromtimestamp(int(timestamp) / 1000, timezone.utc).date().isoformat()
+        finished_at = datetime.fromtimestamp(int(timestamp) / 1000, timezone.utc)
         self.matches.append(
             {
                 "id": int(match_id),
                 "event": str(self.event.get("event_name") or "Counter-Strike Major").strip(),
-                "date": match_date,
+                "date": finished_at.date().isoformat(),
+                "finished_at": finished_at.isoformat(),
                 "best_of": int(best_of_match.group(1)) if best_of_match else None,
                 "source": "HLTV",
                 "team1": {
@@ -748,7 +749,11 @@ class EsportsMixin:
                     continue
                 if _has_pending_team(event) or not is_recent_result({"feed_fresh": True, **event}, now):
                     continue
-                results.append((finished.timestamp(), card, event, source))
+                # The same series is listed by HLTV a few minutes later and without its start or
+                # stage: the card that knows them keeps the place. A row cached before the finish was
+                # kept has only its day (noon here), so it ranks from the day's beginning.
+                behind = 0 if event.get("start_known", True) else 15 * 60 if event.get("end") else 12 * 60 * 60
+                results.append((finished.timestamp() - behind, card, event, source))
         if not results:
             return None
         _, card, event, source = max(results, key=lambda row: row[0])
@@ -1114,12 +1119,14 @@ class EsportsMixin:
                         SourceProvenance.FRESH_CACHE,
                     }
                 )
+                # The league id is one edition's. Once the next one can be on, OpenDota finds it by name.
                 official_ti_terminal = bool(
                     official_ti_card.get("event_end")
                     and self._valve_esports_card_is_expired(
                         official_ti_card,
                         now,
                     )
+                    and now < official_ti_card["event_end"] + VALVE_TI_NEXT_EDITION_AFTER
                 )
         if self._bool_setting(settings, "valveEsportsHltvEnabled", True):
             try:
@@ -2532,7 +2539,11 @@ class EsportsMixin:
             event_name = str(item.get("event") or "").strip()
             if not SportsDashboard._is_valve_cs_major_name(event_name):
                 continue
-            start = SportsDashboard._parse_hltv_match_date(item.get("date"), timezone_info)
+            # HLTV lists when a match ended, never when it began: "start" only carries the local day.
+            finished = cs2_utc_datetime(item.get("finished_at"))
+            finished = finished.astimezone(timezone_info) if finished else None
+            start = SportsDashboard._parse_hltv_match_date(
+                finished.date().isoformat() if finished else item.get("date"), timezone_info)
             if not start:
                 continue
             team1 = item.get("team1") or {}
@@ -2543,6 +2554,8 @@ class EsportsMixin:
                 "event_name": event_name,
                 "match_id": str(item.get("id") or ""),
                 "start": start,
+                "start_known": False,
+                "end": finished,
                 "state": "completed",
                 "team_a": str(team1.get("name") or "TBD").strip() or "TBD",
                 "team_b": str(team2.get("name") or "TBD").strip() or "TBD",
@@ -3122,7 +3135,7 @@ class EsportsMixin:
             except TaskCancelled:
                 raise
             except Exception:  # noqa: BLE001 - an answer that no longer parses is asked for again.
-                events = None
+                events = age = None
             if events is not None:
                 in_match_window = self._should_poll_lpl_live_endpoint(events, now)
                 near = in_match_window or any(
@@ -3139,6 +3152,10 @@ class EsportsMixin:
                 url, headers={"x-api-key": LOLESPORTS_API_KEY, "Accept": "application/json"}, timeout=25)
             response.raise_for_status()
             fresh = response.json()
+            # A 200 answer without a schedule in it is a failed request too, and never replaces the kept one.
+            if not isinstance(fresh["data"]["schedule"]["events"], list):
+                raise ValueError("no events in the schedule")
+            self._parse_lpl_events(fresh, timezone_info)
         except TaskCancelled:
             raise
         except Exception as exc:
@@ -3146,11 +3163,10 @@ class EsportsMixin:
                 logger.warning("LoL Esports schedule unavailable, drawing the kept one: %s", type(exc).__name__)
                 return payload, False
             raise
-        if isinstance(fresh, dict):
-            try:
-                self._write_json_file(path, {"url": url, "fetched_at": now_utc.isoformat(), "payload": fresh})
-            except (OSError, TypeError, ValueError) as exc:
-                logger.warning("Failed to keep a LoL Esports schedule: %s", exc)
+        try:
+            self._write_json_file(path, {"url": url, "fetched_at": now_utc.isoformat(), "payload": fresh})
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("Failed to keep a LoL Esports schedule: %s", exc)
         return fresh, True
 
     def _fetch_lol_esports_events(self, settings, timezone_info, league_setting_key, default_league_id, league_key,
@@ -3338,14 +3354,6 @@ class EsportsMixin:
         return ""
 
     @staticmethod
-    def _is_generic_lpl_playoff_stage(value):
-        text = str(value or "").strip()
-        if not text:
-            return False
-        compact = "".join(ch for ch in text.lower() if ch.isalnum())
-        return compact in {"playoff", "playoffs", "lplplayoff", "lplplayoffs"}
-
-    @staticmethod
     def _format_lpl_stage_label(value):
         text = " ".join(str(value or "").strip().split())
         if not text:
@@ -3387,78 +3395,18 @@ class EsportsMixin:
             if compact in {"lpl", "leagueoflegendsproleague"}:
                 return "LPL"
 
+    @staticmethod
     def _annotate_lpl_stage_labels(events):
+        """Label each event with the stage its feed names. A bare "Playoffs" stays "Playoffs": the round
+        cannot be told from the order of play in a double-elimination bracket, nor across VCT's leagues."""
         annotated = [dict(event) for event in sorted(events or [], key=lambda item: item.get("start") or datetime.max)]
-        generic_indices = []
-        for index, event in enumerate(annotated):
-            explicit_label = SportsDashboard._canonical_lpl_stage_label(event.get("stage_label"))
-            if explicit_label:
-                event["stage_label"] = explicit_label
-                continue
-            block_label = SportsDashboard._canonical_lpl_stage_label(event.get("block"))
-            if block_label:
-                event["stage_label"] = block_label
-                continue
-            if SportsDashboard._is_generic_lpl_playoff_stage(event.get("stage_label")) or SportsDashboard._is_generic_lpl_playoff_stage(event.get("block")):
-                generic_indices.append(index)
-                continue
-            stage_fallback = SportsDashboard._lol_event_stage_fallback(event)
-            event["stage_label"] = SportsDashboard._format_lpl_stage_label(event.get("stage_label") or event.get("block") or stage_fallback)
-
-        if not generic_indices:
-            return annotated
-        if len(generic_indices) == 1:
-            index = generic_indices[0]
-            start = annotated[index].get("start")
-            has_future_final = any(
-                event.get("stage_label") == "Final"
-                and isinstance(event.get("start"), datetime)
-                and isinstance(start, datetime)
-                and event["start"] > start
-                for event in annotated
+        for event in annotated:
+            event["stage_label"] = (
+                SportsDashboard._canonical_lpl_stage_label(event.get("stage_label"))
+                or SportsDashboard._canonical_lpl_stage_label(event.get("block"))
+                or SportsDashboard._format_lpl_stage_label(
+                    event.get("stage_label") or event.get("block") or SportsDashboard._lol_event_stage_fallback(event))
             )
-            annotated[index]["stage_label"] = "Semi-Final" if has_future_final else "Playoffs"
-            return annotated
-
-        ranked = sorted(
-            generic_indices,
-            key=lambda index: (
-                annotated[index]["start"].timestamp()
-                if isinstance(annotated[index].get("start"), datetime)
-                else float("-inf"),
-                index,
-            ),
-            reverse=True,
-        )
-        explicit_final_starts = [
-            event["start"]
-            for index, event in enumerate(annotated)
-            if index not in generic_indices
-            and event.get("stage_label") == "Final"
-            and isinstance(event.get("start"), datetime)
-        ]
-        for rank, index in enumerate(ranked):
-            start = annotated[index].get("start")
-            has_future_final = any(
-                isinstance(start, datetime) and final_start > start
-                for final_start in explicit_final_starts
-            )
-            if has_future_final:
-                if rank <= 1:
-                    label = "Semi-Final"
-                elif rank <= 5:
-                    label = "Quarter-Final"
-                else:
-                    label = "Playoffs"
-            elif rank == 0:
-                label = "Final"
-            elif rank <= 2:
-                label = "Semi-Final"
-            elif rank <= 6:
-                label = "Quarter-Final"
-            else:
-                label = "Playoffs"
-            annotated[index]["stage_label"] = label
         return annotated
 
     @staticmethod

@@ -293,6 +293,8 @@ DOTA2_LEAGUE_DATA_URL = (
     "?league_id={league_id}&delay_seconds=0"
 )
 DEFAULT_VALVE_TI_LEAGUE_ID = "19719"
+# One edition's end to the next one's start is about eleven months.
+VALVE_TI_NEXT_EDITION_AFTER = timedelta(days=300)
 DEFAULT_VALVE_TI_CACHE_SECONDS = 15 * 60
 DEFAULT_VALVE_TI_SCHEDULE_CACHE_SECONDS = 6 * 60 * 60
 VALVE_TI_OFFICIAL_RESPONSE_MAX_BYTES = 2 * 1024 * 1024

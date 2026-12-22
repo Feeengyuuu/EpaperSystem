@@ -3286,6 +3286,10 @@ class RefreshTask:
             if plugin_resolves_theme_for_each_display(plugin_config):
                 # These views resolve theme and source age at display time.
                 continue
+            if instance.plugin_id in _HEAVYWEIGHT_RENDERER_PLUGIN_IDS:
+                # Its start margin is more memory than a 448 MB frame ever has free: this would only
+                # take another page's admission. The next data refresh brings the new theme.
+                continue
             resolved_theme = _resolved_theme_context_for_instance(
                 instance,
                 plugin_config,
