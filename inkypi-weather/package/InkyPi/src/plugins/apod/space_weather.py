@@ -480,7 +480,7 @@ def _parse_alert_message(
     supersedes_watches = bool(
         kind == "WATCH"
         and re.search(
-            r"(?i)THIS SUPERSEDES (?:ANY|ALL) PRIOR WATCHES", message
+            r"(?i)THIS SUPERSEDES (?:ANY/ALL|ANY|ALL) PRIOR WATCHES", message
         )
     )
     return {
@@ -588,8 +588,9 @@ def _watch_forecast_dates(message: str, *, issued_at: datetime) -> list[Any]:
     )
     by_day = re.search(r"(?i)Highest Storm Level Predicted by Day:", message)
     if by_day is not None:
-        # "Dec 23:  None (Below G1)   Dec 24:  G1 (Minor)": the days that have a storm level.
-        forecast_text = "\n".join(re.findall(
+        # "Dec 23:  None (Below G1)   Dec 24:  G1 (Minor)": the days that have a storm level, kept
+        # apart so that "Dec 31, Jan 01" does not also read as 31 January.
+        forecast_text = "; ".join(re.findall(
             r"(?i)\b([a-z]{3,9}\s+\d{1,2})\s*:\s*G[1-5]\b", message[by_day.end():]
         ))
     dates = set()

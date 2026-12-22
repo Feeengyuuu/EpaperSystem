@@ -1248,6 +1248,8 @@ def test_the_evening_peaks_tag_never_covers_the_reading_for_now(monkeypatch, now
 def test_search_titles_take_their_capitals_past_commas_hyphens_and_apostrophes():
     assert [render._search_title(text) for text in (
         "william, prince of wales", "jerry o'connell", "aikman espn crew exchange", "spider-man", "women's world cup",
-        "nfl, nba scores", "iPhone 17", "49ers vs rams")] == [
+        "nfl, nba scores", "iPhone 17", "49ers vs rams", "49ers vs. rams", "nba's u.s. open, j.d. vance",
+        "at&t outage")] == [
         "William, Prince of Wales", "Jerry O'Connell", "Aikman ESPN Crew Exchange", "Spider-Man", "Women's World Cup",
-        "NFL, NBA Scores", "iPhone 17", "49ers vs Rams"]
+        "NFL, NBA Scores", "iPhone 17", "49ers vs Rams", "49ers vs. Rams", "NBA's U.S. Open, J.D. Vance",
+        "AT&T Outage"]

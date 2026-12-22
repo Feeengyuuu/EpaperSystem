@@ -2518,6 +2518,12 @@ def test_the_days_works_hang_on_the_wall_of_the_present_theme(tmp_path, monkeypa
     assert corner("night") == night
     assert len(calls) == 4  # the same works, neither chosen nor downloaded again
 
+    # With no work to be had the next day, the last ones stay up, on the present theme's wall.
+    now["value"] = datetime(2026, 12, 23, 0, 8)
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda *_args: [])
+    assert (corner("day"), corner("night")) == (day, night)
+    now["value"] = datetime(2026, 12, 22, 12, 0)
+
     # A theme change between two refreshes hangs them on its own wall too, never yesterday's works.
     with plugin.kept_theme_picture(base, FakeDeviceConfig(), "day") as kept:
         assert kept.getpixel((3, 240)) == day

@@ -611,9 +611,10 @@ def _traffic(value):
 
 SMALL_WORDS = {"a", "an", "and", "at", "by", "for", "in", "of", "on", "or", "the", "to", "vs"}
 ACRONYMS = {"nfl", "nba", "mlb", "nhl", "mls", "epl", "ufc", "wwe", "ncaa", "fc", "cf", "sc", "afc", "nfc", "usa", "us",
-            "uk", "ai", "f1", "tv", "fbi", "doj", "cia", "gop", "nasa", "ceo", "ipo", "psg", "ucl", "wnba", "espn"}
+            "uk", "ai", "f1", "tv", "fbi", "doj", "cia", "gop", "nasa", "ceo", "ipo", "psg", "ucl", "wnba", "espn", "at&t"}
 # Where a name takes a capital: its start, after a hyphen, after O' and D' ("jerry o'connell").
 NAME_STARTS = re.compile(r"(^\W*(?:[od]['’])?|-)([^\W\d_])")
+INITIALS = re.compile(r"\W*(?:[a-z]\.){2,}\W*")  # "u.s.", "j.d."
 
 
 def _search_title(text):
@@ -621,10 +622,14 @@ def _search_title(text):
     anything already cased or with digits left alone."""
     words = []
     for index, word in enumerate(str(text or "").split()):
-        if word.strip(",.:;!?'\"()") in ACRONYMS:
+        bare = word.strip(",.:;!?'\"()")
+        acronym = re.sub(r"['’]s$", "", bare)
+        if acronym in ACRONYMS:
+            word = word.replace(acronym, acronym.upper(), 1)
+        elif INITIALS.fullmatch(word):
             word = word.upper()
         elif (word.islower() and not any(char.isdigit() for char in word)
-              and (index == 0 or word not in SMALL_WORDS)):
+              and (index == 0 or bare not in SMALL_WORDS)):
             word = NAME_STARTS.sub(lambda start: start.group(1).upper() + start.group(2).upper(), word)
         words.append(word)
     return " ".join(words)

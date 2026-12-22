@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.base_plugin.render_provenance import attach_source_provenance
-from plugins.base_plugin.source_book import Source, SourceBook, combined_provenance
+from plugins.base_plugin.source_book import STALE_CACHE, Source, SourceBook, combined_provenance
 from runtime.long_task_executor import task_context_or_default
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.app_utils import coerce_bool
@@ -188,11 +188,15 @@ class DailyTradingCard(BasePlugin):
                 logger.warning("Tomorrow's card could not be kept (%s)", type(error).__name__)
 
         result = load(edition(today, DAY), today, context, not cached)
-        if (result.get("data") or {}).get("day") != today.isoformat():
+        kept_day = (result.get("data") or {}).get("day") or ""
+        if kept_day != today.isoformat():
             waiting = book.load(ahead, now, allow_network=False, context=context)
-            if waiting["data"].get("day") == today.isoformat():
+            waiting_day = waiting["data"].get("day") or ""
+            # Also a day later still, when no refresh succeeded since: the page never turns back.
+            if kept_day < waiting_day <= today.isoformat():
                 # A refresh that had to fall back on it stays marked as one that failed.
-                result = waiting if cached else {**waiting, "state": result["state"]}
+                current = cached and waiting_day == today.isoformat()
+                result = waiting if current else {**waiting, "state": STALE_CACHE}
         card = result.get("data") or {}
         if not card:
             raise RuntimeError("暂无可用的收藏卡，请刷新数据")

@@ -1351,6 +1351,9 @@ def test_the_elevator_notice_by_station_codes_names_every_station():
     assert sources.parse_bart_elevators(notice(
         "There are 3 elevators out of service at this time: 16TH: Station; MCAR: Station - Richmond/Bay Point; "
         "SFO: Platform. Thank you.")) == {"out": 3, "stations": ["16TH", "MCAR", "SFO"]}
+    assert sources.parse_bart_elevators(notice(
+        "There are 2 elevators out of service at this time: 16TH: Station and EMBR: Platform. Thank you.")) == {
+            "out": 2, "stations": ["16TH", "EMBR"]}
 
 
 def test_a_closures_next_night_waits_behind_every_other_closure():

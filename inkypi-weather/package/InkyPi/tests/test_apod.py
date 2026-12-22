@@ -1285,6 +1285,16 @@ def test_alert_watch_reads_the_levels_by_day_noaa_writes_since_2026():
             "message": row["message"].replace("Dec 23:", "Dec 31:").replace("Dec 24:", "Jan 01:").replace("Dec 25:", "Jan 02:")}
     _state, alert = fold_alerts([turn], now_utc=datetime(2026, 12, 31, 16, tzinfo=timezone.utc))
     assert alert["display_until"] == "2027-01-01T23:59:59Z"
+    # Two storm days on both sides of the turn are not read as "31 January" as well.
+    both = {**turn, "message": turn["message"].replace("Dec 31:  None (Below G1)", "Dec 31:  G1 (Minor)")}
+    _state, alert = fold_alerts([both], now_utc=datetime(2026, 12, 31, 16, tzinfo=timezone.utc))
+    assert alert["display_until"] == "2027-01-01T23:59:59Z"
+
+    # A later watch for a smaller storm takes the place of the one before it.
+    greater = {"product_id": "A30F", "issue_datetime": "2026-12-21 05:38:54.130",
+               "message": row["message"].replace("1146", "210").replace("G1", "G2")}
+    _state, alert = fold_alerts([row, greater], now_utc=datetime(2026, 12, 22, 16, tzinfo=timezone.utc))
+    assert (alert["serial"], alert["severity"]) == ("1146", "G1")
 
 
 def test_continued_alert_is_an_alert_that_replaces_the_one_it_continues():

@@ -534,7 +534,7 @@ def parse_bart_elevators(payload):
     count = re.search(r"\b(\d+|" + "|".join(NUMBER_WORDS) + r")\s+elevators?\b", text, re.IGNORECASE)
     clause = re.search(r"out of service[^:]*:\s*(.+?)(?:\.\s*Thank|\.?\s*$)", text, re.IGNORECASE)
     stations = []
-    codes = re.findall(r"(?:^|[;,])\s*([A-Z0-9]{3,4})\s*:", clause.group(1)) if clause else []
+    codes = re.findall(r"(?:^|[;,]|\band\b)\s*([A-Z0-9]{3,4})\s*:", clause.group(1)) if clause else []
     if codes:
         stations = list(dict.fromkeys(codes))
     elif clause:

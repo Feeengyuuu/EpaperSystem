@@ -302,6 +302,10 @@ def test_the_card_changes_at_midnight_without_waiting_for_the_next_refresh(tmp_p
     desk.now = datetime(2026, 12, 22, 14, 17, tzinfo=zone)
     desk.online = False
     assert desk.draw() == (number[1], "stale_cache")
+    # Still offline a day later: the page does not turn back to the card before it.
+    desk.now = datetime(2026, 12, 23, 1, 12, tzinfo=zone)
+    assert desk.draw(_theme_render_only=True) == (number[1], "stale_cache")
+    desk.now = datetime(2026, 12, 22, 14, 17, tzinfo=zone)
     desk.online = True
     assert desk.draw() == (number[1], "live")
     desk.now = datetime(2026, 12, 23, 0, 30, tzinfo=zone)

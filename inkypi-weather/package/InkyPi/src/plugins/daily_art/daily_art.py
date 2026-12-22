@@ -339,7 +339,7 @@ class DailyArt(BasePlugin):
             )
 
         logger.warning("DailyArt exhausted candidates: %s", "; ".join(errors[-4:]))
-        return self._recovery_image(cache, dimensions)
+        return self._recovery_image(self._themed_cache(cache, self._gallery_dark(settings)), dimensions)
 
     def kept_theme_picture(self, settings, device_config, theme_mode):
         """The day's works on the other theme's wall, for a theme change between two refreshes."""
