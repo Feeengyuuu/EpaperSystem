@@ -62,9 +62,14 @@ GAME_ART_GAP = 9
 # A hero is moved in on by this much: its subject would stand small otherwise.
 GAME_ART_ZOOM = 1.25
 GAME_ICON = 46
+# Between two facts on one line of a listed game.
+FACT_SPACE = 8
 # The last line of the column stands here; the lines above it are this far apart.
 FOOT_Y, FACT_GAP = 450, 26
-HOURS_TOP, HOURS_HEIGHT = 220, 264
+HOURS_TOP, HOURS_HEIGHT = 218, 264
+# A listed game's art fills its row, between the focus game's picture and the friends' ones, with
+# a strip of page under it. It is dimmed for the type like a friend's row.
+HOURS_ART = (312, 574)
 
 FRIENDS_TOP, FRIENDS_BOTTOM = 218, 482
 FRIEND_PLAYING_ROWS = 3
@@ -158,6 +163,31 @@ def _hours(minutes):
     return f"{int(round(_number(minutes) / 60))}h"
 
 
+def _short_time(minutes):
+    """A fortnight's play: whole hours, and minutes below one."""
+    if minutes is not None and 0 < _number(minutes) < 60:
+        return f"{_number(minutes)}分"
+    return _hours(minutes)
+
+
+def _last_played(stamp, updated_at):
+    """The day a game was last played, with its year unless that is the page's own; "" when unknown.
+    Steam gives 0, or a day in 1970, for a game played before it kept count."""
+    if type(stamp) is not int or stamp < 1_000_000_000:
+        return ""
+    day = datetime.fromtimestamp(stamp)
+    same_year = str(updated_at or "")[:4] == f"{day:%Y}"
+    return f"{day:%m/%d}" if same_year else f"{day:%Y/%m/%d}"
+
+
+def _people(count):
+    """9376 as it is, 94693 as "9.5万", 1063953 as "106万"."""
+    count = _number(count)
+    if count < 10_000:
+        return f"{count}人"
+    return f"{count / 10_000:.1f}万人" if count < 995_000 else f"{round(count / 10_000)}万人"
+
+
 def _game_minutes(data, appid, field):
     """A current-game row must never inherit the whole account's playtime."""
     wanted = _appid(appid)
@@ -238,9 +268,10 @@ def _focus(plugin, data, recent):
             "name": game.get("name") or "暂无公开游戏"}
 
 
-def _hour_rows(plugin, data, recent):
+def hour_rows(plugin, data, recent=None):
     """The recent and favourite games and the three most played as one list, the most played
     first; a game without public hours stands last."""
+    recent = _recent_games(plugin, data) if recent is None else recent
     profile = data.get("profile") or {}
     current = _appid(profile.get("gameid"))
     live_name = "" if current or not profile.get("gameextrainfo") else plugin._display_game_name(
@@ -254,6 +285,7 @@ def _hour_rows(plugin, data, recent):
         rows.append({"appid": appid, "name": name,
                      "fortnight": _game_minutes(data, appid, "playtime_2weeks"),
                      "total": _game_minutes(data, appid, "playtime_forever"),
+                     "last": _game_minutes(data, appid, "rtime_last_played"),
                      "playing": appid == current if current else bool(live_name and name == live_name)})
     return sorted(rows, key=lambda row: -1 if row["total"] is None else _number(row["total"]), reverse=True)
 
@@ -643,12 +675,12 @@ class _Console:
     # --- hours -------------------------------------------------------------------------------
 
     def hours(self, rows):
-        """Every listed game, the most played first: its hours in the last two weeks and in all."""
+        """Every listed game, the most played first, each on its own art."""
         left, right = HOURS_COLUMN
         recent_ids = {_appid(game.get("appid")) for game in self.data.get("recent_games") or []}
         favorites = any(row["appid"] not in recent_ids and not row["playing"] for row in rows)
         self.heading(HOURS_COLUMN, "heading_hours", "最近 / 常玩" if favorites or not rows else "最近游玩")
-        self.text((right, HEADING_Y + 1), "近2周 · 总计", 12, anchor="rm")
+        self.text((right, HEADING_Y + 1), "累计时长", 12, anchor="rm")
         if not rows:
             self.text((left, HOURS_TOP + 18), "没有公开的近期游戏数据", 14)
             self.text((left, HOURS_TOP + 42), "暂无公开的累计游玩记录", 14)
@@ -656,40 +688,109 @@ class _Console:
         most = max(_number(row["total"]) for row in rows) or 1
         # Up to three games stand large; four at the usual size; five to seven closer together.
         pitch = min(88, HOURS_HEIGHT // len(rows))
-        large, tight = pitch >= 80, pitch < 60
-        icon = 54 if large else 28 if tight else 38
-        text_x = left + 26 + max(icon, 38) + 8
         for index, row in enumerate(rows):
-            y, room = HOURS_TOP + index * pitch, right - text_x
-            medal = MEDALS[index] if index < len(MEDALS) and _number(row["total"]) else PLAIN
-            self.text((left + 9, y + 4 + icon / 2), index + 1, 18 if tight else 26 if large else 24,
-                      True, medal, anchor="mm")
-            self.icon(row["appid"], left + 26 + max(0, 38 - icon) // 2, y + 4, icon)
-            total, total_size = _hours(row["total"]), 15 if tight else 24 if large else 20
-            steps = (((1, 16), (1, 15), (2, 14), (2, 12)) if large else
-                     ((1, 14), (1, 13), (1, 12), (2, 12), (2, 11)) if not tight else
-                     ((1, 14), (1, 13), (1, 12), (2, 11), (2, 10)))
-            size, lines = self.fit(row["name"], room, steps, True)
-            two = len(lines) > 1
-            # Where the first name line, the hours line and the bar stand in the row.
-            name_y, line_y, bar_y = ((12, 52, 68) if large else (8 if two else 14, 40 if two else 35, 52) if not tight
-                                     else (6, 29, 36) if two else (9, 25, 34))
-            for number, line in enumerate(lines):
-                self.text((text_x, y + name_y + number * (size + (0 if tight else 2))), line, size, True)
-            self._hours_line(row, text_x, y + line_y, 12 if not tight else 11)
-            self.text((right, y + line_y - (1 if large else 0)), total, total_size, True, anchor="rm")
-            self.bar(text_x, y + bar_y, right, _number(row["total"]) / most, 5 if large else 4 if not tight else 2, medal)
+            self._hours_row(index, row, HOURS_TOP + index * pitch, pitch - (2 if pitch < 60 else 4), most)
 
-    def _hours_line(self, row, x, y, size):
-        """The last two weeks' hours; a green mark and 正在玩 lead them for the game being played."""
-        fortnight = f"近2周 {_hours(row['fortnight'])}"
+    def _hours_row(self, index, row, y, height, most):
+        """A game on its own art: rank, icon and name, what is known of it, and its hours in all,
+        which the bar along the row's foot compares with the most played one's."""
+        left, right = HOURS_COLUMN
+        large, tight = height >= 76, height < 56
+        icon = 46 if large else 28 if tight else 38
+        text_x = left + 26 + max(icon, 38) + 8
+        total, total_size = _hours(row["total"]), 15 if tight else 24 if large else 20
+        facts_right = right - self.width(total, total_size, True) - 8
+        # Art first: everything else stands on it.
+        art_left, art_right = HOURS_ART
+        art = self.plugin._game_background(self.data, row["appid"], (art_right - art_left, height)) if row["appid"] else None
+        if art is not None:
+            under = art.crop((text_x - art_left, 0, art.width, height))
+            self.picture(art, (art_left, y), _strength(under, FRIEND_TEXT_LIGHT, FRIEND_ART_STRENGTH))
+        medal = MEDALS[index] if index < len(MEDALS) and _number(row["total"]) else PLAIN
+        bar = 5 if large else 4 if not tight else 2
+        middle = y + (height - bar) / 2
+        self.text((left + 9, middle), index + 1, 18 if tight else 26 if large else 24, True, medal, anchor="mm", outline=2)
+        self.icon(row["appid"], left + 26 + max(0, 38 - icon) // 2, round(middle - icon / 2), icon)
+
+        steps = (((1, 16), (1, 15), (2, 14), (2, 12)) if large else
+                 ((1, 14), (1, 13), (1, 12), (2, 12), (2, 11)) if not tight else ((1, 14), (1, 13), (1, 12), (2, 11), (2, 10)))
+        size, names = self.fit(row["name"], right - text_x, steps, True)
+        fact_size = 11 if tight else 12
+        # A second name line takes the place of the second line of facts, but in a large row.
+        fact_lines = self._fact_lines(row, fact_size, (facts_right - text_x, right - text_x),
+                                      1 if tight or (len(names) > 1 and not large) else 2)
+        # Two name lines in a close row leave its facts no air but their own.
+        packed = tight and len(names) > 1
+        heights = [size + (0 if packed else 3)] * len(names) + [fact_size + (0 if packed else 2 if tight else 4)] * len(fact_lines)
+        top = y + (height - bar - sum(heights)) / 2
+        for line, line_height in zip(names, heights):
+            self.text((text_x, top + line_height / 2), line, size, True, outline=2)
+            top += line_height
+        hours_y = top + heights[-1] / 2
+        for facts in fact_lines:
+            line_height = heights[-1]
+            x = text_x
+            for symbol, words, bold in facts:
+                x = self._fact(symbol, words, bold, x, top + line_height / 2, fact_size) + FACT_SPACE
+            top += line_height
+        self.text((right, hours_y), total, total_size, True, anchor="rm", outline=2)
+        self.bar(art_left, y + height - bar, art_right, _number(row["total"]) / most, bar, medal)
+
+    def _fact_lines(self, row, size, room, most):
+        """What is known of a listed game, in at most ``most`` lines: when it was played, beside its
+        hours, then the owner's achievements and how many play it now. ``room`` is the first line's
+        width and a further one's. What has no place is left out."""
+        facts = self.data.get("list_facts")
+        facts = facts.get(row["appid"]) if isinstance(facts, dict) else None
+        facts = facts if isinstance(facts, dict) else {}
+        when = []
         if row["playing"]:
+            when.append(("play", "当时在玩" if self.data.get("_cached_source_stale") else "正在玩", True))
+        last = _last_played(row["last"], self.data.get("updated_at"))
+        # An earlier year's day gives way to its month where the line is short or shared.
+        if most == 1 or self.width(f"上次 {last}", size) > room[0]:
+            last = last if last.count("/") < 2 else last.rpartition("/")[0]
+        if row["fortnight"] is not None or not last or row["playing"]:
+            when.append((None, f"近2周 {_short_time(row['fortnight'])}", False))
+        else:
+            when.append((None, f"上次 {last}", False))
+        more = []
+        achievements = facts.get("achievements")
+        if isinstance(achievements, dict) and _number(achievements.get("total")):
+            total = _number(achievements.get("total"))
+            more.append(("badges", f"{min(total, _number(achievements.get('unlocked')))}/{total}", False))
+        # A game that reports no players at all (a purely local one) says nothing by a zero.
+        if _number(facts.get("players")):
+            more.append(("friends", f"{_people(facts['players'])}在玩", False))
+        lines, waiting = [], [when, more]
+        for number in range(most):
+            wanted = waiting[number] if most > 1 else when + more
+            line, x = [], 0
+            for fact in wanted:
+                width = self._fact_width(fact, size)
+                if x + width <= room[number]:
+                    line.append(fact)
+                    x += width + FACT_SPACE
+            # The first line stands even when it is empty: the game's hours are on it.
+            if line or not number:
+                lines.append(line)
+        return lines
+
+    def _fact_width(self, fact, size):
+        symbol, words, bold = fact
+        return (size + 3 if symbol else 0) + self.width(words, size, bold)
+
+    def _fact(self, symbol, words, bold, x, y, size):
+        """One fact behind its small picture; a green mark leads the game being played."""
+        if symbol == "play":
             half = size // 2 - 1
             self.shape((x, y - half, x + 2 * half, y + half), lambda pen, scale: pen.polygon(
                 ((0, 0), (2 * half * scale - 1, half * scale), (0, 2 * half * scale - 1)), fill=GREEN))
-            verb = "当时在玩" if self.data.get("_cached_source_stale") else "正在玩"
-            x = self.text((x + 2 * half + 4, y), verb, size, True) + 6
-        self.text((x, y), fortnight, size)
+        elif symbol:
+            picture = sidebar_asset(symbol, size + 1)
+            if picture is not None:
+                self.paste(picture, (x - 1, y - (size + 1) / 2))
+        return self.text((x + (size + 3 if symbol else 0), y), words, size, bold, outline=2)
 
     # --- friends -----------------------------------------------------------------------------
 
@@ -888,7 +989,7 @@ def render_console(plugin, data, dimensions, theme_context=None):
     console = _Console(plugin, data, palette)
     console.banner(focus)
     console.game(focus)
-    console.hours(_hour_rows(plugin, data, recent))
+    console.hours(hour_rows(plugin, data, recent))
     # Finish the bounded game-art acquisition before optional friend avatars can
     # spend time on the network.  These columns do not overlap.
     console.friends()
