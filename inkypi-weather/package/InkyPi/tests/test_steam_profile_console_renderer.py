@@ -317,8 +317,9 @@ def test_the_profile_background_stands_behind_the_banner_only(plugin, data, monk
 
     assert loaded == ["https://example.test/bg.jpg"]
     top, bottom = image.getpixel((512, 80)), image.getpixel((512, 180))
-    # The picture's yellow, dark enough for white type, runs out toward the banner's foot.
-    assert top[0] > top[2] + 20 and sum(top) / 3 < 60 and sum(bottom) < sum(top)
+    # The picture's yellow, dark enough for white type, stands to the banner's foot and ends there.
+    assert top[0] > top[2] + 20 and sum(top) / 3 < 60 and bottom == top == image.getpixel((512, 185))
+    assert image.getpixel((512, 186)) == plain.getpixel((512, 186)) != top
     below = (190, 187, 800, 480)
     assert ImageChops.difference(image.crop(below), plain.crop(below)).getbbox() is None
 
@@ -442,27 +443,18 @@ def test_an_empty_profile_without_any_art_says_so(plugin, drawn, monkeypatch):
     assert image.mode == "RGB"
 
 
-def test_the_art_runs_into_the_page_without_an_edge(plugin, data, monkeypatch):
+def test_the_art_fills_its_box_to_a_clean_edge(plugin, data, drawn, monkeypatch):
     monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
     monkeypatch.setattr(plugin, "_game_background",
                         lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (235, 235, 225)))
-    image = render_console(plugin, data, (800, 480)).convert("L")
-    # From the art's middle to the next column no step stands out, and nothing is left of it there.
-    row = [image.getpixel((x, 270)) for x in range(120, 312)]
-    assert row[0] > 200 and row[-1] < 20
-    assert max(abs(a - b) for a, b in zip(row, row[1:])) <= 14
-
-
-def test_the_title_is_outlined_over_its_artwork(plugin, data, drawn, monkeypatch):
-    # A bright, busy backdrop is where an unoutlined white title gets lost.
-    monkeypatch.setattr(plugin, "_game_background",
-                        lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (235, 235, 225)))
     image = render_console(plugin, data, (800, 480))
+    left, top, right = console_renderer.GAME_ART
     title, = [line for line in drawn if line.value == "Project Zomboid" and line.size >= 20]
-    left, top, right, bottom = title.box
-    pixels = {colour: count for count, colour in image.crop((left - 2, top - 2, right + 2, bottom + 2)).getcolors(1 << 16)}
-    canvas = console_renderer.game_palette(Image.new("RGB", (96, 31), (235, 235, 225))) or DEFAULT_PALETTE
-    assert title.outline and pixels[WHITE] > 100 and pixels[canvas["canvas"]] > 100
+    column = [y for y in range(200, 480) if image.getpixel((left, y)) == (235, 235, 225)]
+    # Whole from the heading to just above the title, and nothing of it past its sides.
+    assert column == list(range(top, column[-1] + 1)) and title.box[1] - 14 < column[-1] < title.box[1]
+    assert image.crop((left, top, right, column[-1] + 1)).getcolors() == [(right * len(column), (235, 235, 225))]
+    assert image.getpixel((right, top + 5)) == image.getpixel((left, column[-1] + 1)) == DEFAULT_PALETTE["canvas"]
 
 
 # --- hours -----------------------------------------------------------------------------------
@@ -598,8 +590,11 @@ def test_a_friends_words_stay_readable_over_bright_art(plugin, data, drawn, monk
         around = [sum(image.getpixel((x, y))) / 3 for x in range(int(left), int(right), 3)
                   for y in (int(top) - 4, int(bottom) + 3)]
         assert max(around) < 60
-    # ... and past them it stands at nearly its full strength.
-    assert sum(image.getpixel((797, int(lines[0].box[3])))) / 3 > 130
+    # ... and it is the same picture to every edge of its row.
+    ends = {image.getpixel((x, y)) for x in (console_renderer.FRIEND_ART_LEFT, 799)
+            for y in (console_renderer.FRIENDS_TOP, console_renderer.FRIENDS_TOP + console_renderer.FRIEND_PLAYING_H - 1)}
+    assert len(ends) == 1 and 30 < sum(ends.pop()) / 3 < 60
+    assert image.getpixel((799, console_renderer.FRIENDS_TOP - 1)) == image.getpixel((575, 300))
 
 
 def test_a_friends_game_without_art_or_icon_keeps_ring_and_name(plugin, data, drawn, monkeypatch):
