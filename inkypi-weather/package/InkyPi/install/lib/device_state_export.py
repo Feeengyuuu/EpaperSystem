@@ -255,6 +255,8 @@ class Exporter:
                 member.size = info.st_size
             # Raises when a streamed file shrank: its header is already sent, so the whole export fails.
             self.tar.addfile(member, reader)
+            if info.st_size > BUFFERED_BYTES and _identity(info) != _identity(os.fstat(stream.fileno())):
+                record["changed_while_reading"] = True
             record.update(size=member.size, sha256=reader.digest.hexdigest())
         self.records.append(record)
         self.total += member.size

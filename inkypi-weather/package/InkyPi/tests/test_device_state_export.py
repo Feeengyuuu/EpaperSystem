@@ -179,6 +179,26 @@ def test_a_file_changing_during_every_read_is_marked(host, monkeypatch):
     assert index["files"] and all(item["changed_while_reading"] for item in index["files"])
 
 
+def test_a_large_file_written_while_it_is_streamed_is_marked(host, monkeypatch):
+    """A Telegram session or history database over 1 MiB is streamed, not read twice."""
+    path = host.root / (DATA + "/telegram_account/telegram.session")[1:]
+    host.write(DATA + "/telegram_account/telegram.session", b"a" * (2 * export_module.MIB))
+    host.write(DATA + "/history.db", b"b" * (2 * export_module.MIB))
+    read = export_module._HashingReader.read
+
+    def read_while_written(reader, size=-1):
+        if not isinstance(reader.stream, io.BytesIO):
+            info = os.fstat(reader.stream.fileno())
+            if os.path.samestat(info, os.stat(path)):
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
+        return read(reader, size)
+
+    monkeypatch.setattr(export_module._HashingReader, "read", read_while_written)
+    index, _contents, _members, _pauses = collect(PortableFiles(host.root))
+    assert [item["path"] for item in index["files"] if item.get("changed_while_reading")] == [
+        DATA[1:] + "/telegram_account/telegram.session"]
+
+
 def test_helper_takes_no_arguments_and_refuses_a_terminal(monkeypatch):
     with pytest.raises(export_module.ExportError, match="no arguments"):
         export_module.main(["/etc/shadow"])
