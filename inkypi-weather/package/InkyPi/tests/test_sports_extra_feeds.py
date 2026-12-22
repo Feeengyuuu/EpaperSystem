@@ -126,6 +126,27 @@ def test_the_ufc_card_shows_the_fight_night_in_progress_then_the_result_then_the
     assert ufc.build_card([], NOW) is None
 
 
+def test_a_kept_reading_does_not_leave_a_fight_or_a_match_in_play_for_ever(monkeypatch):
+    fights = ufc.parse_scoreboard(UFC)
+    fights["events"][0]["fights"][0]["state"] = "in"
+    boards = {"ATP": tennis.parse_scoreboard(ATP, "ATP")}
+    data = {"ufc": fights, "tennis": boards}
+    state = {}
+    monkeypatch.setattr(extra_feeds, "load", lambda _plugin, _settings, name, *_args, label: (data[name], f"{label} {state['now']}"))
+
+    def shown(name, feed, now):
+        state["now"] = name
+        card, _state = feed.load_card(None, {}, now)
+        return card["status"], [match["state"] for column in tennis.card_columns(card) for match in column["shown"]]
+
+    # The bout under way is of a card whose main event was due at 0:00; the match began at 22:10.
+    midway, over = datetime(2026, 11, 1, 1, 0, tzinfo=timezone.utc), datetime(2026, 11, 1, 5, 0, tzinfo=timezone.utc)
+    assert [shown("STALE", ufc, midway)[0], shown("STALE", ufc, over)[0], shown("LIVE", ufc, over)[0]] == ["LIVE", "NEXT", "LIVE"]
+    midway, over = datetime(2026, 11, 7, 1, 0, tzinfo=timezone.utc), datetime(2026, 11, 7, 5, 0, tzinfo=timezone.utc)
+    assert shown("STALE", tennis, midway)[1] == ["in", "pre", "post"] == shown("LIVE", tennis, over)[1]
+    assert shown("STALE", tennis, over)[1] == ["pre", "post"]
+
+
 def test_a_numbered_ufc_card_takes_the_panel_on_fight_night_over_a_regular_game():
     events = ufc.parse_scoreboard(UFC)["events"]
     fight_day = datetime(2026, 11, 14, 22, 0, tzinfo=timezone.utc)

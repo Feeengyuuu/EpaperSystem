@@ -55,6 +55,15 @@ def read_source_provenance(image):
     return attestation.provenance
 
 
+def carry_source_provenance(source, image):
+    """Bind ``source``'s attestation, if it has one, to ``image`` drawn from it, and return ``image``."""
+
+    attestation = getattr(source, _ATTESTATION_ATTRIBUTE, None)
+    if type(attestation) is _TrustedSourceProvenanceAttestation:
+        setattr(image, _ATTESTATION_ATTRIBUTE, attestation)
+    return image
+
+
 def has_transient_network_failure(image):
     attestation = getattr(image, _ATTESTATION_ATTRIBUTE, None)
     return type(attestation) is _TrustedSourceProvenanceAttestation and attestation.transient_network_failure

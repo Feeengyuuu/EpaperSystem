@@ -1288,6 +1288,7 @@ def test_newspaper_metadata_placeholder_is_local_fallback(monkeypatch):
     image = plugin.generate_image(settings, DeviceConfig())
 
     assert image.info["inkypi_source_provenance"] == "local_fallback"
+    assert image.info["inkypi_skip_cache"] is True
     state = newspaper_bank.read_state(plugin._presentation_state_path())
     fingerprint = state["instance_profiles"]["newspaper-instance"]
     assert state["profiles"][fingerprint]["records"] == []

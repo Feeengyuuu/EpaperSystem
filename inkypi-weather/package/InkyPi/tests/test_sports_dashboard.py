@@ -2,6 +2,7 @@ import hashlib
 import sys
 import types
 import json
+import os
 import urllib.request
 from urllib.parse import urlparse
 from datetime import datetime, timedelta, timezone
@@ -9255,7 +9256,7 @@ def test_isolated_region_render_invokes_only_requested_dashboard_region(
     monkeypatch.setattr(
         plugin,
         "_apply_sports_region_cache",
-        lambda _image, region, _box, provenance: (
+        lambda _image, region, _box, provenance, _now: (
             calls.append(f"cache:{region}") or provenance
         ),
     )
@@ -9310,7 +9311,7 @@ def _render_dashboard_with_source_states(
     monkeypatch.setattr(
         plugin,
         "_apply_sports_region_cache",
-        lambda _image, _region_name, _box, provenance: provenance,
+        lambda _image, _region_name, _box, provenance, _now: provenance,
     )
     if left_provenance is None:
         left_panel = None
@@ -9489,8 +9490,49 @@ def test_forced_composite_refresh_promotes_new_live_panels_alongside_labeled_sta
     assert "inkypi_skip_cache" not in image.info
 
 
+def _region_at(plugin, drawn_at, now, provenance):
+    """What a region shows at ``now``, and its state, when its last good picture is from ``drawn_at``."""
+    box = (0, 0, 120, 80)
+    plugin._apply_sports_region_cache(
+        Image.new("RGB", (120, 80), (18, 140, 70)), "football", box, SourceProvenance.LIVE, drawn_at)
+    stamp = drawn_at.timestamp()
+    os.utime(plugin._sports_region_cache_path("football", box), (stamp, stamp))
+    drawn = Image.new("RGB", (120, 80), (180, 30, 30))
+    state = plugin._apply_sports_region_cache(drawn, "football", box, provenance, now)
+    return drawn.getpixel((20, 20)), state
+
+
+@pytest.mark.parametrize("state", ["PANDASCORE STALE LIMIT", "PANDASCORE STALE NO KEY", "PANDASCORE STALE PARTIAL AUTH"])
+def test_a_panel_of_kept_data_is_no_placeholder_whatever_blocks_its_source(state):
+    assert SportsDashboard._sports_source_state_provenance(state) is SourceProvenance.STALE_CACHE
+    assert SportsDashboard._sports_source_state_provenance(state.replace("STALE ", "")) is SourceProvenance.LOCAL_FALLBACK
+
+
+def test_a_region_drawn_from_kept_data_is_not_covered_by_its_old_picture(monkeypatch, tmp_path):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    now = datetime(2026, 12, 22, 20, 0, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+    assert _region_at(_plugin(), now - timedelta(minutes=15), now, SourceProvenance.STALE_CACHE) == (
+        (180, 30, 30), SourceProvenance.STALE_CACHE)
+
+
+@pytest.mark.parametrize("hour, minutes_ago, stands_in", [
+    (20, 30, True), (20, 90, False), (20, 24 * 60, False), (0, 30, False)])
+def test_an_old_region_picture_stands_in_for_a_placeholder_only_within_the_hour_and_the_day(
+        monkeypatch, tmp_path, hour, minutes_ago, stands_in):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    now = datetime(2026, 12, 22, hour, 10, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+    shown = _region_at(_plugin(), now - timedelta(minutes=minutes_ago), now, SourceProvenance.LOCAL_FALLBACK)
+
+    assert shown == (((18, 140, 70), SourceProvenance.STALE_CACHE) if stands_in else
+                     ((180, 30, 30), SourceProvenance.LOCAL_FALLBACK))
+
+
 def test_sports_regions_restore_only_the_failed_region_from_its_last_success(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    # Noon of the running day, so that the test's own run cannot cross a midnight.
+    now = datetime.now(timezone(timedelta(hours=12 - datetime.now(timezone.utc).hour)))
     plugin = _plugin()
     box = (0, 0, 120, 80)
 
@@ -9501,6 +9543,7 @@ def test_sports_regions_restore_only_the_failed_region_from_its_last_success(mon
         "football",
         box,
         SourceProvenance.LIVE,
+        now,
     ) is SourceProvenance.LIVE
 
     second = Image.new("RGB", (240, 80), "white")
@@ -9510,6 +9553,7 @@ def test_sports_regions_restore_only_the_failed_region_from_its_last_success(mon
         "football",
         box,
         SourceProvenance.LOCAL_FALLBACK,
+        now,
     )
 
     assert effective is SourceProvenance.STALE_CACHE

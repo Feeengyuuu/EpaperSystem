@@ -167,14 +167,15 @@ def _window(event):
     return start, main or start
 
 
-def build_card(events, now):
+def build_card(events, now, *, fresh=True):
     """The card in progress (LIVE), else the one finished within RECENT_WINDOW (RECENT), else the
-    next one (NEXT); None without any."""
+    next one (NEXT); None without any. A kept reading (not ``fresh``) never says that a card ended:
+    past LIVE_WINDOW it is no longer in progress."""
     now = now.astimezone(timezone.utc)
     timed = [(event, *_window(event)) for event in events or [] if _window(event)[0]]
     for event, start, main in timed:
         done = all(fight["state"] == "post" for fight in event["fights"])
-        if any(fight["state"] == "in" for fight in event["fights"]) or (start <= now <= main + LIVE_WINDOW and not done):
+        if (fresh and any(fight["state"] == "in" for fight in event["fights"])) or (start <= now <= main + LIVE_WINDOW and not done):
             return _card("LIVE", event, timed, now)
     finished = [(event, main) for event, _start, main in timed
                 if all(fight["state"] == "post" for fight in event["fights"]) and timedelta(0) <= now - (main + CARD_LENGTH) <= RECENT_WINDOW]
@@ -215,4 +216,4 @@ def load_card(plugin, settings, now):
         return parse_scoreboard(response.data)
 
     data, state = extra_feeds.load(plugin, settings, "ufc", VERSION, fetch, ttl_seconds(now), now, label="ESPN UFC")
-    return build_card(data.get("events") or [], now), state
+    return build_card(data.get("events") or [], now, fresh=not state.endswith("STALE")), state

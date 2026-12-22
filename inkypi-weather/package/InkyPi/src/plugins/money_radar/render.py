@@ -4,8 +4,11 @@ yield curve (or the panel whose turn it is), the mood of the market and the owne
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from PIL import Image
 
+from plugins.base_plugin.source_book import parse_utc
 from utils.ledger_page import FIGURE, LedgerCanvas, is_night
 from utils.local_wordmark import load_source_logo, paste_header_logo_row, paste_local_wordmark, source_logo_width
 
@@ -28,6 +31,8 @@ SHARED_SOURCE_LOGOS = frozenset({"sec", "yahoo_finance", "nasdaq"})
 # wordmark white on dark grounds); the seals and emblems keep their printed colours.
 SOURCE_LOGO_INKED = {"fred": False, "coingecko": False, "nasdaq": False, "yahoo_finance": True}
 WEEKDAYS = "一二三四五六日"
+# Prices are read every half hour; past this age the header says when they were.
+QUOTES_AGED = timedelta(minutes=90)
 
 
 def _source_logos(canvas, left, right, earnings_source=None):
@@ -50,13 +55,29 @@ def _source_logos(canvas, left, right, earnings_source=None):
     return paste_header_logo_row(canvas.image, row, left, right, 28, SOURCE_LOGO_GAP, snap=False)
 
 
+def quotes_note(payload, now):
+    """When the older of the market and coin prices was read ("行情截至 08:01"), once that is a while ago."""
+    read = [stamp for stamp in (parse_utc((payload.get(name) or {}).get("fetched_at")) for name in ("markets", "crypto"))
+            if stamp is not None]
+    if not read or now - min(read) <= QUOTES_AGED:
+        return ""
+    oldest = min(read).astimezone(now.tzinfo)
+    return f"行情截至 {oldest:{'%H:%M' if oldest.date() == now.date() else '%m.%d %H:%M'}}"
+
+
 def _header(canvas, payload, now):
     # The night artwork lightens the navy outline and radar ring so they survive a dark ground.
     wordmark = ASSETS / ("title_wordmark_night.png" if canvas.night else "title_wordmark.png")
     pasted = paste_local_wordmark(canvas.image, wordmark, (12, 2, 206, 51), align="left")
     title_right = pasted[2] if pasted else 16 + canvas.write(16, 27, "资金雷达", 30)
-    date_left = 788 - canvas.write(788, 27, f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, FIGURE, align="right")
-    earnings_source = ((payload.get("earnings") or {}).get("data") or {}).get("source")
+    note = quotes_note(payload, now)
+    clock = f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}"
+    width = canvas.write(788, 19 if note else 27, clock, 16, FIGURE, align="right")
+    if note:
+        width = max(width, canvas.write(788, 39, note, 12, align="right"))
+    date_left = 788 - width
+    earnings = payload.get("earnings") or {}
+    earnings_source = (earnings.get("data") or {}).get("source") or earnings.get("source")
     canvas.image.info["source_logos"] = _source_logos(canvas, title_right + 16, date_left - 16, earnings_source)
     canvas.across(12, 788, 52, "ink", 2)
 

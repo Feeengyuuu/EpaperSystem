@@ -338,6 +338,21 @@ def test_corrupt_calendar_does_not_overwrite_last_good_aggregate(monkeypatch, tm
     assert plugin._read_json_file(plugin._nba_scoreboard_cache_path())["scoreboard"] == good
 
 
+@pytest.mark.parametrize("source_state, hours_ago, in_play", [
+    ("ESPN STALE", 1, True), ("ESPN STALE", 5, False), ("ESPN LIVE", 5, True)])
+def test_a_game_in_a_kept_reading_is_not_in_play_past_its_length(monkeypatch, source_state, hours_ago, in_play):
+    now = datetime.now(timezone.utc)
+    plugin = SportsDashboard({"id": "sports_dashboard"})
+    games = {"events": [match("1", (now - timedelta(hours=hours_ago)).isoformat(), "in"),
+                        match("2", (now + timedelta(hours=6)).isoformat(), "pre")]}
+    monkeypatch.setattr(plugin, "_load_nba_scoreboard", lambda *_args: (games, source_state, None))
+
+    selected = plugin._select_nba_events(plugin._load_nba_events({}, timezone.utc)[0], now)
+
+    assert [event["event_id"] for event in selected["live"]] == (["1"] if in_play else [])
+    assert selected["main"]["event_id"] == ("1" if in_play else "2")
+
+
 def test_request_accounting_uses_transport_without_hidden_adapter_retries(monkeypatch, tmp_path):
     now = datetime(2026, 10, 20, 23, 30, tzinfo=timezone.utc)
     shared = ESPN({})

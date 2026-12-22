@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from PIL import Image, ImageDraw
 
+from plugins.base_plugin.render_provenance import carry_source_provenance
+
 
 MIN_MEDIA_DIMENSION = 18
 MEDIA_INSET = 8
@@ -40,7 +42,7 @@ def apply_media_theme_chrome(image, plugin_id, theme, dimensions):
         width=2,
     )
     canvas.info.update(source_info)
-    return canvas
+    return carry_source_provenance(image, canvas)
 
 
 def _validate_dimensions(plugin_id, dimensions):

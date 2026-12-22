@@ -602,6 +602,20 @@ def test_gcd_forced_empty_provider_is_attested_local_fallback(tmp_path, monkeypa
     assert read_source_provenance(image) is SourceProvenance.LOCAL_FALLBACK
 
 
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_gcd_placeholder_is_never_saved_nor_counted_as_a_refresh(tmp_path, monkeypatch, mode):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    plugin.config["_manifest"] = SimpleNamespace(theme=SimpleNamespace(presentation="media"))
+    monkeypatch.setattr(plugin, "_candidate_pool", lambda *_args, **_kwargs: [])
+    theme = {"mode": mode, "requested_mode": "auto",
+             "palette": {"background": (0, 0, 0), "accent": (9, 99, 200), "ink": (255, 255, 255)}}
+
+    image = plugin.render_themed_image(_bound_settings(), DeviceConfig(), resolved_theme_context=theme)
+
+    assert image.info["inkypi_skip_cache"] is True
+    assert read_source_provenance(image) is SourceProvenance.LOCAL_FALLBACK
+
+
 def test_gcd_warm_presentation_never_calls_gcd_comicvine_or_cover_http(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path, monkeypatch)
     settings = _bound_settings()
