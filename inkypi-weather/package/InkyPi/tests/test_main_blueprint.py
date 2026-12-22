@@ -102,6 +102,11 @@ def test_current_image_uses_manifest_path_and_standard_conditional_get(
     assert conditional.status_code == 304
     assert conditional.data == b""
 
+    # The brief reader's publisher reports panel progress from this header.
+    head = client.head("/api/current_image")
+    assert head.status_code == 200
+    assert head.headers["Last-Modified"] == "Fri, 10 Jul 2026 12:00:00 GMT"
+
 
 def test_current_image_returns_404_without_committed_manifest(tmp_path, monkeypatch):
     monkeypatch.setenv("INKYPI_DEV_ROOT", str(tmp_path / "src"))

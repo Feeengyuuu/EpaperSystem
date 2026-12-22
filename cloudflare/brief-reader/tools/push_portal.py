@@ -534,6 +534,93 @@ def _signed_headers(
     }
 
 
+def _signed_put(
+    client,
+    origin: str,
+    path: str,
+    content_type: str,
+    body: bytes,
+    *,
+    key: bytes,
+    clock: Callable[[], float],
+    nonce_factory: Callable[[], str],
+    timeout: float,
+) -> None:
+    try:
+        clock_value = clock()
+        if (
+            isinstance(clock_value, bool)
+            or not isinstance(clock_value, (int, float))
+            or not math.isfinite(clock_value)
+        ):
+            raise ValueError
+        timestamp = str(int(clock_value))
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ConfigurationError("clock did not provide a valid Unix timestamp") from exc
+    try:
+        nonce = nonce_factory()
+    except Exception as exc:
+        raise ConfigurationError("nonce generation failed") from exc
+    if not isinstance(nonce, str) or _NONCE.fullmatch(nonce) is None:
+        raise ConfigurationError("nonce generator must return 32 lowercase hexadecimal characters")
+    headers = _signed_headers(
+        "PUT",
+        path,
+        content_type,
+        body,
+        key=key,
+        timestamp=timestamp,
+        nonce=nonce,
+    )
+    try:
+        status = client.put(origin + path, headers=headers, body=body, timeout=float(timeout))
+    except (OSError, urllib.error.URLError) as exc:
+        raise UploadError(f"network upload failed for {path}") from exc
+    if type(status) is not int or not 200 <= status < 300:
+        raise UploadError(f"upload was rejected for {path} with HTTP {status}")
+
+
+def _publish_key() -> bytes:
+    key_text = os.environ.get("EPAPER_PUBLISH_KEY")
+    if not key_text:
+        raise ConfigurationError("EPAPER_PUBLISH_KEY is required")
+    return key_text.encode("utf-8")
+
+
+def push_heartbeat(
+    endpoint: str,
+    *,
+    panel_committed_at: str,
+    portal_current: bool,
+    transport=None,
+    clock: Callable[[], float] = time.time,
+    nonce_factory: Callable[[], str] = lambda: secrets.token_hex(16),
+    timeout: float = 10.0,
+) -> None:
+    """Tell the portal when the panel last turned a page. Carries no page data."""
+
+    body = json.dumps(
+        {
+            "schemaVersion": 1,
+            "panelCommittedAt": panel_committed_at,
+            "portalCurrent": portal_current,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    _signed_put(
+        transport or _UrllibTransport(),
+        _endpoint_origin(endpoint),
+        "/api/v1/heartbeat",
+        "application/json",
+        body,
+        key=_publish_key(),
+        clock=clock,
+        nonce_factory=nonce_factory,
+        timeout=timeout,
+    )
+
+
 def push_release(
     bundle: str | Path,
     endpoint: str,
@@ -549,45 +636,21 @@ def push_release(
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise ConfigurationError("timeout must be a positive finite number")
     assets, manifest_body = _read_bundle(Path(bundle))
-    key_text = os.environ.get("EPAPER_PUBLISH_KEY")
-    if not key_text:
-        raise ConfigurationError("EPAPER_PUBLISH_KEY is required")
-    key = key_text.encode("utf-8")
+    key = _publish_key()
     client = transport or _UrllibTransport()
 
     def upload(path: str, content_type: str, body: bytes) -> None:
-        try:
-            clock_value = clock()
-            if (
-                isinstance(clock_value, bool)
-                or not isinstance(clock_value, (int, float))
-                or not math.isfinite(clock_value)
-            ):
-                raise ValueError
-            timestamp = str(int(clock_value))
-        except (OverflowError, TypeError, ValueError) as exc:
-            raise ConfigurationError("clock did not provide a valid Unix timestamp") from exc
-        try:
-            nonce = nonce_factory()
-        except Exception as exc:
-            raise ConfigurationError("nonce generation failed") from exc
-        if not isinstance(nonce, str) or _NONCE.fullmatch(nonce) is None:
-            raise ConfigurationError("nonce generator must return 32 lowercase hexadecimal characters")
-        headers = _signed_headers(
-            "PUT",
+        _signed_put(
+            client,
+            origin,
             path,
             content_type,
             body,
             key=key,
-            timestamp=timestamp,
-            nonce=nonce,
+            clock=clock,
+            nonce_factory=nonce_factory,
+            timeout=timeout,
         )
-        try:
-            status = client.put(origin + path, headers=headers, body=body, timeout=float(timeout))
-        except (OSError, urllib.error.URLError) as exc:
-            raise UploadError(f"network upload failed for {path}") from exc
-        if type(status) is not int or not 200 <= status < 300:
-            raise UploadError(f"upload was rejected for {path} with HTTP {status}")
 
     for asset in assets:
         upload(f"/api/v1/assets/{asset.asset_id}", "image/png", asset.body)

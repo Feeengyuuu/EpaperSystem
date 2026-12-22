@@ -216,6 +216,37 @@ class PushPortalTests(unittest.TestCase):
         self.assertEqual(manifest_headers["X-Epaper-Content-SHA256"], manifest_id)
         self.assertEqual(manifest_headers["X-Epaper-Nonce"], "1" * 32)
 
+    def test_heartbeat_is_a_signed_put_that_carries_only_the_panel_time(self) -> None:
+        transport = _RecordingTransport()
+        with mock.patch.dict(os.environ, {"EPAPER_PUBLISH_KEY": "heartbeat-key"}, clear=True):
+            push_portal.push_heartbeat(
+                "https://portal.example",
+                panel_committed_at="2026-08-03T03:28:07.000Z",
+                portal_current=True,
+                transport=transport,
+                clock=lambda: 1_785_000_000,
+                nonce_factory=lambda: "a" * 32,
+            )
+
+        (request,) = transport.requests
+        self.assertEqual(request["url"], "https://portal.example/api/v1/heartbeat")
+        self.assertEqual(
+            json.loads(request["body"]),
+            {"schemaVersion": 1, "panelCommittedAt": "2026-08-03T03:28:07.000Z", "portalCurrent": True},
+        )
+        self.assertEqual(
+            request["headers"],
+            push_portal._signed_headers(
+                "PUT",
+                "/api/v1/heartbeat",
+                "application/json",
+                request["body"],
+                key=b"heartbeat-key",
+                timestamp="1785000000",
+                nonce="a" * 32,
+            ),
+        )
+
     def test_each_put_uses_a_fresh_timestamp_for_its_signature(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             bundle = Path(temporary) / "release"

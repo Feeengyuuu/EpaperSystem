@@ -881,6 +881,72 @@ class SyncDevicePortalTests(unittest.TestCase):
         self.assertNotIn(secret, stderr.getvalue())
         self.assertNotIn(TEST_KEY, stderr.getvalue())
 
+    def _heartbeat_opener(self, last_modified: str | None, requests: list):
+        class _HeadOpener:
+            def open(self, request, timeout):
+                requests.append((request.get_method(), request.full_url))
+                headers = {} if last_modified is None else {"Last-Modified": last_modified}
+                return _Response(b"", request.full_url, "image/png", headers=headers)
+
+        return _HeadOpener()
+
+    def test_heartbeat_reports_the_panels_commit_time_from_the_device(self) -> None:
+        requests: list = []
+        push = mock.Mock()
+        delivered = sync_device_portal.send_panel_heartbeat(
+            endpoint="https://portal.example",
+            device_url=DEVICE_ORIGIN,
+            portal_current=False,
+            opener=self._heartbeat_opener("Mon, 03 Aug 2026 03:28:07 GMT", requests),
+            push=push,
+        )
+
+        self.assertTrue(delivered)
+        self.assertEqual(requests, [("HEAD", f"{DEVICE_ORIGIN}/api/current_image")])
+        push.assert_called_once_with(
+            "https://portal.example",
+            panel_committed_at="2026-08-03T03:28:07.000Z",
+            portal_current=False,
+        )
+
+    def test_heartbeat_without_a_known_commit_time_or_portal_support_is_harmless(self) -> None:
+        for last_modified in (None, "not a date"):
+            push = mock.Mock()
+            self.assertFalse(
+                sync_device_portal.send_panel_heartbeat(
+                    endpoint="https://portal.example",
+                    device_url=DEVICE_ORIGIN,
+                    portal_current=True,
+                    opener=self._heartbeat_opener(last_modified, []),
+                    push=push,
+                )
+            )
+            push.assert_not_called()
+        self.assertFalse(
+            sync_device_portal.send_panel_heartbeat(
+                endpoint="https://portal.example",
+                device_url=DEVICE_ORIGIN,
+                portal_current=True,
+                opener=self._heartbeat_opener("Mon, 03 Aug 2026 03:28:07 GMT", []),
+                push=mock.Mock(side_effect=push_portal.UploadError("HTTP 404")),
+            )
+        )
+
+    def test_cli_sends_a_heartbeat_for_every_outcome_without_changing_the_exit_code(self) -> None:
+        arguments = ["--endpoint", "https://portal.example", "--state-dir", "unused"]
+        unchanged = sync_device_portal.SyncReport("unchanged", 1, "f", 1, "e")
+        refused = sync_device_portal.SyncPortalError("capture_invalid", "refused")
+        for outcome, exit_code, portal_current in ((unchanged, 0, True), (refused, 2, False)):
+            sync = mock.Mock(side_effect=[outcome])
+            with (
+                mock.patch.object(sync_device_portal, "sync_device_portal", sync),
+                mock.patch.object(sync_device_portal, "send_panel_heartbeat", return_value=False) as heartbeat,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(sync_device_portal.main(arguments), exit_code)
+            self.assertEqual(heartbeat.call_args.kwargs["portal_current"], portal_current)
+
     def test_event_watcher_uses_kernel_file_events_and_never_probes_current_png(self) -> None:
         watcher = Path(__file__).with_name("watch_device_portal.sh").read_text(encoding="ascii")
 

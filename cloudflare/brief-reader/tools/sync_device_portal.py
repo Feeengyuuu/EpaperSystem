@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import hashlib
 import json
@@ -792,6 +793,48 @@ def sync_device_portal(
         lock.release()
 
 
+def _panel_committed_at(base: str, opener) -> str | None:
+    """When the panel last took a page: the display manifest's commit time.
+
+    The device already serves it as ``Last-Modified`` of the current image, and
+    only a finished display commit moves it, so it proves that the panel (not
+    just this publisher) is alive. HEAD keeps the picture itself unread.
+    """
+    request = Request(
+        f"{base}/api/current_image",
+        headers={"Accept": "image/png", "User-Agent": "InkyPi-Cloud-Sync/1.0"},
+        method="HEAD",
+    )
+    try:
+        with opener.open(request, timeout=15) as response:
+            if _origin(response.geturl()) != _origin(base):
+                return None
+            value = response.headers.get("Last-Modified")
+        return _utc_timestamp(parsedate_to_datetime(value))
+    except (HTTPError, URLError, OSError, TimeoutError, TypeError, ValueError, SyncPortalError):
+        return None
+
+
+def send_panel_heartbeat(
+    *,
+    endpoint: str,
+    device_url: str,
+    portal_current: bool,
+    opener=None,
+    push: Callable[..., None] = push_portal.push_heartbeat,
+) -> bool:
+    """Report panel progress to the portal. Best effort: never fails a publication."""
+
+    committed_at = _panel_committed_at(_base_url(device_url), opener or build_opener(_NoRedirectHandler()))
+    if committed_at is None:
+        return False
+    try:
+        push(endpoint, panel_committed_at=committed_at, portal_current=portal_current)
+    except (push_portal.PushPortalError, OSError, URLError, TimeoutError):
+        return False
+    return True
+
+
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Publish the web-safe active InkyPi items from existing cached 800x480 PNG files."
@@ -806,6 +849,15 @@ def _argument_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = _argument_parser().parse_args(argv)
+
+    def heartbeat(*, portal_current: bool) -> None:
+        if not send_panel_heartbeat(
+            endpoint=arguments.endpoint,
+            device_url=arguments.device_url,
+            portal_current=portal_current,
+        ):
+            print("sync_device_portal: panel heartbeat was not delivered", file=sys.stderr)
+
     try:
         report = sync_device_portal(
             endpoint=arguments.endpoint,
@@ -816,6 +868,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except SyncPortalError as exc:
         print(f"sync_device_portal: {exc.code}: {str(exc)[:160]}", file=sys.stderr)
+        # The panel may well be turning pages while the publication is refused.
+        if exc.code != "configuration_invalid":
+            heartbeat(portal_current=False)
         return 2
     if report.outcome == "published":
         print(f"Published {report.item_count} cached frame(s) as edition {report.edition_id}.")
@@ -824,6 +879,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print("Synchronization already running; skipped.")
         return 3
+    # Sent for an unchanged playlist too, which publishes nothing else.
+    heartbeat(portal_current=True)
     return 0
 
 
