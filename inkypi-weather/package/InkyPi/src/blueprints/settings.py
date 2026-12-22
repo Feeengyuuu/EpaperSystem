@@ -3,8 +3,10 @@ from utils import privileged_actions
 from utils.time_utils import calculate_seconds
 from datetime import datetime, timedelta
 import pytz
+from itertools import chain
 import logging
-import io
+import os
+from pathlib import Path
 
 # Try to import cysystemd for journal reading (Linux only)
 try:
@@ -100,56 +102,106 @@ def shutdown():
         }), 503
     return jsonify({"success": True})
 
+LOG_HOURS_DEFAULT = 2
+LOG_HOURS_MAX = 48
+LOG_CHUNK_CHARS = 32 * 1024
+JOURNAL_ROOTS = (Path("/var/log/journal"), Path("/run/log/journal"))
+
+
+def _requested_log_hours():
+    try:
+        hours = int(request.args.get("hours", LOG_HOURS_DEFAULT))
+    except ValueError:
+        hours = LOG_HOURS_DEFAULT
+    return max(1, min(LOG_HOURS_MAX, hours))
+
+
+def _journal_access_denied():
+    """Whether journal files exist and this account can read none of them.
+
+    systemd opens an unreadable journal without an error and returns no entries,
+    so an empty result alone does not say why it is empty.
+    """
+    files = [path for root in JOURNAL_ROOTS for path in root.glob("*/system.journal")]
+    return bool(files) and not any(os.access(path, os.R_OK) for path in files)
+
+
+def _format_log_record(record):
+    """One line in the style of journalctl's default output."""
+    try:
+        ts = datetime.fromtimestamp(record.get_realtime_usec() / 1_000_000)
+        formatted_ts = ts.strftime("%b %d %H:%M:%S")
+    except Exception:
+        formatted_ts = "??? ?? ??:??:??"
+    data = record.data
+    hostname = data.get("_HOSTNAME", "unknown-host")
+    identifier = data.get("SYSLOG_IDENTIFIER") or data.get("_COMM", "?")
+    pid = data.get("_PID", "?")
+    msg = data.get("MESSAGE", "").rstrip()
+    return f"{formatted_ts} {hostname} {identifier}[{pid}]: {msg}\n"
+
+
+def _log_chunks(records):
+    """Join formatted lines into bounded chunks; the whole log is never held in memory."""
+    lines, size = [], 0
+    try:
+        for record in records:
+            line = _format_log_record(record)
+            lines.append(line)
+            size += len(line)
+            if size >= LOG_CHUNK_CHARS:
+                yield "".join(lines)
+                lines, size = [], 0
+    except Exception as error:
+        # The 200 status is already sent, so the file itself has to say it is incomplete.
+        logger.exception("Reading the service log stopped early")
+        lines.append(f"[log truncated: {type(error).__name__}]\n")
+    if lines:
+        yield "".join(lines)
+
+
+def _log_message(text, status):
+    return Response(text + "\n", status=status, mimetype="text/plain")
+
+
 @settings_bp.route('/download-logs')
 def download_logs():
-    try:
-        buffer = io.StringIO()
-        
-        # Get 'hours' from query parameters, default to 2 if not provided or invalid
-        hours_str = request.args.get('hours', '2')
-        try:
-            hours = int(hours_str)
-        except ValueError:
-            hours = 2
-        since = datetime.now() - timedelta(hours=hours)
-
-        if not JOURNAL_AVAILABLE:
-            # Return a message when running in development mode without systemd
-            buffer.write(f"Log download not available in development mode (cysystemd not installed).\n")
-            buffer.write(f"Logs would normally show InkyPi service logs from the last {hours} hours.\n")
-            buffer.write(f"\nTo see Flask development logs, check your terminal output.\n")
-        else:
-            reader = JournalReader()
-            reader.open(JournalOpenMode.SYSTEM)
-            reader.add_filter(Rule("_SYSTEMD_UNIT", "inkypi.service"))
-            reader.seek_realtime_usec(int(since.timestamp() * 1_000_000))
-
-            for record in reader:
-                try:
-                    ts = datetime.fromtimestamp(record.get_realtime_usec() / 1_000_000)
-                    formatted_ts = ts.strftime("%b %d %H:%M:%S")
-                except Exception:
-                    formatted_ts = "??? ?? ??:??:??"
-
-                data = record.data
-                hostname = data.get("_HOSTNAME", "unknown-host")
-                identifier = data.get("SYSLOG_IDENTIFIER") or data.get("_COMM", "?")
-                pid = data.get("_PID", "?")
-                msg = data.get("MESSAGE", "").rstrip()
-
-                # Format the log entry similar to the journalctl default output
-                buffer.write(f"{formatted_ts} {hostname} {identifier}[{pid}]: {msg}\n")
-
-        buffer.seek(0)
-        # Add date and time to the filename
-        now_str = datetime.now().strftime("%Y%m%d-%H%M%S")
-        filename = f"inkypi_{now_str}.log"
-        return Response(
-            buffer.read(),
-            mimetype="text/plain",
-            headers={"Content-Disposition": f"attachment; filename={filename}"}
+    """Stream the service log as a file. The request guard requires a login."""
+    hours = _requested_log_hours()
+    if not JOURNAL_AVAILABLE:
+        return _log_message(
+            "Log download not available in development mode (cysystemd not installed).\n"
+            f"Logs would normally show InkyPi service logs from the last {hours} hours.\n\n"
+            "To see Flask development logs, check your terminal output.",
+            200,
         )
 
-    except Exception as e:
-        logger.error(f"Error reading logs: {e}")
-        return Response(f"Error reading logs: {e}", status=500, mimetype="text/plain")
+    try:
+        since = datetime.now() - timedelta(hours=hours)
+        reader = JournalReader()
+        reader.open(JournalOpenMode.SYSTEM)
+        reader.add_filter(Rule("_SYSTEMD_UNIT", "inkypi.service"))
+        reader.seek_realtime_usec(int(since.timestamp() * 1_000_000))
+        records = iter(reader)
+        first = next(records, None)
+    except Exception as error:
+        logger.exception("Could not open the service log")
+        return _log_message(f"Could not read the service log: {error}", 500)
+
+    if first is None:
+        if _journal_access_denied():
+            return _log_message(
+                "The InkyPi service account is not allowed to read the system journal, "
+                "so the log cannot be downloaded here.\n"
+                "Read it over SSH as root instead:\n"
+                f"  journalctl -u inkypi --since '{hours} hours ago' --no-pager",
+                503,
+            )
+        return _log_message(f"No InkyPi log entries in the last {hours} hours.", 404)
+
+    filename = f"inkypi_{datetime.now().strftime('%Y%m%d-%H%M%S')}.log"
+    return Response(
+        _log_chunks(chain((first,), records)),
+        mimetype="text/plain",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
