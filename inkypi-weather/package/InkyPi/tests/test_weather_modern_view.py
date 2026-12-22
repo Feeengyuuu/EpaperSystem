@@ -442,3 +442,63 @@ def test_daily_peaks_show_on_the_uv_wind_and_week_cards():
     # Without the daily figures the cards look as before.
     plain = build_view(_params(now), now)
     assert plain["uv"]["peak"] == "" and plain["wind"]["gust"] == "" and plain["week_rain"] is False
+
+
+def _openweather(now, *, high, low, current, condition=None):
+    stamp = int(now.timestamp())
+    condition = condition or {"id": 804, "icon": "04d"}
+    day = {"dt": stamp, "sunrise": stamp - 7 * 3600, "sunset": stamp + 3 * 3600, "moon_phase": 0.4,
+           "temp": {"min": low, "max": high}, "weather": [{"icon": "04d"}]}
+    return {"current": {"dt": stamp, "temp": current, "feels_like": current, "weather": [condition]},
+            "daily": [dict(day, dt=stamp + index * 86400) for index in range(3)],
+            "hourly": [{"dt": stamp + index * 3600, "temp": current - index * 0.1, "pop": 0, "weather": [{"icon": "04d"}]}
+                       for index in range(24)]}
+
+
+def test_every_temperature_on_the_page_is_rounded_the_same_way():
+    now = LA.localize(datetime(2026, 12, 22, 14, 0))
+    plugin = Weather({"id": "weather"})
+    params = plugin.parse_weather_data(_openweather(now, high=18.8, low=-0.8, current=18.7), {}, LA, "metric", "24h", 37.5)
+    view = build_view(params, now)
+
+    assert params["current_temperature"] == "19"
+    assert (view["high"], view["low"]) == (19, -1)
+    assert (view["week"][0]["high"], view["week"][0]["low"]) == (19, -1)
+    assert view["hourly"]["points"][0]["temperature"] == 19
+
+    hours = [f"2026-12-22T{hour:02d}:00" for hour in range(24)]
+    plugin._now = lambda tz: now
+    hourly = plugin.parse_open_meteo_hourly({"time": hours, "temperature_2m": [18.7] * 24}, "metric", LA, "24h", [], [])
+    daily = plugin.parse_open_meteo_forecast(
+        {"time": ["2026-12-22"], "temperature_2m_max": [18.8], "temperature_2m_min": [-0.8]}, "metric", LA, 1, 37.5)
+    assert hourly[0]["temperature"] == 19 and (daily[0]["high"], daily[0]["low"]) == (19, -1)
+
+
+def test_smoke_is_called_smoke_and_bad_air_is_said_before_poor_sight():
+    now = LA.localize(datetime(2026, 12, 22, 14, 0))
+    smoke = Weather({"id": "weather"}).parse_weather_data(
+        _openweather(now, high=18, low=7, current=18, condition={"id": 711, "icon": "50d"}), {}, LA, "metric", "24h", 37.5)
+
+    def view(level, condition_id):
+        params = dict(_params(now, icon="50d", aqi_level=level), condition_id=condition_id)
+        return build_view(params, now)
+
+    assert smoke["condition_id"] == 711
+    assert (view(4, 711)["condition"], view(4, 711)["mascot"]["line"]) == ("烟", "空气不好，少开窗")
+    assert view(4, 741)["mascot"]["line"] == "空气不好，少开窗"
+    assert (view(0, 741)["condition"], view(0, 741)["mascot"]["line"]) == ("雾", "雾大，开车慢一点")
+    assert view(0, 721)["condition"] == "霾" and "雾" not in view(0, 721)["mascot"]["line"]
+    # Open-Meteo's fog comes without an id.
+    assert view(0, None)["condition"] == "雾"
+
+
+def test_a_slight_chance_of_rain_is_not_called_dry():
+    now = LA.localize(datetime(2026, 12, 22, 12, 0))
+
+    def rain_part(chance):
+        return build_view(_params(now, rain=chance), now)["summary"][-1]
+
+    assert rain_part(0.38) == {"icon": "rain", "text": "最高 38%"}
+    assert rain_part(0.2) == {"icon": "rain", "text": "最高 20%"}
+    assert rain_part(0.19) == {"icon": "umbrella-off", "text": "24 小时无雨"}
+    assert "起 40%" in " ".join(part["text"] for part in build_view(_params(now, rain=0.4), now)["summary"])

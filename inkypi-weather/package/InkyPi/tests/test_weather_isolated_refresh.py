@@ -16,6 +16,7 @@ from plugins.base_plugin.render_provenance import (
 )
 from plugins.weather.isolated_refresh import (
     WEATHER_TASK_NAME,
+    _isolated_settings,
     generate_weather_task,
     render_weather_isolated,
 )
@@ -737,3 +738,8 @@ def test_weather_worker_encodes_only_allowlisted_resource_deferral_metadata(
         "worker_oom_score_adj": 800,
     }
     assert not job_root.exists()
+
+
+def test_the_chosen_layout_reaches_the_worker():
+    settings = {"layoutStyle": "classic", "units": "metric", "bottomMargin": "5"}
+    assert _isolated_settings(settings) == {"layoutStyle": "classic", "units": "metric"}
