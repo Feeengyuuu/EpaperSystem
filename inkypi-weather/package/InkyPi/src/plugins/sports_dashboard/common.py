@@ -164,6 +164,9 @@ DEFAULT_OFFSEASON_HUB_LOOKAHEAD_DAYS = 5
 OFFSEASON_HUB_ROTATION_MINUTES = 30
 OFFSEASON_HUB_URGENT_NEXT_WINDOW = timedelta(minutes=90)
 OFFSEASON_HUB_DEFAULT_LIVE_WINDOW = timedelta(hours=5)
+# How old a region's last picture may be when it stands in for a placeholder, and only on its own day:
+# past that its countdowns, its TODAY and a score still running no longer hold.
+SPORTS_REGION_STAND_IN_AGE = timedelta(hours=1)
 # How long after a scheduled start the hub keeps polling at the live cadence
 # waiting for the feed to report the game live.
 OFFSEASON_HUB_START_DETECTION_WINDOW = timedelta(minutes=30)
@@ -3152,6 +3155,7 @@ class SportsDashboardCommonMixin:
                 "football",
                 (0, 0, left_width, worldcup_height),
                 left_provenance,
+                now,
             )
 
             draw = ImageDraw.Draw(image)
@@ -3184,6 +3188,7 @@ class SportsDashboardCommonMixin:
                 "lower",
                 (0, nba_top, left_width, dimensions[1]),
                 lower_provenance,
+                now,
             )
 
         if region == "esports":
@@ -3207,6 +3212,7 @@ class SportsDashboardCommonMixin:
                 "esports",
                 (left_width, 0, dimensions[0], dimensions[1]),
                 esports_provenance,
+                now,
             )
 
         raise ValueError("unknown Sports Dashboard region")
@@ -3559,8 +3565,9 @@ class SportsDashboardCommonMixin:
             image.info["inkypi_skip_cache"] = True
         return attach_source_provenance(image, provenance)
 
-    def _apply_sports_region_cache(self, image, region_name, box, provenance):
-        """Advance or restore one independently refreshed dashboard region."""
+    def _apply_sports_region_cache(self, image, region_name, box, provenance, now):
+        """Advance one independently refreshed dashboard region, or let its last picture stand in for a
+        placeholder. A panel drawn from kept data is left alone: it names its state and counts from now."""
         if not isinstance(provenance, SourceProvenance):
             provenance = SourceProvenance.LOCAL_FALLBACK
         cache_path = self._sports_region_cache_path(region_name, box)
@@ -3577,8 +3584,13 @@ class SportsDashboardCommonMixin:
                     _safe_exception_text(exc),
                 )
             return provenance
+        if provenance is SourceProvenance.STALE_CACHE:
+            return provenance
 
         try:
+            drawn_at = datetime.fromtimestamp(cache_path.stat().st_mtime, now.tzinfo)
+            if drawn_at.date() != now.date() or abs(now - drawn_at) > SPORTS_REGION_STAND_IN_AGE:
+                raise ValueError(f"cached region is from {drawn_at:%Y-%m-%d %H:%M}")
             cached = safe_open_image(
                 cache_path,
                 limits=ImageLimits(max_bytes=4 * 1024 * 1024),

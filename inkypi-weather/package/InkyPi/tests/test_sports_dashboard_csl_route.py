@@ -489,7 +489,7 @@ def test_generate_image_auto_route_places_csl_in_exact_top_left_slot(
     monkeypatch.setattr(
         plugin,
         "_apply_sports_region_cache",
-        lambda _image, _region, _box, provenance: provenance,
+        lambda _image, _region, _box, provenance, _now: provenance,
     )
     monkeypatch.setattr(
         plugin,
