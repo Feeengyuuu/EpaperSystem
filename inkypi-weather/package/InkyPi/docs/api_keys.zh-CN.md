@@ -106,6 +106,7 @@ sudo systemctl restart inkypi
 | --- | --- | --- | --- |
 | `TMDB_BEARER_TOKEN` | The Movie Database | Box Office Top Movies | <https://www.themoviedb.org/settings/api> |
 | `TMDB_API_KEY` | The Movie Database（API Key） | Box Office Top Movies | <https://www.themoviedb.org/settings/api> |
+| `TRAKT_CLIENT_ID` | Trakt 应用的 Client ID | Box Office Top Movies（北美周末票房；免费创建应用即可，不需要 Client Secret） | <https://trakt.tv/oauth/applications> |
 | `TICKETMASTER_API_KEY` | Ticketmaster Discovery API | Ticketmaster 本地活动 | <https://developer.ticketmaster.com/products-and-docs/apis/getting-started/> |
 | `TELEGRAM_BOT_TOKEN` | Telegram Bot API | Telegram Digest 机器人模式 | <https://core.telegram.org/bots/tutorial> |
 | `TELEGRAM_API_ID` | Telegram API ID | Telegram Digest 账号模式 | <https://my.telegram.org/apps> |

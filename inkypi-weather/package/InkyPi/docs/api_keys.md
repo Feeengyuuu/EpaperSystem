@@ -120,6 +120,7 @@ These are all the keys the installer and the web UI know about, matching
 | --- | --- | --- | --- |
 | `TMDB_BEARER_TOKEN` | The Movie Database | Box Office Top Movies | <https://www.themoviedb.org/settings/api> |
 | `TMDB_API_KEY` | The Movie Database API key | Box Office Top Movies | <https://www.themoviedb.org/settings/api> |
+| `TRAKT_CLIENT_ID` | Trakt application Client ID | Box Office Top Movies (North America weekend box office; a free application, no Client Secret needed) | <https://trakt.tv/oauth/applications> |
 | `TICKETMASTER_API_KEY` | Ticketmaster Discovery API | Ticketmaster local events | <https://developer.ticketmaster.com/products-and-docs/apis/getting-started/> |
 | `TELEGRAM_BOT_TOKEN` | Telegram Bot API | Telegram Digest bot mode | <https://core.telegram.org/bots/tutorial> |
 | `TELEGRAM_API_ID` | Telegram API ID | Telegram Digest account mode | <https://my.telegram.org/apps> |

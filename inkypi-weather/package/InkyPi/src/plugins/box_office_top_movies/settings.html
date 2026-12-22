@@ -1,13 +1,14 @@
 <div style="margin-bottom:14px;">
     <div style="font-family: 'Helvetica Neue', Arial, sans-serif; font-size:1em; color:var(--text-primary); font-weight:500; background:var(--bg-secondary); padding:12px 14px; border-left:3px solid var(--border-color); border-radius:2px; line-height:1.4; max-width:100%;">
         Displays North American weekend box office or the China mainland realtime movie chart with posters when TMDb is configured.
+        North America's weekend chart comes from Trakt and needs a free Trakt Client ID: save it as <code>TRAKT_CLIENT_ID</code> on the API Keys page. Without it the last saved chart stays, with its own weekend; The Numbers no longer serves its charts to programs.
     </div>
 </div>
 
 <div class="form-group">
     <label for="sourceMode" class="form-label">Chart source:</label>
     <select id="sourceMode" name="sourceMode" class="form-input">
-        <option value="the_numbers" selected>The Numbers weekend chart</option>
+        <option value="the_numbers" selected>North America weekend chart (Trakt)</option>
         <option value="official_china">Official China realtime chart (includes service fees)</option>
         <option value="maoyan_china">Maoyan China mainland realtime chart</option>
         <option value="auto">Auto with fallback</option>
@@ -30,11 +31,6 @@
         <option value="4">4</option>
         <option value="5" selected>5</option>
     </select>
-</div>
-
-<div class="form-group">
-    <label for="chartUrl" class="form-label">Weekend chart URL:</label>
-    <input id="chartUrl" name="chartUrl" class="form-input" value="https://www.the-numbers.com/weekend-box-office-chart" spellcheck="false">
 </div>
 
 <div class="form-group">
@@ -100,7 +96,6 @@
             document.getElementById('sourceMode').value = pluginSettings.sourceMode || 'the_numbers';
             document.getElementById('northAmericaColumn').value = pluginSettings.northAmericaColumn || 'true';
             document.getElementById('itemsCount').value = pluginSettings.itemsCount || '5';
-            document.getElementById('chartUrl').value = pluginSettings.chartUrl || 'https://www.the-numbers.com/weekend-box-office-chart';
             document.getElementById('maoyanUrl').value = pluginSettings.maoyanUrl || 'https://piaofang.maoyan.com/dashboard-ajax';
             document.getElementById('tmdbLanguage').value = pluginSettings.tmdbLanguage || 'en-US';
             document.getElementById('showLocalizedTitles').value = pluginSettings.showLocalizedTitles || 'true';

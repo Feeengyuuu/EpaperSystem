@@ -25,9 +25,11 @@ from plugins.box_office_top_movies.box_office_top_movies import (
 )
 from plugins.context_cache import write_context
 from plugins.box_office_top_movies.china_source import ChinaFetchBudget
+from plugins.box_office_top_movies.trakt_source import NORTH_AMERICA_LABELS, TraktClientIdMissing
 from .north_america_media import (
-    complete_posters, find_tmdb_film, localized_title_followup, matches_tmdb, movie_identity, reuse_posters,
+    complete_posters, film_identity, find_tmdb_film, localized_title_followup, matches_tmdb, reuse_posters,
 )
+from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_session
 
 logger = logging.getLogger(__name__)
@@ -98,14 +100,14 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
     def _movie_media_source_is_current(self, cache, settings, current_dt):
         return bool(self._supports_movie_media_repair(settings)
                     and cache.get("version") == STATE_VERSION
-                    and cache.get("source_label") == "The Numbers"
+                    and cache.get("source_label") in NORTH_AMERICA_LABELS
                     and cache.get("movies")
-                    and all(isinstance(row, dict) and movie_identity(row.get("chart_url"))
+                    and all(isinstance(row, dict) and film_identity(BoxOfficeMovie.from_dict(row))
                             for row in cache["movies"]))
 
     def _poster_repair_possible(self, movies, settings, device_config):
         if self._supports_movie_media_repair(settings):
-            return any(movie_identity(movie.chart_url) for movie in movies)
+            return any(film_identity(movie) for movie in movies)
         return super()._poster_repair_possible(movies, settings, device_config)
 
     def _complete_movie_posters(self, movies, settings, device_config, budget):
@@ -124,7 +126,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         movies, label = self._load_movies(settings, items_count)
         self._poster_movies = movies
         cache = self._read_cache()
-        if (cache.get("version") == STATE_VERSION and cache.get("source_label") == "The Numbers"
+        if (cache.get("version") == STATE_VERSION and cache.get("source_label") in NORTH_AMERICA_LABELS
                 and cache.get("cache_key") == self._cache_key(settings, None, items_count, device_config)):
             reuse_posters(self, movies, cache.get("movies") or [])
         with ChinaFetchBudget() as budget:
@@ -132,23 +134,14 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         return movies, label
 
     def _select_tmdb_search_result(self, movie, results):
-        if movie_identity(movie.chart_url):
+        if film_identity(movie):
             return next((item for item in results if matches_tmdb(movie, item)), None)
         return super()._select_tmdb_search_result(movie, results)
 
     def _search_tmdb_movie(self, session, auth, movie, language, region):
-        if movie_identity(movie.chart_url):
+        if film_identity(movie):
             return find_tmdb_film(self, movie, session, auth, language, region)
         return super()._search_tmdb_movie(session, auth, movie, language, region)
-
-    def _market_snapshot(self, settings, device_config, dimensions):
-        # TMDb fallbacks read the device's keys while this chart loads, also as the
-        # North America column of the two-market page.
-        self._device_config_for_source = device_config
-        try:
-            return super()._market_snapshot(settings, device_config, dimensions)
-        finally:
-            self._device_config_for_source = None
 
     def _load_movies(self, settings, items_count):
         settings = settings or {}
@@ -164,6 +157,8 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
                 if movies:
                     self._normalize_north_america_movies(movies)
                     return movies[:items_count], label
+            except (TaskCancelled, TraktClientIdMissing):
+                raise
             except Exception as exc:
                 errors.append(f"North America weekly box office: {exc}")
                 logger.warning("North America weekly box office refresh failed: %s", exc)
@@ -526,7 +521,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         metric_font = self._font(max(16, height // 27), bold=True, cjk=True)
 
         title_drawn = False
-        if source_label == "The Numbers":
+        if source_label in NORTH_AMERICA_LABELS:
             title_drawn = self._draw_north_america_title_wordmark(
                 image,
                 self._north_america_title_wordmark_box(width, height, margin),
@@ -670,7 +665,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
             return None
 
     def _subtitle_for_source(self, source_label, count):
-        if source_label == "The Numbers":
+        if source_label in NORTH_AMERICA_LABELS:
             return f"北美本周票房 TOP {count}"
         if source_label.startswith("中国电影数据信息网"):
             return f"官方周报 TOP {count}"
@@ -679,7 +674,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         return f"中国区热映 TOP {count}"
 
     def _title_for_source(self, source_label):
-        if source_label == "The Numbers":
+        if source_label in NORTH_AMERICA_LABELS:
             return "北美本周票房榜"
         if source_label.startswith("中国电影数据信息网"):
             return "中国内地票房榜"
@@ -692,12 +687,12 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
     def _footer_for_source(self, source_label, movies):
         if source_label == "Demo Fallback":
             return "Demo fallback: upstream data unavailable"
-        if source_label == "The Numbers":
+        if source_label in NORTH_AMERICA_LABELS:
             sources = {"The Numbers" if (movie.extra or {}).get("poster_source") == "the_numbers" else "TMDb"
                        for movie in movies if movie.poster_url and movie.poster_path}
             if sources:
-                return "Data: The Numbers | Posters: " + " / ".join(sorted(sources))
-            return "Data: The Numbers | Posters pending"
+                return f"Data: {source_label} | Posters: " + " / ".join(sorted(sources))
+            return f"Data: {source_label} | Posters pending"
         if any(movie.poster_url for movie in movies):
             return "Data: official/TMDb | Posters: TMDb"
         return "Data: official/TMDb | Posters pending TMDb"
@@ -730,7 +725,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         }
 
     def _write_box_office_context(self, movies, source_label, generated_at, stale):
-        if source_label == "The Numbers":
+        if source_label in NORTH_AMERICA_LABELS:
             kind = "north_america_weekly_box_office"
             summary = "North America weekly box office: " + ", ".join(self._context_movie_name(movie) for movie in movies[:3])
         else:

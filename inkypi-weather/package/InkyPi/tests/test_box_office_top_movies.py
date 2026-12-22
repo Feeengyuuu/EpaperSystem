@@ -77,25 +77,6 @@ def test_cinema_background_stays_solid_for_color_epaper():
         ]
 
 
-def test_parse_the_numbers_weekend_table():
-    html = """
-    <table>
-      <tr><th>Rank</th><th>Last</th><th>Movie</th><th>Distributor</th><th>Gross</th><th>Theaters</th><th>Total Gross</th><th>Week</th></tr>
-      <tr><td>1</td><td>-</td><td><a href="/movie/Test-Movie#tab=box-office">Test Movie</a></td><td>Studio</td><td>$55,100,000</td><td>4,200</td><td>$55,100,000</td><td>1</td></tr>
-      <tr><td>2</td><td>1</td><td><a href="/movie/Second-Film#tab=box-office">Second Film</a></td><td>Studio</td><td>$20,500,000</td><td>3,500</td><td>$80,000,000</td><td>2</td></tr>
-    </table>
-    """
-    plugin = BoxOfficeTopMovies({"id": "box_office_top_movies"})
-
-    movies = plugin._parse_the_numbers_chart(html, "https://www.the-numbers.com/box-office-chart/weekend")
-
-    assert [movie.title for movie in movies] == ["Test Movie", "Second Film"]
-    assert movies[0].rank == 1
-    assert movies[0].weekend_gross == "$55,100,000"
-    assert movies[0].total_gross == "$55,100,000"
-    assert movies[0].theaters == "4200"
-
-
 def test_force_refresh_aliases_bypass_fresh_box_office_cache(
     monkeypatch,
     tmp_path,

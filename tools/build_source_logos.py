@@ -29,7 +29,7 @@
   stock page too, so they are kept once with the shared source logos (base_plugin/assets/source_logos).
 - Tesla's wordmark from Commons (public domain), for Vehicle Status' footer.
 - 全球票房双城榜: the official China chart's mark (its site's icon, the white ground cleared), The
-  Numbers' and Maoyan's logos from their own sites (Maoyan's white lettering, made for its dark
+  Numbers' and Maoyan's logos from their own sites, Trakt's full logo as its branding page draws it (Maoyan's white lettering, made for its dark
   header, set dark for the page to ink), and TMDB's attribution logo from its logos page.
 - BacktotheDate: Chinese Wikipedia's globe with its 维基百科 wordmark, both from Commons, and
   chineseposters.net's masthead (the site has no logo: its name in capitals, Montserrat SemiBold
@@ -227,6 +227,9 @@ LOGOS = {
                 "The official China chart's (中国电影票房) site icon, shown to name the source"), [BOX_OFFICE], "white_ground"),
     "the_numbers": (("https://www.the-numbers.com/site-images/numbers-logo-r.svg", "https://www.the-numbers.com/",
                      "The Numbers' logo from its own site header, shown to name the source"), [BOX_OFFICE], 1.0),
+    "trakt": (("https://raw.githubusercontent.com/trakt/trakt-web/5ccde13e454c676cb72c258ba6894f0d98ca3488/projects/client/src/lib/components/logo/Logo.svelte",
+               "https://trakt.tv/branding", "Trakt's full logo, the artwork its branding page offers (from the site's own "
+               "public source), shown unaltered to name the source as its guidelines allow"), [BOX_OFFICE], 1.0),
     "maoyan": (("https://s0.pipi.cn/festatic/moviepro/image/logo-text-color_8ee29f55.png", "https://piaofang.maoyan.com/dashboard",
                 "Maoyan Pro's logo from its own site header, shown to name the source"), [BOX_OFFICE], "white_lettering"),
     "tmdb": (("https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg",
@@ -765,7 +768,7 @@ def _visible(image):
 
 
 def _art(url, content):
-    if url.endswith(".svg"):
+    if url.endswith((".svg", "/Logo.svelte")):  # Trakt keeps its logo as a component that is one plain <svg>
         return _rasterize(content)
     with Image.open(io.BytesIO(content)) as image:
         if image.format == "ICO":

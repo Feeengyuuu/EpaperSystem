@@ -382,6 +382,18 @@
       "value_type": "secret"
     },
     {
+      "key": "TRAKT_CLIENT_ID",
+      "service": "Trakt application Client ID",
+      "features": [
+        "Box Office Top Movies"
+      ],
+      "required": false,
+      "aliases": [],
+      "signup_url": "https://trakt.tv/oauth/applications",
+      "notes": "Needed for the North America weekend box office (The Numbers closed its charts to programs). Create a free application and copy its Client ID; the Client Secret is not used. 北美周末票房需要：免费创建一个应用，只填它的 Client ID。",
+      "value_type": "secret"
+    },
+    {
       "key": "MASSIVE_API_KEY",
       "service": "Massive",
       "features": [

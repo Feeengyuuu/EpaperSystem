@@ -32,10 +32,13 @@ from utils.glyph_text import glyph_safe_text
 from utils.http_client import get_http_session
 from utils.safe_image import safe_open_image_response
 from plugins.box_office_top_movies.poster_store import PosterStore
-from plugins.box_office_top_movies import two_markets
+from plugins.box_office_top_movies import trakt_source, two_markets
 
 logger = logging.getLogger(__name__)
 
+# The Numbers' weekend chart, which North America's column was read from until the site closed it to
+# programs (2026-12). It is no longer asked; the address stays part of the saved chart's cache key, so
+# a chart saved from it is still found.
 DEFAULT_CHART_URL = "https://www.the-numbers.com/weekend-box-office-chart"
 MAOYAN_DASHBOARD_URL = "https://piaofang.maoyan.com/dashboard-ajax"
 MAOYAN_MOVIE_DETAIL_URL = "https://m.maoyan.com/ajax/detailmovie"
@@ -204,6 +207,9 @@ class _TableParser(HTMLParser):
 
 
 class BoxOfficeTopMovies(BasePlugin):
+    # The device configuration of the chart being loaded: where its source finds the stored keys.
+    _device_config_for_source = None
+
     def _supports_movie_media_repair(self, settings):
         return str((settings or {}).get("sourceMode") or "").strip().lower() == "official_china"
 
@@ -366,7 +372,8 @@ class BoxOfficeTopMovies(BasePlugin):
         available = [market for market in (china, america) if market is not None]
         if not available:
             return self._no_chart_image(dimensions)
-        image = two_markets.render_two_markets(self, dimensions, china, america, settings)
+        image = two_markets.render_two_markets(self, dimensions, china, america, settings,
+                                               america_needs_key=not self._trakt_client_id(device_config))
         provenance = two_markets.combined_provenance(china, america)
         ready = sum(market.media_ready for market in available)
         total = sum(len(market.movies) for market in available)
@@ -413,6 +420,9 @@ class BoxOfficeTopMovies(BasePlugin):
         if str(settings.get("sourceMode") or "").strip().lower() == "official_china":
             cached_source_date = (cache.get("source_metadata") or {}).get("statistic_date")
             cache_is_fresh = cache_is_fresh and cached_source_date == self._source_now().astimezone(SHANGHAI).date().isoformat()
+        # Once a Trakt Client ID is stored, a chart saved from The Numbers only stands in until Trakt's arrives.
+        if cache.get("source_label") == "The Numbers" and self._trakt_client_id(device_config):
+            cache_is_fresh = False
         return cache, cache_key, source_cache_ready, cache_is_fresh
 
     def _media_repair_ready(self, settings, device_config, dimensions):
@@ -427,22 +437,24 @@ class BoxOfficeTopMovies(BasePlugin):
 
     def _market_snapshot(self, settings, device_config, dimensions):
         """This chart's movies from cache or source, or None when there is nothing to show."""
+        self._device_config_for_source = device_config
+        try:
+            return self._load_market_snapshot(settings, device_config, dimensions)
+        finally:
+            self._device_config_for_source = None
+
+    def _load_market_snapshot(self, settings, device_config, dimensions):
+        """``_market_snapshot`` with the device's keys at hand."""
         items_count = self._bounded_int(settings.get("itemsCount"), 5, 1, MAX_ITEMS)
         cache, cache_key, source_cache_ready, cache_is_fresh = self._cache_state(
             settings, dimensions, items_count, device_config,
         )
         movies = []
-        source_label = "The Numbers"
+        source_label = trakt_source.SOURCE_LABEL
         generated_at = self._now_for_device(device_config)
         stale = False
         theme_render_only = bool(settings.get("_theme_render_only"))
         force_refresh = self._force_refresh_requested(settings)
-        # A saved weekend may contain only the numbered leader. Retry a short chart
-        # on the next data pass, keeping it for offline, theme and poster-only use.
-        if (cache_is_fresh and cache.get("source_label") == "The Numbers"
-                and len(cache["movies"]) < items_count
-                and (cache["movies"][0].get("extra") or {}).get("chart_weekend")):
-            force_refresh = True
         if settings.get("_movie_media_only"):
             if not self._media_repair_ready(settings, device_config, dimensions):
                 raise TaskCancelled("Movie media repair source expired or changed; await DATA refresh")
@@ -493,7 +505,11 @@ class BoxOfficeTopMovies(BasePlugin):
             except TaskCancelled:
                 raise
             except Exception as exc:
-                logger.warning("Box office refresh failed. | reason=%s", type(exc).__name__)
+                if isinstance(exc, trakt_source.TraktClientIdMissing):
+                    # Not a failure: there is no source to ask until the owner stores a key.
+                    logger.info("%s", exc)
+                else:
+                    logger.warning("Box office refresh failed. | reason=%s", type(exc).__name__)
                 if source_cache_ready or self._legacy_mainland_fallback_ready(cache, settings, dimensions, items_count, device_config):
                     movies = [BoxOfficeMovie.from_dict(item) for item in cache.get("movies", [])]
                     source_label = cache.get("source_label") or source_label
@@ -839,7 +855,6 @@ class BoxOfficeTopMovies(BasePlugin):
 
     def _load_movies(self, settings, items_count):
         source_mode = (settings.get("sourceMode") or "the_numbers").strip().lower()
-        chart_url = settings.get("chartUrl") or DEFAULT_CHART_URL
 
         if source_mode == "official_china":
             if ACTIVE_BUDGET.get() is None:
@@ -903,11 +918,13 @@ class BoxOfficeTopMovies(BasePlugin):
 
             raise RuntimeError("; ".join(errors))
 
+        # "the_numbers" is the saved name of the North America chart, whoever publishes it.
         if source_mode in {"the_numbers", "auto"}:
-            html_text = self._fetch_text(chart_url)
-            movies = self._parse_the_numbers_chart(html_text, chart_url)
-            if movies:
-                return movies[:items_count], "The Numbers"
+            try:
+                return self._load_trakt_chart()[:items_count], trakt_source.SOURCE_LABEL
+            except trakt_source.TraktClientIdMissing:
+                if source_mode == "the_numbers":
+                    raise
 
         if source_mode == "auto":
             try:
@@ -923,6 +940,30 @@ class BoxOfficeTopMovies(BasePlugin):
                 return movies[:items_count], MAOYAN_SOURCE_LABEL
 
         raise RuntimeError("No box office chart source produced movies.")
+
+    def _trakt_client_id(self, device_config):
+        return self._env_secret("", [trakt_source.CLIENT_ID_KEY], device_config)
+
+    def _weekend_history_path(self):
+        root = (self.data_dir(leaf="weekend-charts", create=False) if os.getenv("INKYPI_DATA_DIR", "").strip()
+                else self._cache_dir() / "weekend-charts")
+        return Path(root) / "north_america.json"
+
+    def _load_trakt_chart(self):
+        """North America's last weekend from Trakt, compared with the weekend before it when that chart was kept."""
+        client_id = self._trakt_client_id(self._device_config_for_source)
+        if not client_id:
+            raise trakt_source.TraktClientIdMissing()
+        now = self._source_now()
+        history = trakt_source.WeekendHistory(self._weekend_history_path(), now)
+        history.raise_if_waiting()
+        try:
+            payload = trakt_source.fetch_chart(client_id, now)
+        except trakt_source.TraktRateLimited as error:
+            history.wait(error.wait)
+            raise
+        films = trakt_source.read_films(payload)
+        return [BoxOfficeMovie(**facts) for facts in trakt_source.chart_facts(films, history, now)]
 
     def _fetch_text(self, url):
         response = (ACTIVE_BUDGET.get() or get_http_session()).get(url, timeout=20, headers=REQUEST_HEADERS)
@@ -1039,200 +1080,6 @@ class BoxOfficeTopMovies(BasePlugin):
     def _days_from_release_info(self, value):
         match = re.search(r"\d+", str(value or ""))
         return match.group(0) if match else ""
-
-    def _parse_the_numbers_chart(self, html_text, chart_url=DEFAULT_CHART_URL):
-        parser = _TableParser(chart_url)
-        parser.feed(html_text or "")
-        movies = []
-        seen_titles = set()
-        unranked = {}
-        chart_columns = {}
-        chart_width = 0
-        weekend = self._the_numbers_weekend(html_text)
-
-        for row in parser.rows:
-            cells = [cell.get("text", "") for cell in row]
-            headings = [re.sub(r"[^a-z]", "", cell.lower()) for cell in cells]
-            if "theaters" in headings or "theatres" in headings:
-                chart_columns = {heading: index for index, heading in enumerate(headings)}
-                chart_width = len(cells)
-                continue
-            if len(cells) < 3:
-                continue
-            rank = self._rank_from_cell(cells[0])
-            if not rank and (len(cells) != chart_width or cells[0] not in {"-", "–", "—"}):
-                continue
-
-            title, title_link = self._movie_title_from_row(row)
-            if not title:
-                continue
-            normalized_title = _normalize_title(title)
-            if normalized_title in seen_titles:
-                continue
-            money_values = [value for value in (self._money_text(cell) for cell in cells) if value]
-            weekend_gross = money_values[0] if money_values else ""
-            if not rank:
-                weekend_gross = self._unranked_weekend_gross(row, chart_columns, title_link)
-                if not weekend_gross:
-                    continue
-            total_gross = money_values[-1] if len(money_values) > 1 else ""
-            theaters = self._theater_count_from_cells(cells)
-            weeks = self._last_small_int(cells)
-            extra = {"chart_weekend": weekend} if weekend else {}
-            theater_column = chart_columns.get("theaters", chart_columns.get("theatres"))
-            if theater_column is not None and len(cells) == chart_width:
-                # Rank and release days are integers too. Derived figures must use
-                # the actual Theaters column, not the legacy integer heuristic.
-                count = cells[theater_column].replace(",", "").strip()
-                theaters = str(int(count)) if count.isdigit() and int(count) > 0 else ""
-                extra["theaters_verified"] = bool(theaters)
-                average_column = chart_columns.get("theateraverage", chart_columns.get("theatreaverage"))
-                if theaters and average_column is not None:
-                    extra["theater_average"] = self._money_text(cells[average_column])
-                extra.update(self._the_numbers_movement(cells, chart_columns))
-
-            movie = BoxOfficeMovie(
-                rank=rank or 0,
-                title=title,
-                weekend_gross=weekend_gross,
-                total_gross=total_gross,
-                theaters=theaters,
-                weeks=weeks,
-                chart_url=title_link or chart_url,
-                extra=extra,
-            )
-            if rank:
-                movies.append(movie)
-                seen_titles.add(normalized_title)
-            else:
-                unranked.setdefault(normalized_title, movie)
-
-        pending = [movie for title, movie in unranked.items() if title not in seen_titles]
-        if pending:
-            self._fill_provisional_ranks(movies, pending)
-        movies.sort(key=lambda movie: movie.rank)
-        return movies
-
-    @staticmethod
-    def _unranked_weekend_gross(row, columns, title_link):
-        """Require a linked film and its Gross, never a theater average or running total."""
-        gross = columns.get("gross")
-        title = columns.get("title", columns.get("movie"))
-        if (columns.get("rank") != 0 or gross is None or title is None
-                or "/movie/" not in title_link or row[title]["link"] != title_link):
-            return ""
-        value = row[gross]["text"]
-        if not re.fullmatch(r"\$(?:\d{1,3}(?:,\d{3})+|\d+)", value) or not two_markets.money_value(value):
-            return ""
-        return value
-
-    @staticmethod
-    def _fill_provisional_ranks(movies, pending):
-        """The Numbers can report grosses before assigning ranks. Keep its numbered places."""
-        published = {movie.rank: two_markets.money_value(movie.weekend_gross) or 0 for movie in movies}
-        pending.sort(key=lambda movie: two_markets.money_value(movie.weekend_gross), reverse=True)
-        for rank in range(1, MAX_ITEMS + 1):
-            if not pending:
-                break
-            gross = two_markets.money_value(pending[0].weekend_gross)
-            # A missing report can leave a hole above a higher-grossing, numbered film.
-            if rank in published or any(place > rank and amount > gross for place, amount in published.items()):
-                continue
-            movie = pending.pop(0)
-            movie.rank = rank
-            movie.extra["provisional_rank"] = True
-            movies.append(movie)
-
-    @staticmethod
-    def _the_numbers_weekend(html_text):
-        """The Friday the chart's weekend opens on ("2026-12-11"), read from the page's own heading
-        ("Weekend Domestic Box Office ... December 11, 2026"); "" when the page does not say."""
-        match = re.search(r"Weekend\s+Domestic\s+(?:Box\s+Office\s+)?(?:Chart\s+)?(?:for\s+)?"
-                          r"([A-Z][a-z]+)\s+(\d{1,2}),\s+(\d{4})", html_text or "")
-        if not match:
-            return ""
-        try:
-            return datetime.strptime(" ".join(match.groups()), "%B %d %Y").date().isoformat()
-        except ValueError:
-            return ""
-
-    @staticmethod
-    def _the_numbers_movement(cells, columns):
-        """Last week's rank ("(2)" -> 2, "(new)" -> "new"; a re-release's "(-)" is left out) and the
-        change on last week's gross ("-39%", "+1,255%") from The Numbers' Prev and Weekly Change."""
-        movement = {}
-        prev_column, change_column = columns.get("prev"), columns.get("weeklychange")
-        if prev_column is not None:
-            previous = cells[prev_column].strip().strip("()").strip().lower()
-            if previous.isdigit() and 0 < int(previous) < 1000:
-                movement["previous_rank"] = int(previous)
-            elif previous == "new":
-                movement["previous_rank"] = "new"
-        if change_column is not None:
-            change = cells[change_column].strip()
-            if re.fullmatch(r"[+-]\d{1,3}(?:,\d{3})*(?:\.\d+)?%", change):
-                movement["weekly_change"] = change
-        return movement
-
-    def _movie_title_from_row(self, row):
-        for cell in row[1:5]:
-            text = cell.get("text", "")
-            lower_link = (cell.get("link") or "").lower()
-            if "/movie/" in lower_link and self._looks_like_title(text):
-                return self._clean_movie_title(text), cell.get("link") or ""
-
-        for cell in row[1:6]:
-            text = cell.get("text", "")
-            if self._looks_like_title(text):
-                return self._clean_movie_title(text), cell.get("link") or ""
-        return "", ""
-
-    def _looks_like_title(self, text):
-        value = _clean_text(text)
-        if len(value) < 2 or "$" in value or "%" in value:
-            return False
-        if value.lower() in {"movie", "distributor", "gross", "theaters", "total"}:
-            return False
-        if re.fullmatch(r"[\d,.-]+", value):
-            return False
-        return any(char.isalpha() for char in value)
-
-    def _clean_movie_title(self, text):
-        text = _clean_text(text)
-        text = re.sub(r"\s*\(\d{4}\)\s*$", "", text)
-        return text.strip()
-
-    def _rank_from_cell(self, value):
-        match = re.search(r"\d+", str(value or ""))
-        if not match:
-            return None
-        rank = int(match.group(0))
-        return rank if 1 <= rank <= 200 else None
-
-    def _money_text(self, value):
-        match = re.search(r"\$[\d,]+(?:\.\d+)?\s*[KMB]?", str(value or ""), re.IGNORECASE)
-        if not match:
-            return ""
-        return match.group(0).replace(" ", "")
-
-    def _theater_count_from_cells(self, cells):
-        candidates = []
-        for cell in cells:
-            raw = str(cell or "").replace(",", "").strip()
-            if not raw.isdigit():
-                continue
-            value = int(raw)
-            if 10 <= value <= 10000:
-                candidates.append(str(value))
-        return candidates[0] if candidates else ""
-
-    def _last_small_int(self, cells):
-        last = ""
-        for cell in cells:
-            raw = str(cell or "").strip()
-            if re.fullmatch(r"\d{1,2}", raw):
-                last = raw
-        return last
 
     def _enrich_with_tmdb(self, movies, settings, device_config=None, *, session=None):
         session = session or get_http_session()
