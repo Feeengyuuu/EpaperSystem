@@ -337,6 +337,17 @@ def test_topics_are_read_from_whole_headlines():
     assert holdings_panel.topic_icon("Nvidia's new chip ships") == "cpu"
     assert holdings_panel.topic_icon("Why AI spending keeps rising") == "brain"
     assert holdings_panel.topic_icon("Nothing in particular") == "news"
+    # A topic inside another word is not the topic; its plural is.
+    assert holdings_panel.topic_icon("Nvidia's first quarterly dividend hike") == "cash"
+    assert holdings_panel.topic_icon("Netflix stock jumps") == "chart-line"
+    assert holdings_panel.topic_icon("Chipotle to open in Miami") == "news"
+    assert [holdings_panel.topic_icon(title) for title in ("New ETFs", "AI-chips race", "Corporate taxes rise")] == [
+        "chart-pie", "cpu", "receipt-tax"]
+    # The forms a whole word would miss, and the hyphens a phrase may carry.
+    assert [holdings_panel.topic_icon(title) for title in (
+        "Cryptocurrencies slide", "Taxpayers face a bill", "Robotics startup", "Cash-flow beats",
+        "Analyst lifts price-target")] == [
+        "currency-bitcoin", "receipt-tax", "brain", "report-money", "target-arrow"]
 
 
 # --- the page ----------------------------------------------------------------------------------------------

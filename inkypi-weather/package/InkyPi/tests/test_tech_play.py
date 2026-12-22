@@ -207,7 +207,7 @@ def test_epic_redraw_advances_the_giveaway_at_its_exact_start_without_fetching(m
         captions.clear()
         render_page((800, 480), payload, {}, change + timedelta(seconds=delta), {}).close()
         assert ("Bad Cheese" in captions) == (delta < 0)
-        assert ("下周" in captions) == (delta < 0)
+        assert ("今天：New" in captions) == (delta < 0) and "下周" not in captions
         assert "New" in captions and captions.count("免费领") == 1
     assert data["current"][0]["title"] == "Bad Cheese"
 
@@ -498,6 +498,67 @@ def test_igdb_upcoming_games_carry_their_steam_app(monkeypatch, rejects_store_fi
 
     assert item["appid"] == (None if rejects_store_fields else 4115450)
     assert len(queries) == (2 if rejects_store_fields else 1)
+
+
+@pytest.mark.parametrize("now, start, label", [
+    # The daily giveaways of the holidays, the weekly Thursday seen from both sides of a weekend.
+    (datetime(2026, 12, 22, 9), datetime(2026, 12, 23, 8), "明天"),
+    (datetime(2026, 12, 22, 9), datetime(2026, 12, 24, 8), "2 天后"),
+    (datetime(2026, 12, 18, 9), datetime(2026, 12, 24, 8), "下周"),
+    (datetime(2026, 12, 31, 9), datetime(2027, 1, 7, 8), "下周"),
+    (datetime(2026, 12, 27, 9), datetime(2026, 12, 28, 8), "明天"),
+])
+def test_the_next_giveaway_says_when_it_starts(monkeypatch, now, start, label):
+    from plugins.tech_play import render
+
+    now, start = now.replace(tzinfo=sources.PACIFIC), start.replace(tzinfo=sources.PACIFIC)
+    payload = _payload()
+    payload["epic"]["data"] = {"current": [
+        {"title": "Now", "start": (now - timedelta(hours=1)).isoformat(), "end": start.isoformat()},
+        {"title": "Next", "start": start.isoformat(), "end": (start + timedelta(days=1)).isoformat()},
+    ], "upcoming": []}
+    drawn = []
+    original_text, original_card = render.PageCanvas.text, render._card
+
+    def text(canvas, xy, value, *args, **kwargs):
+        drawn.append(value)
+        return original_text(canvas, xy, value, *args, **kwargs)
+
+    def card(canvas, box, bar, title, **kwargs):
+        drawn.append(kwargs.get("detail"))
+        return original_card(canvas, box, bar, title, **kwargs)
+
+    monkeypatch.setattr(render.PageCanvas, "text", text)
+    monkeypatch.setattr(render, "_card", card)
+    render_page((800, 480), payload, {}, now, {}).close()
+
+    assert f"{label}：Next" in drawn and label in drawn
+
+
+def test_igdb_dates_are_days_and_todays_release_is_asked_for(monkeypatch):
+    from plugins.tech_play.render import days_until
+
+    # Four in the afternoon in California: already the next day in UTC.
+    now = datetime(2026, 12, 22, 16, 30, tzinfo=sources.PACIFIC)
+    midnight = [int(datetime(year, month, day, tzinfo=timezone.utc).timestamp())
+                for year, month, day in ((2026, 12, 22), (2027, 1, 15))]
+    timed = int(datetime(2026, 12, 30, 1, 30, tzinfo=timezone.utc).timestamp())
+    asked = []
+
+    def fake_get_json(method, url, context, **kwargs):
+        if url == sources.TWITCH_TOKEN_URL:
+            return {"access_token": "token"}
+        asked.append(kwargs["data"].decode("utf-8"))
+        return [{"name": f"Game {index}", "first_release_date": stamp, "hypes": 5}
+                for index, stamp in enumerate([*midnight, timed])]
+
+    monkeypatch.setattr(sources, "_get_json", fake_get_json)
+    items = sources.fetch_igdb("id", "secret", now, None)["items"]
+
+    assert f"first_release_date >= {midnight[0]} " in asked[0]
+    dates = [sources.parse_time(item["date"]).astimezone(sources.PACIFIC) for item in items]
+    assert [f"{day:%m/%d}" for day in dates] == ["12/22", "12/29", "01/15"]
+    assert days_until(dates[0], now) == "今天" and days_until(dates[2], now) == "24 天后"
 
 
 def test_a_name_matches_a_steam_game_by_whole_words(monkeypatch):

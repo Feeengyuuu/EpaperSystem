@@ -101,7 +101,8 @@ import logging
 import math
 import re
 from functools import lru_cache
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
@@ -210,6 +211,9 @@ SOURCE_CACHE_LEAF = "source"
 FUNDAMENTALS_CACHE_LEAF = "fundamentals"
 # Per-company SEC filings and the ticker map (sec_filings.py).
 SEC_FILINGS_CACHE_LEAF = "sec_filings"
+MARKET_ZONE = ZoneInfo("America/New_York")
+# The page takes its quotes once a day; a snapshot older than that missed a refresh.
+SNAPSHOT_FRESH = timedelta(hours=26)
 WINDOW_SHORT_LABELS = {
 	"1d": "1D",
 	"5d": "1W",
@@ -651,12 +655,16 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			portfolio_meta=portfolio_meta,
 			holdings_order=settings.get("holdings_order") or "smart",
 			stale_quotes=incomplete,
+			now=datetime.now(),
 		)
 		if hasattr(image, "info"):
 			if incomplete:
 				image.info["inkypi_skip_cache"] = True
 				return attach_source_provenance(image, SourceProvenance.STALE_CACHE, detail="incomplete_quotes")
-			provenance = SourceProvenance.FRESH_CACHE if theme_render_only else SourceProvenance.LIVE
+			provenance = SourceProvenance.LIVE
+			if theme_render_only:
+				fresh = datetime.now() - updated_at <= SNAPSHOT_FRESH
+				provenance = SourceProvenance.FRESH_CACHE if fresh else SourceProvenance.STALE_CACHE
 			return attach_source_provenance(image, provenance)
 		return image
 
@@ -787,6 +795,9 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 					record[key] = value
 				elif isinstance(value, (list, tuple)) and len(value) == 3:
 					record[key] = list(value)
+				elif isinstance(value, Mapping):
+					record[key] = {str(name): field for name, field in value.items()
+								   if field is None or isinstance(field, (str, int, float, bool))}
 				else:
 					record[key] = str(value)
 			serialized.append(record)
@@ -964,7 +975,10 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		]
 		if not quote_times or any(not quote_time for quote_time in quote_times):
 			raise RuntimeError("Missing official Robinhood quote timestamp for held position")
-		current_history_key = f"current:{max(quote_times)}"
+		# Dated by the market's day: Friday's last extended trade is stamped Saturday in UTC.
+		newest_quote = max(quote_times)
+		market_time = self._market_time(newest_quote)
+		current_history_key = f"current:{market_time.isoformat() if market_time else newest_quote}"
 		stock_data = []
 		for position in snapshot.get("positions") or []:
 			symbol = str(position.get("symbol") or "").strip().upper()
@@ -1786,7 +1800,23 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			"closes": closes,
 		}
 
-	def _summary_stats(self, metrics, portfolio_meta):
+	@staticmethod
+	def _market_time(timestamp):
+		"""A quote's time in New York, or None when it cannot be read."""
+		try:
+			moment = datetime.fromisoformat(str(timestamp or "").strip().replace("Z", "+00:00"))
+		except ValueError:
+			return None
+		return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).astimezone(MARKET_ZONE)
+
+	def _quotes_are_of(self, today, stock_data, updated_at):
+		"""Whether the newest quote is of ``today`` (or, late in the evening here, already of New York's
+		next day), so its day's move may be called today's."""
+		times = [self._market_time(data.get("quote_time")) for data in stock_data if not self._is_cash_holding(data)]
+		days = [moment.date() for moment in times if moment]
+		return (max(days) if days else updated_at.date()) >= today
+
+	def _summary_stats(self, metrics, portfolio_meta, is_today=True):
 		portfolio_meta = portfolio_meta or {}
 		stats = []
 		equities = [item for item in metrics if not item["is_cash"]]
@@ -1806,9 +1836,9 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		if movers:
 			best = max(movers, key=lambda item: item["day_percent"])
 			worst = min(movers, key=lambda item: item["day_percent"])
-			stats.append(("BEST TODAY", f"{best['data']['symbol']} {best['day_percent']:+.2f}%"))
+			stats.append(("BEST TODAY" if is_today else "DAY'S BEST", f"{best['data']['symbol']} {best['day_percent']:+.2f}%"))
 			if worst is not best:
-				stats.append(("WORST TODAY", f"{worst['data']['symbol']} {worst['day_percent']:+.2f}%"))
+				stats.append(("WORST TODAY" if is_today else "DAY'S WORST", f"{worst['data']['symbol']} {worst['day_percent']:+.2f}%"))
 		stats.append(("POSITIONS", str(len(equities))))
 		return stats[:4]
 
@@ -2518,7 +2548,7 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			img.paste(art, (round(x), top + round(piece_top * scale)), art)
 			x += width + gap
 
-	def _draw_header(self, img, draw, width, stock_data, header_brand=None, updated_at=None, *, stale_quotes=False):
+	def _draw_header(self, img, draw, width, stock_data, header_brand=None, updated_at=None, *, stale_quotes=False, now=None):
 		colors = _active_stock_colors()
 		margin = DASHBOARD_MARGIN
 		draw.rectangle((0, 0, width, HEADER_RULE_Y), fill=colors["paper"])
@@ -2539,7 +2569,8 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		chip_font = self._font(11, True)
 		right = width - margin
 		stamp = updated_at or datetime.now()
-		as_of = f"CACHED {stamp:%m/%d %H:%M}" if stale_quotes else f"AS OF {stamp:%H:%M}"
+		dated = stale_quotes or (now or stamp).date() != stamp.date()
+		as_of = f"{'CACHED' if stale_quotes else 'AS OF'} {stamp:{'%m/%d %H:%M' if dated else '%H:%M'}}"
 		chips = [(as_of, colors["ink"])]
 		if any(data.get("extended_hours") for data in stock_data):
 			chips.append(("EXTENDED HOURS", colors["accent_blue"]))
@@ -3207,12 +3238,15 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		portfolio_meta=None,
 		holdings_order="smart",
 		stale_quotes=False,
+		now=None,
 	):
 		"""Account summary and trend on top, every holding with its day and window movement below.
 
 		``holdings_order`` "smart" ranks the rows by today's impact (see _smart_order); "value"
-		keeps the pinned symbols first and the rest by value.
+		keeps the pinned symbols first and the rest by value. ``now`` is the time of drawing, which
+		a redraw from the last refresh's snapshot has later than ``updated_at``.
 		"""
+		now = now or updated_at or datetime.now()
 		colors = _stock_render_colors(theme_context)
 		token = _ACTIVE_STOCK_COLORS.set(colors)
 		try:
@@ -3223,7 +3257,7 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 			window_short = self._window_short_label(tracking_period)
 
 			self._draw_header(img, draw, width, stock_data, header_brand=header_brand,
-							  updated_at=updated_at, stale_quotes=stale_quotes)
+							  updated_at=updated_at, stale_quotes=stale_quotes, now=now)
 
 			total_value, _window_change, _window_percent = self._portfolio_totals(
 				stock_data,
@@ -3245,6 +3279,8 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 				if not item["is_cash"]
 			)
 
+			is_today = all_live and self._quotes_are_of(now.date(), stock_data, updated_at or now)
+
 			card_top, card_bottom = TOP_CARDS
 			summary_right = margin + SUMMARY_CARD_WIDTH
 			curve_values, supplemental_history = self._portfolio_curve(
@@ -3262,8 +3298,8 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 				total_value,
 				day_change,
 				day_percent,
-				day_label="TODAY" if all_live else "LAST SESSION",
-				stats=self._summary_stats(metrics, portfolio_meta),
+				day_label="TODAY" if is_today else "LAST SESSION",
+				stats=self._summary_stats(metrics, portfolio_meta, is_today),
 				curve_values=curve_values,
 			)
 			self._draw_trend(
@@ -3288,7 +3324,7 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 				window_short=window_short,
 				sorted_by_day=smart,
 				keep_symbols=self._symbols_setting(holdings_pin_symbols) if smart else None,
-				today=(updated_at or datetime.now()).date(),
+				today=now.date(),
 			)
 
 			return img

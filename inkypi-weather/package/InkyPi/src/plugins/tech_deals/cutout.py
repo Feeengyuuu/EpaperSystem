@@ -19,7 +19,7 @@ EDGE_SHARE, EDGE_TOLERANCE = 0.75, 12
 # Room added round the shot, so the ground runs round a product the frame cuts off.
 ROOM = 8
 # An enclosed gap is ground between these sizes (px; share of the product) when this share of it is flat.
-GAP_LEAST, GAP_MOST, GAP_FLAT = 40, 0.3, 0.7
+GAP_LEAST, GAP_MOST, GAP_FLAT = 40, 0.5, 0.7
 FRINGE = 6
 # A loose bit under this many pixels is noise, not part of the product.
 SPECK = 24

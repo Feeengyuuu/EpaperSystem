@@ -4,6 +4,7 @@ news in turn with r/wallstreetbets' most mentioned tickers; the last filings whe
 from __future__ import annotations
 
 import math
+import re
 from datetime import date
 
 from utils.ledger_page import FIGURE, PLAIN
@@ -20,16 +21,19 @@ NEWS_ROWS, NEWS_PITCH = 3, 31
 CHATTER_ROWS, CHATTER_COLUMNS, CHATTER_PITCH = 4, 2, 18
 WEEKDAYS = "一二三四五六日"
 # What a headline is about, by the first of these words it holds, as an icon beside its age.
-TOPICS = (("bitcoin", "currency-bitcoin"), ("crypto", "currency-bitcoin"), ("etf", "chart-pie"), ("chip", "cpu"),
-          (" ai ", "brain"), ("robot", "brain"), ("spacex", "rocket"), ("tax", "receipt-tax"), ("irs", "receipt-tax"),
+TOPICS = (("bitcoin", "currency-bitcoin"), ("crypto", "currency-bitcoin"),
+          ("cryptocurrency", "currency-bitcoin"), ("cryptocurrencies", "currency-bitcoin"), ("etf", "chart-pie"),
+          ("chip", "cpu"), ("chipmaker", "cpu"), ("chipmaking", "cpu"), ("ai", "brain"), ("robot", "brain"),
+          ("robotic", "brain"), ("spacex", "rocket"), ("tax", "receipt-tax"), ("taxpayer", "receipt-tax"), ("irs", "receipt-tax"),
           ("buyback", "cash"), ("dividend", "cash"), ("holiday", "gift"), ("santa", "gift"), ("earnings", "report-money"),
           ("revenue", "report-money"), ("cash flow", "report-money"), ("price target", "target-arrow"),
           ("raises", "target-arrow"), ("hours", "clock"), ("stock", "chart-line"), ("shares", "chart-line"))
 
 
 def topic_icon(title):
-    text = f" {str(title).lower().replace('-', ' ')} "
-    return next((icon for word, icon in TOPICS if word in text), "news")
+    # Whole words and their plurals: "Netflix" is no ETF, "first" no IRS, "Chipotle" no chip.
+    text = str(title).lower().replace("-", " ")
+    return next((icon for word, icon in TOPICS if re.search(rf"\b{word}(?:e?s)?\b", text)), "news")
 
 
 def short_age(stamp, now):
