@@ -177,7 +177,7 @@ def test_hong_kong_event_mark_is_twenty_pixels_high_visible_and_keeps_the_venue(
 
 @pytest.mark.parametrize("colours", [DAY_COLORS, DEEP_NIGHT_COLORS], ids=["day", "night"])
 def test_unregistered_event_keeps_its_tier_mark_and_supplied_place_text(monkeypatch, colours):
-    tournament = {"tour": "WTA", "name": "New Invitational", "city": "Riverside Court"}
+    tournament = {"tour": "WTA", "name": "New Open", "city": "Riverside Court"}
     assert tennis_events.event_for(tournament) is None
     assert tennis.tournament_mark(tournament) == "tennis_wta_250"
     loaded, drawn, _pasted, icons = _render_header(monkeypatch, tournament, colours)
@@ -326,3 +326,25 @@ def test_verified_venue_art_replaces_the_pictogram_and_stays_visible_without_mut
     assert plugin._load_local_logo(path, (72, 20), alpha_threshold=8).tobytes() == source_bytes
     _loaded, _drawn, day_after_night, _icons = _render_header(monkeypatch, tournament, DAY_COLORS)
     assert day_after_night[-1][0].tobytes() == source_bytes
+
+
+@pytest.mark.parametrize("tour, label", [("ATP", "男单"), ("WTA", "女单")])
+def test_each_columns_header_says_whose_draw_it_is(monkeypatch, tour, label):
+    joint = {"tour": tour, "name": "Australian Open", "name_zh": "澳大利亚网球公开赛", "city": "Melbourne", "major": True}
+    _loaded, drawn, _pasted, _icons = _render_header(monkeypatch, joint, DAY_COLORS)
+    assert drawn[:2] == ["澳大利亚网球公开赛", label] and len(drawn) == 3
+
+
+@pytest.mark.parametrize("tour, label", [("ATP", "男单"), ("WTA", "女单")])
+def test_a_name_too_long_beside_the_events_own_logo_is_left_to_the_logo(monkeypatch, tour, label):
+    brisbane = {"tour": tour, "name": "Brisbane International presented by ANZ", "city": "Brisbane",
+                "place": "Brisbane, Australia"}
+    _loaded, drawn, _pasted, icons = _render_header(monkeypatch, brisbane, DAY_COLORS)
+    # The venue stays; no cut name.
+    assert drawn[0] == label and len(drawn) == 2 and len(icons) == 1
+
+
+def test_an_event_without_a_logo_keeps_its_whole_name_before_its_venue(monkeypatch):
+    event = {"tour": "WTA", "name": "Open Angers Loire", "city": "Riverside Court"}
+    _loaded, drawn, _pasted, icons = _render_header(monkeypatch, event, DAY_COLORS)
+    assert drawn == ["Open Angers Loire", "女单"] and icons == []

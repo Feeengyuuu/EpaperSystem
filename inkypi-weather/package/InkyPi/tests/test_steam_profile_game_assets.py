@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from PIL import Image
+from PIL import Image, ImageChops
 import pytest
 import requests
 
@@ -392,3 +392,53 @@ def test_pruning_takes_an_old_games_hero_with_its_group(tmp_path, monkeypatch):
     with SteamGameAssets(tmp_path, Session(picture((32, 32)))) as assets:
         assert assets.get_icon("126", (30, 30), {"appid": "126", "img_icon_url": ICON_HASH}) is not None
     assert {path.name for path in tmp_path.iterdir()} == {"126.json", "126-icon.png"}
+
+
+LOGO = game_assets.LOGO_URL.format(appid=APPID)
+
+
+def cut_out(size=(640, 360), box=(20, 120, 620, 240), colour=(250, 250, 250, 255)):
+    logo = Image.new("RGBA", size)
+    logo.paste(colour, box)
+    stream = BytesIO()
+    logo.save(stream, "PNG")
+    return Response(stream.getvalue())
+
+
+def test_a_games_title_is_set_on_its_hero_and_both_are_kept_for_an_offline_redraw(tmp_path):
+    session = Session(store_hero(), picture((1920, 620), (90, 40, 30)), cut_out())
+    with SteamGameAssets(tmp_path, session) as provider:
+        art = provider.get_title_art(APPID, (306, 126))
+    assert [url for _method, url, _kwargs in session.calls] == [game_assets.STORE_ITEMS_URL, HERO, LOGO]
+    assert art.size == (306, 126)
+    colours = {colour for _count, colour in art.getcolors(306 * 126)}
+    assert (90, 40, 30) in colours and (250, 250, 250) in colours
+    # Kept without its clear margins, and drawn again without a request.
+    with Image.open(tmp_path / f"{APPID}-logo.png") as kept:
+        assert kept.mode == "RGBA" and kept.size == (480, 96)
+    with SteamGameAssets(tmp_path, read_only=True) as later:
+        # (The kept hero is a JPEG: a shade apart at most.)
+        again = later.get_title_art(APPID, (306, 126))
+        assert max(most for _least, most in ImageChops.difference(again, art).getextrema()) <= 2
+        assert later.diagnostics["requests"] == 0
+
+
+@pytest.mark.parametrize("logo", [Response(status=404), picture((640, 360)), Response(b"not a picture")])
+def test_a_game_without_a_cut_out_title_shows_its_store_header_and_is_not_asked_again_soon(tmp_path, logo):
+    session = Session(store_hero(), picture((1920, 620), (90, 40, 30)), logo, details(), picture())
+    with SteamGameAssets(tmp_path, session) as provider:
+        assert provider.get_title_art(APPID, (306, 126)).getpixel((150, 60))[:3] == (30, 80, 120)
+    assert [url for _method, url, _kwargs in session.calls][-3:] == [LOGO, game_assets.APPDETAILS_URL, HEADER]
+    later = Session()
+    with SteamGameAssets(tmp_path, later) as provider:
+        assert provider.get_title_art(APPID, (306, 126)) is not None
+        # A flat or tall picture would cut the header's own title: its plain hero art is shown instead.
+        assert provider.get_title_art(APPID, (306, 80)) is None and provider.get_title_art(APPID, (306, 190)) is None
+        assert provider.get_art(APPID, (306, 80)).getpixel((150, 40))[0] == 90
+    assert later.calls == []
+
+
+def test_a_game_with_neither_art_nor_title_has_no_title_art(tmp_path):
+    with SteamGameAssets(tmp_path, read_only=True) as provider:
+        assert provider.get_title_art(APPID, (306, 126)) is None
+        assert provider.get_title_art("../1", (306, 126)) is None

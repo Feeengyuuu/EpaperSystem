@@ -37,6 +37,9 @@ SEED_ICON_CACHE = {}
 PLACE_LOGO = (72, 20)
 VENUE_SHARE = 0.36
 VENUE_ICON_WIDTH, VENUE_ICON_HEIGHT, VENUE_ICON_GAP = 15, 11, 3
+# The draw a column shows, after the tournament's name: a joint event's two columns read alike without it.
+DRAW_ZH = {"ATP": "男单", "WTA": "女单"}
+DRAW_GAP = 6
 
 
 def match_state_label(match, now):
@@ -171,8 +174,20 @@ class TennisRenderMixin:
             city, city_font = self._tennis_fit(draw, city, (x2 - x1) * VENUE_SHARE - icon_room,
                                               9, tour, min_size=8)
         city_w = place.width if place is not None else (self._text_width(draw, city, city_font) + icon_room if city else 0)
-        name, name_font = self._tennis_fit(draw, name, x2 - x - city_w - 14, 14, tour, bold=True, min_size=10)
-        self._draw_text_in_box(draw, (x, y1, x2 - city_w - 10, y1 + HEAD_HEIGHT), name, name_font, COLORS["text"])
+        whole = str(name)
+        name, name_font, draw_w = self._tennis_title_fit(draw, whole, x2 - x - city_w - 14, tour)
+        if name != whole and mark and key and key == event.get("mark"):
+            # The event's own logo already names it; a cut name beside it would add nothing.
+            name, name_font = "", self._tennis_font(tour, 14, True)
+        elif name != whole and city:
+            # The tournament's whole name comes before its venue in words.
+            city, city_w = "", 0
+            name, name_font, draw_w = self._tennis_title_fit(draw, whole, x2 - x - 14, tour)
+        end = x2 - city_w - 10
+        if name:
+            self._draw_text_in_box(draw, (x, y1, end - draw_w - DRAW_GAP, y1 + HEAD_HEIGHT), name, name_font, COLORS["text"])
+            x += self._text_width(draw, name, name_font) + DRAW_GAP
+        self._draw_text_in_box(draw, (x, y1, end, y1 + HEAD_HEIGHT), DRAW_ZH[tour], name_font, COLORS["text"])
         if place is not None:
             if place_key not in tennis_events.VENUE_MARKS_IN_COLOUR:
                 place = SportsDashboard._night_inked_mark(place)
@@ -183,6 +198,16 @@ class TennisRenderMixin:
             self._draw_tennis_venue_icon(draw, left, y1 + (HEAD_HEIGHT - VENUE_ICON_HEIGHT) // 2)
             self._draw_text_in_box(draw, (left + icon_room, y1, x2 - 6, y1 + HEAD_HEIGHT), city, city_font, COLORS["text"],
                                    align="right")
+
+    def _tennis_title_fit(self, draw, name, room, tour):
+        """(name, font, the width of the draw's label) with the label (DRAW_ZH) after the name in ``room``."""
+        for size in range(14, 9, -1):
+            font = self._tennis_font(tour, size, True)
+            label = self._text_width(draw, DRAW_ZH[tour], font)
+            fitted, font = self._tennis_fit(draw, name, room - label - DRAW_GAP, size, tour, bold=True, min_size=size)
+            if fitted == name:
+                break
+        return fitted, font, label
 
     @staticmethod
     def _draw_tennis_venue_icon(draw, x, y):
