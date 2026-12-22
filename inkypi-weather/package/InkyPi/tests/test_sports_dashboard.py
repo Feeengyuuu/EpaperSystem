@@ -12734,11 +12734,14 @@ def test_hltv_result_keeps_its_finish_and_claims_no_start_time():
     assert old["end"] is None and SportsDashboard._valve_match_datetime_labels(old) == ("12/13", "")
 
 
-@pytest.mark.parametrize("hour", [8, 13, 23])
-def test_hltv_result_does_not_displace_the_same_final_with_its_schedule(hour):
+@pytest.mark.parametrize("hour, finish", [(8, True), (13, True), (23, True), (13, False), (23, False)])
+def test_hltv_result_does_not_displace_the_same_final_with_its_schedule(hour, finish):
     la = ZoneInfo("America/Los_Angeles")
     now = datetime(2026, 12, 13, hour, 0, tzinfo=la)
-    hltv = SportsDashboard._parse_valve_cs_major_cards([_hltv_singapore_final()], la, now, {})[0]
+    row = _hltv_singapore_final()
+    if not finish:  # cached before the finish was kept
+        row.pop("finished_at")
+    hltv = SportsDashboard._parse_valve_cs_major_cards([row], la, now, {})[0]
     hltv["source_state"] = "HLTV LIVE"
     final = {
         "match_id": "bo3:1", "start": datetime(2026, 12, 13, 2, 50, tzinfo=la),

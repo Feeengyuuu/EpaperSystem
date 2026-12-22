@@ -750,8 +750,9 @@ class EsportsMixin:
                 if _has_pending_team(event) or not is_recent_result({"feed_fresh": True, **event}, now):
                     continue
                 # The same series is listed by HLTV a few minutes later and without its start or
-                # stage: the card that knows them keeps the place.
-                behind = 0 if event.get("start_known", True) else 15 * 60
+                # stage: the card that knows them keeps the place. A row cached before the finish was
+                # kept has only its day (noon here), so it ranks from the day's beginning.
+                behind = 0 if event.get("start_known", True) else 15 * 60 if event.get("end") else 12 * 60 * 60
                 results.append((finished.timestamp() - behind, card, event, source))
         if not results:
             return None
