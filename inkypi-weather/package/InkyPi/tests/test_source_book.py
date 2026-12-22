@@ -564,3 +564,75 @@ def test_a_damaged_failure_note_never_stops_a_source(tmp_path, failure):
                       "data": {"value": 1}, "failure": failure})
     book.load(spec, NOW + timedelta(hours=13), allow_network=True, context=_context())
     assert len(calls) == 1
+
+
+def _before_display(monkeypatch, wait, *, shown="page", refreshed="page", source=None):
+    """The scope of a refresh of ``refreshed`` while the rotation shows ``shown`` in ``wait`` seconds."""
+    from types import SimpleNamespace
+    from runtime import source_refresh_scope as scope
+    from runtime.refresh_contracts import CommandSource
+
+    monkeypatch.setattr(scope, "_next_display", None)
+    if shown is not None:
+        scope.note_next_display(SimpleNamespace(instance=SimpleNamespace(instance_uuid=shown)), wait)
+    return scope.source_refresh_scope(SimpleNamespace(source=source or CommandSource.BACKGROUND, instance_uuid=refreshed))
+
+
+def test_a_source_about_to_expire_is_fetched_for_the_pages_coming_turn(tmp_path, monkeypatch):
+    """2026-12-21, Tech Deals: a refresh at 16:22 reused feeds 1,723 s old with a fresh time of
+    1,800 s, and the page went on the panel at 16:27 as a stale one."""
+    book, calls = _book(tmp_path), []
+
+    def fetch(_context):
+        calls.append(1)
+        return {"value": len(calls)}
+
+    deals = Source("deals", {}, fetch, fresh_seconds=1800, usable_seconds=86400)
+    slow = Source("slow", {}, fetch, fresh_seconds=86400, usable_seconds=7 * 86400)
+    for source in (deals, slow):
+        book.load(source, NOW, allow_network=True, context=_context())
+    refresh = NOW + timedelta(seconds=1723)
+    # Another page is next, nothing is, the turn is far off, or it has passed: the reading stands.
+    for options in ({"shown": "other"}, {"shown": None}, {"wait": 3600}, {"wait": -900}, {"refreshed": None}):
+        with _before_display(monkeypatch, **{"wait": 280, **options}):
+            assert book.load(deals, refresh, allow_network=True, context=_context())["state"] == FRESH_CACHE
+    with _before_display(monkeypatch, 280):
+        assert book.load(deals, refresh, allow_network=False, context=_context())["state"] == FRESH_CACHE
+        assert book.load(slow, refresh, allow_network=True, context=_context())["state"] == FRESH_CACHE
+        assert len(calls) == 2
+        assert book.load(deals, refresh, allow_network=True, context=_context())["state"] == LIVE
+        # A second refresh in the same step does not ask again, however short the fresh time.
+        signs = Source("signs", {}, fetch, fresh_seconds=300, usable_seconds=3600)
+        for seconds, state in ((0, LIVE), (60, FRESH_CACHE), (130, LIVE)):
+            moment = refresh + timedelta(seconds=seconds)
+            assert book.load(signs, moment, allow_network=True, context=_context())["state"] == state
+    shown = book.load(deals, refresh + timedelta(seconds=285), allow_network=False, context=_context())
+    assert shown["state"] == FRESH_CACHE
+
+
+def test_an_early_fetch_that_fails_leaves_the_reading_fresh(tmp_path, monkeypatch):
+    from requests import exceptions
+    from utils.http_client import HttpClient
+
+    class Broken:
+        def request(self, *_args, **_kwargs):
+            raise exceptions.ConnectionError("provider details")
+
+    book = _book(tmp_path)
+    book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    fetch = lambda ctx: HttpClient(session=Broken()).request_json("GET", "https://example.test", context=ctx).data  # noqa: E731
+    with _before_display(monkeypatch, 200):
+        early = book.load(_source(fetch), NOW + timedelta(seconds=400), allow_network=True, context=_context())
+    assert (early["state"], early["data"], early["error"]) == (FRESH_CACHE, {"value": 1}, "HttpClientError")
+    assert not book.transient_network_failure
+
+
+def test_a_manual_refresh_does_not_fetch_ahead(tmp_path, monkeypatch):
+    from runtime.refresh_contracts import CommandSource
+    from runtime.source_refresh_scope import manual_refresh, needed_seconds
+
+    with _before_display(monkeypatch, 200, source=CommandSource.MANUAL):
+        assert manual_refresh() and needed_seconds() is None
+    with _before_display(monkeypatch, 200):
+        assert not manual_refresh() and 280 < needed_seconds() <= 290
+    assert not manual_refresh() and needed_seconds() is None

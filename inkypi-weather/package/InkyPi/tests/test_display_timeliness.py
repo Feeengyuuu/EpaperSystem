@@ -117,3 +117,30 @@ def test_presence_uses_other_theme_offline_art_and_updates_only_status(tmp_path,
         assert image.info["steam_profile_full_updated_at"] == earlier["full_updated_at"]
         assert image.info["steam_profile_status_updated_at"] > earlier["status_updated_at"]
     assert calls == [1]
+
+
+def test_the_page_shown_next_is_refreshed_with_its_turn_in_mind(tmp_path, monkeypatch):
+    from runtime import source_refresh_scope as scope
+    from runtime.refresh_contracts import CommandKind, CommandSource, RefreshCommand, RefreshIntent
+    from tests.test_refresh_task import _make_runtime_task, _queue_and_process
+
+    monkeypatch.setattr(scope, "_next_display", None)
+    task, device_config, clock = _make_runtime_task(tmp_path, playlists=[])
+    upcoming = SimpleNamespace(instance=SimpleNamespace(instance_uuid="next-page", plugin_id="tech_deals"))
+    monkeypatch.setattr(device_config, "get_playlist_manager", lambda: SimpleNamespace(
+        peek_next_active_instance=lambda _now, _ready: upcoming))
+    monkeypatch.setattr(task, "_get_rotation_wait_seconds", lambda: 240)
+    task._collect_due_refresh_candidates(SimpleNamespace(plugins=[]), {}, {}, {}, NOW)
+    needed = {}
+    monkeypatch.setattr(task, "_run_memory_maintenance", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(task, "_execute_command", lambda command: needed.update(
+        {(command.instance_uuid, command.source.value): scope.needed_seconds()}))
+    for page, source in (("next-page", CommandSource.BACKGROUND), ("other", CommandSource.BACKGROUND),
+                         ("next-page", CommandSource.MANUAL)):
+        _queue_and_process(task, RefreshCommand.create(
+            kind=CommandKind.CACHE_REFRESH, source=source, plugin_id="tech_deals", instance_uuid=page,
+            structural_generation=1, settings_revision=1, payload={"playlist_name": "Daily"},
+            now_monotonic=clock.monotonic(), deadline_monotonic=clock.monotonic() + 180, priority=10,
+            intent=RefreshIntent.DATA_REFRESH))
+    assert 320 < needed.pop(("next-page", "background")) <= 330
+    assert needed == {("other", "background"): None, ("next-page", "manual"): None}

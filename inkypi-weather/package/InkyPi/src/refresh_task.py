@@ -132,7 +132,7 @@ from runtime.degraded_data import (
 )
 from runtime.long_task_executor import InstanceIdentity
 from runtime.plugin_execution import PluginExecutionContext
-from runtime.source_refresh_scope import source_refresh_scope
+from runtime.source_refresh_scope import note_next_display, source_refresh_scope
 from runtime.refresh_planning import (
     LIVE_REFRESH_RENEWS_DATA, InstanceDueInput, RefreshPlan, align_datetime_tz, collect_due_candidates,
     plan_candidate, plan_reserved_presentation,
@@ -2578,6 +2578,7 @@ class RefreshTask:
         upcoming = self.device_config.get_playlist_manager().peek_next_active_instance(
             current_dt, frozenset(cache_candidates),
         )
+        note_next_display(upcoming, self._get_rotation_wait_seconds())
         for instance in active.plugins:
             plugin_config = self.device_config.get_plugin(instance.plugin_id)
             presentation_enabled = (

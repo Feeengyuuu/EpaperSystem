@@ -22,7 +22,7 @@ from typing import Any
 from plugins.base_plugin.render_provenance import SourceProvenance
 from runtime.long_task_executor import current_instance_identity
 from runtime.source_diagnostics import record_groups
-from runtime.source_refresh_scope import manual_refresh
+from runtime.source_refresh_scope import manual_refresh, needed_seconds
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
 from utils.http_client import HttpClientError, HttpStatusError, observe_http_reads
@@ -42,6 +42,8 @@ CLOCK_SKEW_SECONDS = 300
 FAILURE_WAITS = (0, 1800, 3600, 3 * 3600, 6 * 3600)
 FAILURE_WAIT_SHARE = 0.25
 MAX_FAILURE_REASONS = 8
+# A reading this new is not fetched again for the page's coming turn, however short its fresh time.
+EARLY_MIN_AGE_SECONDS = 120
 _UNREAD = object()
 
 
@@ -241,6 +243,13 @@ class SourceBook:
             self._groups.clear()
 
     @staticmethod
+    def _expires_before_display(source, age):
+        """Whether a fresh reading would be past its fresh time once the page, shown next, is drawn
+        again for the panel. A source with more time left than that is left alone."""
+        needed = needed_seconds()
+        return needed is not None and age >= EARLY_MIN_AGE_SECONDS and age + needed >= source.fresh_seconds
+
+    @staticmethod
     def _reading(cached, state, error=""):
         return {**{key: value for key, value in cached.items() if key != "failure"}, "state": state, "error": error}
 
@@ -249,8 +258,9 @@ class SourceBook:
             return {"data": {}, "fetched_at": None, "state": DISABLED, "error": "not_configured"}
         cached = self.read(source) if kept is _UNREAD else kept
         age = self._age(cached, now) if cached else None
-        if (cached and not force and age is not None and cached.get("schema") == self.schema
-                and -CLOCK_SKEW_SECONDS <= age < source.fresh_seconds):
+        fresh = (cached is not None and age is not None and cached.get("schema") == self.schema
+                 and -CLOCK_SKEW_SECONDS <= age < source.fresh_seconds)
+        if fresh and not force and not (allow_network and self._expires_before_display(source, age)):
             return self._reading(cached, FRESH_CACHE)
         error = ""
         if allow_network and not force and self._resting(source, cached, now):
@@ -305,10 +315,13 @@ class SourceBook:
                         status = f", HTTP {exc.status}"
                 if error:
                     self._note_failure(source, cached, now, error + status, context)
-            self._network_failure |= transient
+            # A reading that is still fresh needs no early second attempt.
+            self._network_failure |= transient and not fresh
             self._retry_blocked |= not transient
         if cached and age is not None and -CLOCK_SKEW_SECONDS <= age <= source.usable_seconds:
-            return self._reading(cached, STALE_CACHE, error)
+            # Fetched ahead of its time in vain, or forced: the kept reading is still a fresh one.
+            early = fresh and not force
+            return self._reading(cached, FRESH_CACHE if early else STALE_CACHE, error)
         return {"data": {}, "fetched_at": None, "state": UNAVAILABLE, "error": error or "no_cache"}
 
 
