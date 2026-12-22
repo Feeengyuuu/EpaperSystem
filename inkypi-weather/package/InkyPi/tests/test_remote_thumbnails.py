@@ -338,3 +338,22 @@ def test_a_thumbnail_is_stored_at_the_default_png_effort_and_reads_back_the_same
     # The fake server draws its own picture first; the stored thumbnail is the last save.
     assert saved == [{"format": "PNG"}, {"format": "PNG", "compress_level": 6}]
     assert (cached.mode, cached.size, cached.tobytes()) == (fetched.mode, fetched.size, fetched.tobytes())
+
+
+@pytest.mark.parametrize("damaged", [b"", b"not a picture", None])
+def test_a_cached_picture_that_no_longer_opens_is_downloaded_again(tmp_path, damaged):
+    """A file lost to a worn card stayed a placeholder for as long as its page listed it."""
+    url = "https://example.test/cover.png"
+    path = tmp_path / _key(url, True)
+    path.write_bytes(_png("red")[:60] if damaged is None else damaged)
+    http = _Pages({url: _png("blue")})
+    args = _asking(http)
+    # A redraw from the cache leaves the file alone and shows the placeholder.
+    before = path.read_bytes()
+    assert load_thumbnails([url], tmp_path, **{**args, "cached_only": True}) == {}
+    assert path.read_bytes() == before and http.asked == []
+    with load_thumbnails([url], tmp_path, **args)[url] as again:
+        assert again.getpixel((0, 0)) == (0, 0, 255, 255)
+    with load_thumbnails([url], tmp_path, **{**args, "cached_only": True})[url] as kept:
+        assert kept.getpixel((0, 0)) == (0, 0, 255, 255)
+    assert http.asked == [url]

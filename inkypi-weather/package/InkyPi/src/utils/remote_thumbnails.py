@@ -164,8 +164,7 @@ def load_thumbnails(urls, cache_dir, *, http, context, cached_only, safe_url, us
                         if _fresh(cached, revalidate_seconds):
                             continue
                 except (OSError, ValueError):
-                    if revalidate_seconds is None:
-                        continue
+                    pass  # A file that no longer opens (a worn card) is as good as missing.
             if cached_only or task.remaining_seconds() < MIN_SECONDS_PER_IMAGE:
                 continue
             task.raise_if_cancelled()
