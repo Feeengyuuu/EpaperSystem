@@ -136,7 +136,7 @@ from runtime.refresh_planning import (
     plan_candidate, plan_reserved_presentation,
 )
 from runtime.bounded_parallel_stage import BoundedParallelStageRunner
-from runtime.command_memory import CommandPeakMeter
+from runtime.command_memory import CommandPeakMeter, memory_and_write_fields
 from runtime.execution_policy import ExecutionClass, plugin_execution_class
 from runtime.resource_governor import RuntimeResourceGovernor
 from runtime.render_arbiter import RenderArbiter
@@ -8993,7 +8993,7 @@ class RefreshTask:
         logger.info(
             "Memory maintenance skipped for command. | reason: %s | "
             "skip_reason: %s | plugin_id: %s | source: %s | intent: %s | "
-            "process_rss_mb: %s | process_hwm_mb: %s | command_peak_mb: %s",
+            "process_rss_mb: %s | process_hwm_mb: %s | command_peak_mb: %s | %s",
             reason,
             skip_reason,
             getattr(command, "plugin_id", None),
@@ -9002,6 +9002,7 @@ class RefreshTask:
             self._rounded_mb(process_memory["rss_mb"]),
             self._rounded_mb(process_memory["hwm_mb"]),
             self._command_peak_field(process_memory),
+            memory_and_write_fields(self._command_peak_meter),
         )
 
     def _run_memory_maintenance(self, reason, force=False, *, command=None):
@@ -9051,7 +9052,7 @@ class RefreshTask:
             "source: %s | intent: %s | process_rss_mb: %s | "
             "process_hwm_mb: %s | collected_objects: %s | "
             "malloc_trim: %s | available_mb_before: %s | available_mb_after: %s | "
-            "swap_percent_after: %s | command_peak_mb: %s",
+            "swap_percent_after: %s | command_peak_mb: %s | %s",
             reason,
             getattr(command, "plugin_id", None),
             getattr(source, "value", source),
@@ -9064,6 +9065,7 @@ class RefreshTask:
             None if after is None else round(after.get("available_mb", 0.0), 1),
             None if after is None else round(after.get("swap_percent", 0.0), 1),
             self._command_peak_field(process_memory),
+            memory_and_write_fields(self._command_peak_meter),
         )
         return {
             "collected_objects": collected_objects,
