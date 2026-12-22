@@ -15,10 +15,10 @@ from utils.ledger_page import draw_line_icon
 
 
 # How much of a picture's shade and hue is left at most, and the shade it may have on average.
-SHADE, HUE = {False: 0.24, True: 0.34}, {False: 0.46, True: 0.55}
-MEAN_SHADE = {False: 0.11, True: 0.12}
+SHADE, HUE = {False: 0.24, True: 0.24}, {False: 0.46, True: 0.4}
+MEAN_SHADE = {False: 0.11, True: 0.08}
 # A flat ground's colour as a tint of the paper.
-TINT = {False: 0.15, True: 0.24}
+TINT = {False: 0.15, True: 0.14}
 # A box this many times wider than a picture is not simply covered with it.
 WIDER = 1.25
 FOCUS = 0.32
@@ -32,7 +32,7 @@ FLAT_SHARE, FLAT_TOLERANCE = 0.8, 36
 SEAL_SHARE, CORNER = 0.5, 3
 MARK_HEIGHT, MARK_WIDTH, MARK_PLACE = 0.88, 0.46, 0.84
 # A small mark is drawn stronger than a photo; in the lead's box it is large, with a table over it.
-MARK_SHADE, SMALL_BOX = {False: 0.38, True: 0.42}, 120
+MARK_SHADE, LARGE_MARK_SHADE, SMALL_BOX = {False: 0.38, True: 0.22}, {False: 0.24, True: 0.15}, 120
 PROBE = 64
 # Less than this between a colour's channels is a grey.
 GREY = 24
@@ -138,7 +138,7 @@ def _mark(picture, ground, size, accent, night):
     own = tuple(round(value) for value in ImageStat.Stat(art, mask).mean)
     page = Image.new("RGB", size, _tint(next((colour for colour in (ground, own) if _coloured(colour)), accent), night))
     at = (min(width - art.width - 4, round(width * MARK_PLACE - art.width / 2)), (height - art.height) // 2)
-    page.paste(_pressed(art, (MARK_SHADE if height < SMALL_BOX else SHADE)[night], night), at, mask)
+    page.paste(_pressed(art, (MARK_SHADE if height < SMALL_BOX else LARGE_MARK_SHADE)[night], night), at, mask)
     return page
 
 

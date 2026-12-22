@@ -23,8 +23,15 @@ from . import backdrops, marks, sources
 # Each subject's line icon and colour.
 KINDS = {"政治": ("building-bank", "blue"), "地缘": ("world", "red"), "科技": ("cpu", "teal"), "文娱": ("star", "orange"),
          "健康": ("heart-rate-monitor", "violet"), "航天": ("rocket", "violet")}
-# Orange deep enough for figures on a pale picture.
-ON_PICTURES = {"orange": (216, 92, 0)}
+# By day an orange deep enough for figures on a pale picture. At night the figures are white, and icons,
+# lines and arrows keep to hues the panel's white, yellow, green and red inks make: a blue or a violet
+# is mostly its dark blue ink, and is lost on a dark picture.
+ON_PICTURES = {
+    False: {"orange": (216, 92, 0)},
+    True: {"ink": (255, 255, 255), "muted": (255, 255, 255), "past": (100, 104, 108), "up": (0, 255, 0), "down": (255, 0, 0),
+           "blue": (190, 225, 255), "orange": (255, 190, 0), "teal": (90, 255, 150), "violet": (255, 130, 130),
+           "red": (255, 80, 40)},
+}
 RACE = ("blue", "orange", "teal", "violet")
 LEFT, LEAD_RIGHT = 12, 500
 # The boxes the pictures fill: the lead's, the tiles' columns and rows, and the movers' rows.
@@ -74,7 +81,12 @@ def _utc(stamp):
 
 def _move(canvas, x, y, before, after, size=12, align="left"):
     points = points_between(before, after)
-    return canvas.change(x, y, points, str(abs(points)), size, align)
+    return canvas.change(x, y, points, str(abs(points)), size, align, "ink" if canvas.night else None)
+
+
+def _figure(canvas, colour):
+    """A chance's colour: its line's or its subject's by day, white at night."""
+    return "ink" if canvas.night else colour
 
 
 def _art(images, url):
@@ -253,7 +265,7 @@ def _table(canvas, outcomes, histories, images):
                            canvas.color(colour))
         x = TABLE_LEFT + 36
         canvas.write(x, y - 7, outcome["name"], 12, width=LEAD_RIGHT - x)
-        canvas.write(x, y + 8, chance_text(outcome["chance"]), 14, FIGURE, colour)
+        canvas.write(x, y + 8, chance_text(outcome["chance"]), 14, FIGURE, _figure(canvas, colour))
         if outcome.get("week") is not None:
             _move(canvas, 462, y + 8, outcome["chance"] - outcome["week"], outcome["chance"], 12, "right")
         before = _past(points, days, needed) if heading else None
@@ -288,7 +300,7 @@ def _tile(canvas, event, points, x, y):
         line_y = y + 48 + number * 18
         canvas.write(x, line_y, outcome["name"], _fitted(canvas, outcome["name"], (12, 11, 10), 116), width=116)
         canvas.write(x + 157, line_y, chance_text(outcome["chance"]), 16 if number == 0 else 13, FIGURE,
-                     colour if number == 0 else "ink", "right")
+                     _figure(canvas, colour) if number == 0 else "ink", "right")
         change = outcome.get("change")
         if number == 0 and change is not None and points_between(outcome["chance"] - change, outcome["chance"]):
             _move(canvas, x + 162, line_y, outcome["chance"] - change, outcome["chance"], 12)
@@ -326,7 +338,7 @@ def _movers(canvas, payload, images):
         canvas.write(left + 26, line_y, chance_text(before), 14)
         chances = [chance for _stamp, chance in histories.get(mover.get("token")) or []]
         canvas.line((left + 68, line_y - 10, left + 148, line_y + 10), chances, colour, dot=4, low=0, high=1)
-        canvas.write(left + 162, line_y, chance_text(mover["chance"]), 20, FIGURE, colour)
+        canvas.write(left + 162, line_y, chance_text(mover["chance"]), 20, FIGURE, _figure(canvas, colour))
         _move(canvas, right, line_y, before, mover["chance"], 15, "right")
 
 
@@ -341,7 +353,7 @@ def _reading_note(payload, now):
 def render_page(dimensions, payload, settings, now, images):
     now = sources.local_now(now)
     canvas = LedgerCanvas(is_night(settings), family=(settings or {}).get("fontFamily"),
-                          palette=None if is_night(settings) else ON_PICTURES)
+                          palette=ON_PICTURES[is_night(settings)])
     placed = paste_local_wordmark(canvas.image, marks.ASSETS / "title_wordmark.png", (12, 4, 236, 50), align="left")
     x = placed[2] if placed else 14 + canvas.write(14, 26, "世界赔率榜", 28)
     canvas.put(load_source_logo(marks.ASSETS / "logos" / "polymarket.png", 18, canvas.color("ink") if canvas.night else None),

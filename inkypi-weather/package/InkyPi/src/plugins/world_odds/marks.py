@@ -7,7 +7,7 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from utils.picture_grounds import cut_flat_ground, light_on_dark
 
@@ -63,6 +63,17 @@ def _negative(logo):
     turned = light_on_dark(logo.convert("RGB"))
     turned.putalpha(logo.getchannel("A"))
     return turned
+
+
+def _lifted(logo):
+    """``logo`` with its dark hues paler, so that a deep blue is seen on black; its black stays."""
+    red, green, blue, alpha = logo.split()
+    high = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    hue = ImageChops.subtract(high, ImageChops.darker(ImageChops.darker(red, green), blue))
+    dark = logo.convert("L").point(lambda value: max(0, min(150, (110 - value) * 3)))
+    lifted = Image.composite(Image.new("RGB", logo.size, WHITE), logo.convert("RGB"), ImageChops.multiply(dark, hue))
+    lifted.putalpha(alpha)
+    return lifted
 
 
 def outcome_kind(name):
@@ -130,6 +141,8 @@ def outcome_mark(canvas, name, art, x, middle, side, color):
             logo = ImageOps.contain(logo, (side, side), Image.Resampling.LANCZOS)
             if not _drawn_for(art, canvas.night) and _lost(logo, canvas.night):
                 logo = _negative(logo)
+            if canvas.night:
+                logo = _lifted(logo)
             canvas.image.paste(logo, (x + (side - logo.width) // 2, top + (side - logo.height) // 2), logo)
     elif kind in ("yes", "no", "none"):
         # A bare tick, cross or slashed ring: no disc behind it.

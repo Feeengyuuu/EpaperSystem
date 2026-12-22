@@ -64,9 +64,11 @@ def test_the_lead_names_four_outcomes_with_their_odds_and_moves(drawn, mode):
     canvas = drawn(_payload(), mode)
     words = canvas.words()
     assert {"今日最热", "24 小时成交 $820K", "累计 $750.0M", "持仓 $13.0M", "523 条评论", "686 天后揭晓"} <= set(words)
-    assert [canvas.tone(text) for text in ("29%", "21%", "13%")] == ["blue", "orange", "teal"] and "Fifth" not in words
+    # At night the figures are white and the bar beside each has its line's colour.
+    tones = ["blue", "orange", "teal"] if mode == "day" else ["ink"] * 3
+    assert [canvas.tone(text) for text in ("29%", "21%", "13%")] == tones and "Fifth" not in words
     assert {"比上周", "比去年", "新"} <= set(words)  # John McEntee has no last year
-    assert canvas.tone("5") == "down" and "概率 = 预测市场的成交价" in words
+    assert canvas.tone("5") == ("down" if mode == "day" else "ink") and "概率 = 预测市场的成交价" in words
 
 
 def test_the_race_dates_the_leaders_highest_day(drawn):
@@ -191,7 +193,24 @@ def test_ink_reads_on_every_ground(art, size):
         assert ground.size == size
         mean = tuple(round(value) for value in ImageStat.Stat(ground).mean)
         worst = min(contrast_ratio(colour, palette["ink"]) for _count, colour in ground.getcolors(ground.width * ground.height))
-        assert contrast_ratio(mean, palette["ink"]) > 9 and worst > 4.5, (night, mean, worst)
+        assert contrast_ratio(mean, palette["ink"]) > (13 if night else 9) and worst > (7 if night else 4.5), (night, mean, worst)
+
+
+def test_night_colours_stay_solid_in_the_panels_six_inks():
+    """A hue made mostly of black or dark blue dots breaks a thin line or a small figure up on a dark picture."""
+    inks = Image.new("P", (1, 1))
+    inks.putpalette([0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 0, 255, 0, 0, 0, 255, 0] + [0, 0, 0] * 250)
+    for name, colour in render.ON_PICTURES[True].items():
+        if name != "past":  # the gridlines, meant to stand back
+            dots = Image.new("RGB", (60, 60), colour).quantize(palette=inks, dither=Image.Dither.FLOYDSTEINBERG).histogram()
+            assert dots[0] + dots[1] < 0.3 * 3600, name
+    assert set(render.RACE) | {colour for _icon, colour in render.KINDS.values()} <= set(render.ON_PICTURES[True])
+
+
+def test_the_moves_and_chances_are_white_at_night_beside_their_coloured_arrows_and_lines(drawn):
+    canvas = drawn(_payload(), "night")
+    assert all(colour in ("ink", "muted") for _x, _y, text, colour in canvas.texts if text.endswith("%") or text.isdigit())
+    assert (0, 255, 0) in set(canvas.image.get_flattened_data()) and (255, 0, 0) in set(canvas.image.get_flattened_data())
 
 
 def test_a_portrait_keeps_its_whole_head_in_a_wide_box_and_its_backdrop_runs_on():
@@ -286,6 +305,9 @@ def test_a_logo_has_no_plate_and_is_turned_where_the_page_would_swallow_it():
     assert top == corner == paper and min(middle) > 215
     paper, middle, _top, _corner = drawn_logo(ImageChops.invert(wide), "day")
     assert max(middle) < 40
+    blue = Image.new("RGB", (200, 200), (255, 255, 255))
+    ImageDraw.Draw(blue).rectangle((10, 70, 190, 130), fill=(0, 0, 255))
+    assert min(drawn_logo(blue, "night")[1]) > 90 and drawn_logo(blue, "day")[1] == (0, 0, 255)
     face = Recorder()
     marks.outcome_mark(face, "J.D. Vance", _portrait(), 100, 100, 24, (0, 0, 0))
     assert face.image.getpixel((112, 90)) != face.color("paper")
