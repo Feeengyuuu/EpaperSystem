@@ -497,6 +497,8 @@ class Weather(BasePlugin):
         data = {
             "current_date": dt.strftime("%A, %B %d"),
             "current_day_icon": self.get_plugin_dir(f'icons/{current_icon}.png'),
+            # Smoke, haze and dust share the fog's icon; only the id tells them apart.
+            "condition_id": current.get("weather")[0].get("id"),
             "current_temperature": str(round(current.get("temp"))),
             "feels_like": str(round(current.get("feels_like"))),
             "temperature_unit": UNITS[units]["temperature"],
@@ -735,8 +737,8 @@ class Weather(BasePlugin):
             forecast.append(
                 {
                     "day": day_label,
-                    "high": int(day["temp"]["max"]),
-                    "low": int(day["temp"]["min"]),
+                    "high": round(day["temp"]["max"]),
+                    "low": round(day["temp"]["min"]),
                     "icon": weather_icon_path,
                     "moon_phase_pct": moon_pct,
                     "moon_phase_icon": moon_icon_path,
@@ -790,8 +792,8 @@ class Weather(BasePlugin):
 
             forecast.append({
                 "day": day_label,
-                "high": int(temp_max[i]) if i < len(temp_max) else 0,
-                "low": int(temp_min[i]) if i < len(temp_min) else 0,
+                "high": round(temp_max[i]) if i < len(temp_max) else 0,
+                "low": round(temp_min[i]) if i < len(temp_min) else 0,
                 "icon": weather_icon_path,
                 "moon_phase_pct": f"{illum_pct:.0f}",
                 "moon_phase_icon": moon_icon_path,
@@ -850,7 +852,7 @@ class Weather(BasePlugin):
                 precip_value = total_precip_mm 
             hour_forecast = {
                 "time": self.format_time(dt, time_format, hour_only=True),
-                "temperature": int(hour.get("temp")),
+                "temperature": round(hour.get("temp")),
                 "precipitation": hour.get("pop"),
                 "rain": round(precip_value, 2),
                 "icon": self.get_plugin_dir(f'icons/{icon_name}.png')
@@ -910,7 +912,7 @@ class Weather(BasePlugin):
             icon_name = self.map_weather_code_to_icon(code, is_day)
             hour_forecast = {
                 "time": self.format_time(dt, time_format, True),
-                "temperature": int(sliced_temperatures[i]) if i < len(sliced_temperatures) else 0,
+                "temperature": round(sliced_temperatures[i]) if i < len(sliced_temperatures) else 0,
                 "precipitation": (sliced_precipitation_probabilities[i] / 100) if i < len(sliced_precipitation_probabilities) else 0,
                 "rain": (sliced_rain[i]) if i < len(sliced_rain) else 0,
                 "icon": self.get_plugin_dir(f"icons/{icon_name}.png")

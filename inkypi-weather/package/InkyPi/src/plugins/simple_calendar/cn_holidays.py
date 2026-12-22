@@ -4,16 +4,21 @@ timor.tech holiday API, with the traditional festivals and observances a holiday
 
 Each day becomes one calendar event: {"date", "title", "day_off"}, ``day_off`` "off" for a day off,
 "work" for a make-up workday and None for a festival that is not a day off. A run of days off shares
-one title ("国庆节 休7天"), so the agenda lists the run once.
+one title ("国庆节 休7天"), so the agenda lists the run once; "festival_day" marks the day in it that is
+the festival itself (days off can start before it).
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import date, timedelta
 
+from runtime.long_task_executor import current_task_context
+from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.http_client import get_http_client
 from utils.lunar_dates import QIXI, SPRING, lunar_festival
 
+logger = logging.getLogger(__name__)
 CN_HOLIDAY_URL = "https://timor.tech/api/holiday/year/{year}"
 CN_HOLIDAY_MAX_BYTES = 64 * 1024
 CN_HOLIDAY_TIMEOUT_SECONDS = 15
@@ -24,14 +29,33 @@ SPRING_DAY_NAMES = frozenset({"春节", "除夕", "初一", "初二", "初三", 
 # Observances that are not days off, by fixed date.
 OBSERVANCES = ((3, 8, "妇女节"), (3, 12, "植树节"), (5, 4, "青年节"), (6, 1, "儿童节"), (7, 1, "建党节"),
                (8, 1, "建军节"), (9, 10, "教师节"))
+# {year: the last payload that listed its days}, for the hours the API does not answer.
+_LAST_LISTED: dict[int, dict] = {}
 
 
 def fetch_year(year, context=None) -> dict:
-    """The holiday API's payload for ``year``."""
-    response = get_http_client().request_json(
-        "GET", CN_HOLIDAY_URL.format(year=int(year)), context=context, timeout=CN_HOLIDAY_TIMEOUT_SECONDS,
-        max_bytes=CN_HOLIDAY_MAX_BYTES, headers={"User-Agent": "InkyPi SimpleCalendar/1.0", "Accept": "application/json"})
-    return response.data
+    """The holiday API's payload for ``year``; when it fails, the last one it gave."""
+    year = int(year)
+    try:
+        payload = get_http_client().request_json(
+            "GET", CN_HOLIDAY_URL.format(year=year), context=context, timeout=CN_HOLIDAY_TIMEOUT_SECONDS,
+            max_bytes=CN_HOLIDAY_MAX_BYTES,
+            headers={"User-Agent": "InkyPi SimpleCalendar/1.0", "Accept": "application/json"}).data
+    except Exception as exc:
+        if isinstance(exc, TaskCancelled):
+            # The request's own time running out is a failure like any other; the refresh's is not.
+            task = context or current_task_context()
+            if task is not None:
+                task.raise_if_cancelled()
+            if not isinstance(exc, TaskDeadlineExceeded):
+                raise
+        if year not in _LAST_LISTED:
+            raise TimeoutError("holiday API did not answer in time") if isinstance(exc, TaskDeadlineExceeded) else exc
+        logger.warning("China holiday API unavailable, keeping the days it gave before | error_type=%s", type(exc).__name__)
+        return _LAST_LISTED[year]
+    if isinstance(payload, dict) and payload.get("holiday"):
+        _LAST_LISTED[year] = payload
+    return payload
 
 
 def _festival(name):
@@ -58,7 +82,10 @@ def official_days(payload, year) -> list[dict]:
     def close_run():
         if run:
             title = f"{_festival(run[0][1].get('name'))} 休{len(run)}天"
-            events.extend({"date": day, "title": title, "day_off": DAY_OFF} for day, _raw in run)
+            # Its first day at triple pay; 除夕 is one too, but the day before 春节.
+            festival = next((day for day, raw in run if raw.get("wage") == 3 and raw.get("name") != "除夕"), None)
+            events.extend({"date": day, "title": title, "day_off": DAY_OFF,
+                           **({"festival_day": True} if day == festival else {})} for day, _raw in run)
             run.clear()
 
     for day, raw in entries:

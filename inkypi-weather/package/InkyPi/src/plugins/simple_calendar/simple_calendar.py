@@ -66,6 +66,9 @@ CALENDAR_SOURCE_MAX_BYTES = 8 * 1024 * 1024
 CALENDAR_SOURCE_MAX_REDIRECTS = 4
 
 CN_HOLIDAY_PROVIDER = "cn_official"
+# Google's China calendar, once the default and still saved in older instances: it names the holidays
+# but not their make-up workdays, so the holiday API is read in its place.
+CN_HOLIDAY_FEED = "/china__zh_cn@holiday.calendar.google.com/"
 # A day off ("off") or make-up workday ("work") an event marks, shown as 休 / 班 on its day.
 DAY_OFF_KINDS = frozenset({"off", "work"})
 
@@ -366,6 +369,10 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         tz = pytz.timezone(timezone_name)
         selected_date = self._get_selected_date(settings, tz)
         reference_dt = None if settings.get("customDate") else datetime.now(tz)
+        # A prepared page pins today's date and carries the moment it is shown.
+        shown_at = self._shown_at(settings, tz)
+        if shown_at is not None and shown_at.date() == selected_date:
+            reference_dt = shown_at
         language = self._get_locale_key(settings.get("language") or settings.get("locale", "en"))
         locale_data = LOCALE_DATA.get(language)
 
@@ -941,17 +948,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
     def _scene_time(self, settings, selected_date, tz, reference_dt=None):
         """The moment the panel's host speaks to, on the selected date."""
-        moment = None
-        raw = (settings or {}).get(self._SCENE_TIME_SETTING)
-        if raw:
-            try:
-                moment = datetime.fromisoformat(str(raw))
-            except ValueError:
-                moment = None
-            if moment is not None and moment.tzinfo is None:
-                moment = tz.localize(moment)
-        if moment is None:
-            moment = reference_dt
+        moment = self._shown_at(settings, tz) or reference_dt
         if moment is None:
             # A pinned date without a moment (previews, tests) reads as midday.
             return tz.localize(datetime(selected_date.year, selected_date.month, selected_date.day, 12))
@@ -959,6 +956,17 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         if moment.date() != selected_date:
             moment = tz.localize(datetime.combine(selected_date, moment.time()))
         return moment
+
+    def _shown_at(self, settings, tz):
+        """The moment a prepared presentation is for, or None."""
+        raw = (settings or {}).get(self._SCENE_TIME_SETTING)
+        try:
+            moment = datetime.fromisoformat(str(raw)) if raw else None
+        except ValueError:
+            return None
+        if moment is None:
+            return None
+        return moment.astimezone(tz) if moment.tzinfo else tz.localize(moment)
 
     def _get_weather_panel_background_path(self, settings, device_config, selected_date=None):
         return self._weather_panel_background_for(
@@ -1895,11 +1903,13 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             "kind": kind,
             "time": time_label,
         }
-        starts_at = event.get("starts_at")
-        if isinstance(starts_at, datetime):
-            normalized["starts_at"] = starts_at
+        for key in ("starts_at", "ends_at"):
+            if isinstance(event.get(key), datetime):
+                normalized[key] = event[key]
         if event.get("day_off") in DAY_OFF_KINDS:
             normalized["day_off"] = event["day_off"]
+        if event.get("festival_day") is True:
+            normalized["festival_day"] = True
         return normalized
 
     @staticmethod
@@ -1912,10 +1922,13 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             "kind": event["kind"],
             "time": event.get("time", ""),
         }
-        if event.get("starts_at"):
-            serialized["starts_at"] = event["starts_at"].isoformat()
+        for key in ("starts_at", "ends_at"):
+            if event.get(key):
+                serialized[key] = event[key].isoformat()
         if event.get("day_off") in DAY_OFF_KINDS:
             serialized["day_off"] = event["day_off"]
+        if event.get("festival_day") is True:
+            serialized["festival_day"] = True
         return serialized
 
     @staticmethod
@@ -1952,15 +1965,19 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             "kind": kind,
             "time": time_label,
         }
-        if event.get("starts_at") is not None:
-            starts_at = datetime.fromisoformat(str(event["starts_at"]))
-            if starts_at.tzinfo is None:
-                raise ValueError("starts_at must include a timezone")
-            restored["starts_at"] = starts_at
+        for key in ("starts_at", "ends_at"):
+            if event.get(key) is None:
+                continue
+            moment = datetime.fromisoformat(str(event[key]))
+            if moment.tzinfo is None:
+                raise ValueError(f"{key} must include a timezone")
+            restored[key] = moment
         if event.get("day_off") is not None:
             if event["day_off"] not in DAY_OFF_KINDS:
                 raise ValueError("invalid day_off")
             restored["day_off"] = event["day_off"]
+        if event.get("festival_day") is True:
+            restored["festival_day"] = True
         return restored
 
     def _get_holiday_events(
@@ -2029,6 +2046,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 "label": label[:6] or fallback["label"],
                 "color": self._parse_color(color, self._parse_color(fallback["color"], (80, 80, 80))),
                 "kind": "holiday",
+                **({"provider": CN_HOLIDAY_PROVIDER} if CN_HOLIDAY_FEED in unquote(url).lower() else {}),
             })
         return sources
 
@@ -2074,7 +2092,19 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
     def _fetch_holiday_events(self, source, selected_date, tz):
         if source.get("provider") == CN_HOLIDAY_PROVIDER:
-            return self._cn_holiday_events(source, selected_date)
+            saved_feed = CN_HOLIDAY_FEED in unquote(str(source.get("url") or "")).lower()
+            try:
+                return self._cn_holiday_events(source, selected_date, listed_only=saved_feed)
+            except TaskCancelled:
+                raise
+            except Exception as exc:
+                if not saved_feed:
+                    raise
+                logger.warning("China holiday API unavailable, reading the saved Google feed | error_type=%s",
+                               type(exc).__name__)
+                # The refresh's other month does not wait for it again.
+                if getattr(self, "_calendar_source_downloads", None) is not None:
+                    self._calendar_source_downloads[("cn_holidays", selected_date.year)] = {}
         cal = self._shared_for_refresh(
             ("parsed", str(source["url"] or "").strip()),
             lambda: icalendar.Calendar.from_ical(self._read_calendar_source(source["url"])),
@@ -2092,17 +2122,20 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             shared[key] = load()
         return shared[key]
 
-    def _cn_holiday_events(self, source, selected_date):
-        """The selected month's Chinese days off, make-up workdays and festivals (cn_holidays)."""
+    def _cn_holiday_events(self, source, selected_date, *, listed_only=False):
+        """The selected month's Chinese days off, make-up workdays and festivals (cn_holidays).
+        With ``listed_only`` a year whose days off are not announced yet is a LookupError."""
         month_start = date(selected_date.year, selected_date.month, 1)
         month_end = (date(selected_date.year + 1, 1, 1) if selected_date.month == 12
                      else date(selected_date.year, selected_date.month + 1, 1))
         payload = self._shared_for_refresh(
             ("cn_holidays", selected_date.year), lambda: cn_holidays.fetch_year(selected_date.year))
+        if listed_only and not (payload or {}).get("holiday"):
+            raise LookupError(f"no days off listed for {selected_date.year}")
         return [
             {"date": day["date"], "title": day["title"], "label": source.get("label") or "",
              "color": source.get("color") or (80, 80, 80), "kind": "holiday", "time": "",
-             **({"day_off": day["day_off"]} if day["day_off"] else {})}
+             **{key: day[key] for key in ("day_off", "festival_day") if day.get(key)}}
             for day in cn_holidays.month_days(payload, selected_date.year, month_start, month_end)
         ]
 
@@ -2254,7 +2287,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         candidates = []
         recur = component.get("rrule")
         if recur and not force_single:
-            candidates.extend(self._rrule_occurrence_starts(start_value, duration, recur, selected_date, tz))
+            candidates.extend(self._rrule_occurrence_starts(start_value, duration, recur, selected_date, tz,
+                                                            zone=self._component_zone(component)))
         else:
             candidates.append(start_value)
         candidates.extend(self._component_date_values(component, "rdate", tz))
@@ -2274,13 +2308,27 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
         return sorted(unique.values(), key=self._date_value_sort_key), duration
 
-    def _rrule_occurrence_starts(self, start_value, duration, recur, selected_date, tz):
-        start_date = self._date_from_value(start_value, tz)
+    @staticmethod
+    def _component_zone(component):
+        """The time zone a timed event was written in, or None for an all-day or floating one."""
+        try:
+            tzinfo = getattr(component.decoded("dtstart"), "tzinfo", None)
+            return pytz.timezone(str(tzinfo)) if tzinfo else None
+        except Exception:
+            return None
+
+    def _rrule_occurrence_starts(self, start_value, duration, recur, selected_date, tz, zone=None):
+        """The rule's starts in the month, in the page's zone ``tz``. The rule's days and clock time are
+        those of ``zone``, the event's own (a Monday 9:00 in Shanghai is a Sunday in California)."""
+        zone = zone or tz
+        if isinstance(start_value, datetime):
+            start_value = start_value.astimezone(zone)
+        start_date = self._date_from_value(start_value, zone)
         if not start_date:
             return []
 
         month_start, month_end = self._selected_month_bounds(selected_date)
-        until_value = self._rrule_until(recur, tz)
+        until_value = self._rrule_until(recur, zone)
         count = self._rrule_int(recur, "COUNT")
         occurrences = []
         generated = 0
@@ -2295,17 +2343,19 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             cursor = start_date + timedelta(days=skipped)
             iterations = skipped
 
-        while cursor < month_end and iterations < RECURRENCE_ITERATION_LIMIT:
+        # The event's zone can be a day ahead of the page's.
+        last_day = month_end if zone is tz else month_end + timedelta(days=1)
+        while cursor < last_day and iterations < RECURRENCE_ITERATION_LIMIT:
             iterations += 1
             if self._rrule_fields_match(cursor, start_date, fields):
-                occurrence = self._same_kind_value_on_date(start_value, cursor, tz)
+                occurrence = self._same_kind_value_on_date(start_value, cursor, zone)
                 if self._date_value_sort_key(occurrence) >= self._date_value_sort_key(start_value):
-                    if until_value and self._occurrence_after_until(occurrence, until_value, tz):
+                    if until_value and self._occurrence_after_until(occurrence, until_value, zone):
                         break
                     generated += 1
                     if not count or generated <= count:
                         if self._occurrence_overlaps_month(occurrence, duration, month_start, month_end, tz):
-                            occurrences.append(occurrence)
+                            occurrences.append(self._normalize_date_value(occurrence, tz))
                     if count and generated >= count:
                         break
             cursor += timedelta(days=1)
@@ -2316,17 +2366,18 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         return self._rrule_fields_match(current, start_date, self._rrule_fields(recur))
 
     def _rrule_fields(self, recur):
-        """A rule's FREQ, INTERVAL, BYMONTH, BYMONTHDAY and BYDAY, read once for a walk over many days."""
+        """A rule's FREQ, INTERVAL, BYMONTH, BYMONTHDAY, BYDAY and week start, read once for a walk over many days."""
         return (
             str(self._rrule_first(recur, "FREQ", "")).upper(),
             max(self._rrule_int(recur, "INTERVAL") or 1, 1),
             self._rrule_int_values(recur, "BYMONTH"),
             self._rrule_int_values(recur, "BYMONTHDAY"),
             [str(value).upper() for value in self._rrule_values(recur, "BYDAY")],
+            ICAL_WEEKDAY_INDEX.get(str(self._rrule_first(recur, "WKST", "MO")).upper(), 0),
         )
 
     def _rrule_fields_match(self, current, start_date, fields):
-        freq, interval, bymonth, bymonthday, byday = fields
+        freq, interval, bymonth, bymonthday, byday, week_start = fields
 
         if bymonth and current.month not in bymonth:
             return False
@@ -2338,7 +2389,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         if freq == "DAILY":
             return (current - start_date).days % interval == 0
         if freq == "WEEKLY":
-            week_index = (current - start_date).days // 7
+            # Weeks count from the start of the first day's own week, not from that day.
+            week_index = ((current - start_date).days + (start_date.weekday() - week_start) % 7) // 7
             if week_index % interval != 0:
                 return False
             if byday:
@@ -2400,16 +2452,13 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             return weekday, None
 
     def _events_for_occurrence(self, occurrence_start, duration, month_start, month_end, title, source, tz):
-        start_date = self._date_from_value(occurrence_start, tz)
-        occurrence_end = occurrence_start + duration
-        end_date = self._date_from_value(occurrence_end, tz)
-        if not start_date or not end_date:
+        start_date, end_date = self._occurrence_days(occurrence_start, duration, tz)
+        if not start_date:
             return []
-        if end_date <= start_date:
-            end_date = start_date + timedelta(days=1)
 
         time_label = self._time_label_from_value(occurrence_start, tz) if source.get("kind") == "personal" else ""
         starts_at = self._datetime_from_value(occurrence_start, tz) if source.get("kind") == "personal" else None
+        ends_at = starts_at + duration if starts_at else None
         events = []
         current = max(start_date, month_start)
         last = min(end_date, month_end)
@@ -2420,10 +2469,12 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 "label": source.get("label") or "",
                 "color": source.get("color") or (80, 80, 80),
                 "kind": source.get("kind") or "holiday",
-                "time": time_label,
+                "time": time_label if current == start_date else "",
             }
             if starts_at and current == starts_at.date():
                 event["starts_at"] = starts_at
+            if ends_at:
+                event["ends_at"] = ends_at
             events.append(event)
             current += timedelta(days=1)
         return events
@@ -2432,16 +2483,14 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         start = self._component_value(component, "dtstart", tz)
         if not start:
             return None, timedelta(days=1)
+        # Without an end an all-day event lasts its day and a timed one no time at all (RFC 5545).
+        shortest = timedelta(0) if isinstance(start, datetime) else timedelta(days=1)
         end = self._component_value(component, "dtend", tz)
-        if not end:
-            end = start + timedelta(days=1)
         try:
-            duration = end - start
-        except TypeError:
-            duration = timedelta(days=1)
-        if duration <= timedelta(0):
-            duration = timedelta(days=1)
-        return start, duration
+            duration = end - start if end else component.decoded("duration")
+        except (KeyError, TypeError, ValueError):
+            duration = shortest
+        return start, max(duration, shortest) if isinstance(duration, timedelta) else shortest
 
     def _component_value(self, component, key, tz):
         try:
@@ -2502,13 +2551,21 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         return occurrence_date
 
     def _occurrence_overlaps_month(self, occurrence_start, duration, month_start, month_end, tz):
+        start_date, end_date = self._occurrence_days(occurrence_start, duration, tz)
+        return bool(start_date) and start_date < month_end and end_date > month_start
+
+    def _occurrence_days(self, occurrence_start, duration, tz):
+        """The first day an occurrence is on and the day after its last."""
         start_date = self._date_from_value(occurrence_start, tz)
         if not start_date:
-            return False
-        end_date = self._date_from_value(occurrence_start + duration, tz)
-        if not end_date or end_date <= start_date:
-            end_date = start_date + timedelta(days=1)
-        return start_date < month_end and end_date > month_start
+            return None, None
+        end = self._normalize_date_value(occurrence_start + duration, tz)
+        end_date = self._date_from_value(end, tz)
+        # A timed event of more than a day is still on for part of the day it ends; one night
+        # belongs to the day it starts.
+        if isinstance(end, datetime) and duration > timedelta(days=1) and end.time() > datetime.min.time():
+            end_date += timedelta(days=1)
+        return start_date, max(end_date, start_date + timedelta(days=1))
 
     def _occurrence_after_until(self, occurrence, until_value, tz):
         occurrence = self._normalize_date_value(occurrence, tz)
@@ -2621,11 +2678,10 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             return False
         if event_date.year != selected_date.year or event_date.month != selected_date.month:
             return False
-        starts_at = event.get("starts_at")
-        if starts_at and reference_dt:
-            if starts_at < reference_dt:
-                return False
-            return starts_at.date() >= selected_date
+        # Over once it has ended, or has started when its end is not known (a broadcast).
+        over_at = event.get("ends_at") or event.get("starts_at")
+        if over_at and reference_dt and over_at < reference_dt:
+            return False
         return event_date >= selected_date
 
     def _events_for_focus_day(self, events, selected_date, reference_dt=None):

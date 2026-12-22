@@ -5,6 +5,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import icalendar
 import pytest
@@ -138,6 +139,153 @@ def test_the_calendar_marks_china_days_off_and_lists_a_holiday_run_once(monkeypa
     # The agenda lists the run once, on its first day.
     rows = plugin._upcoming_event_rows(events, date(2026, 2, 1), limit=20)
     assert [row["title"] for row in rows].count("春节 休4天") == 1
+
+
+GOOGLE_CHINA_FEED = "https://calendar.google.com/calendar/ical/china__zh_cn%40holiday.calendar.google.com/public/basic.ics"
+# The saved instance's settings: both feeds of the old default, written out.
+SAVED_FEEDS = {
+    "showHolidays": "true", "holidayPreset": "us_cn", "showPersonalCalendars": "false",
+    "holidayCalendarURLs[]": [calendar_module.DEFAULT_HOLIDAY_CALENDARS[0]["url"], GOOGLE_CHINA_FEED],
+    "holidayCalendarLabels[]": ["US", "CN"], "holidayCalendarColors[]": ["#345995", "#c62828"],
+}
+CHINA_FEED_ICS = b"""BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:new-year
+DTSTART;VALUE=DATE:20260101
+DTEND;VALUE=DATE:20260102
+SUMMARY:\xe5\x85\x83\xe6\x97\xa6
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def test_a_saved_google_china_feed_is_read_from_the_holiday_api(monkeypatch):
+    from plugins.simple_calendar import cn_holidays
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    us, china = plugin._get_holiday_sources(SAVED_FEEDS)
+    assert "provider" not in us and china["provider"] == calendar_module.CN_HOLIDAY_PROVIDER
+    # Label, colour and address stay as saved, so the snapshots already on disk stay this calendar's.
+    assert (china["label"], china["color"], china["url"]) == ("CN", (198, 40, 40), GOOGLE_CHINA_FEED)
+    unnamed = {**{key: value for key, value in china.items() if key != "provider"}}
+    tz = pytz.timezone("America/Los_Angeles")
+    assert plugin._event_snapshot_fingerprint([china], date(2026, 1, 1), tz) == (
+        plugin._event_snapshot_fingerprint([unnamed], date(2026, 1, 1), tz))
+
+    monkeypatch.setattr(cn_holidays, "fetch_year", lambda year, context=None: CN_2026)
+    monkeypatch.setattr(plugin, "_download_calendar_source", lambda url: pytest.fail("the feed was read"))
+    days = {(event["date"].day, event.get("day_off")) for event in plugin._fetch_holiday_events(china, date(2026, 1, 1), tz)}
+    assert {(1, "off"), (3, "off"), (4, "work")} <= days
+
+
+@pytest.mark.parametrize("answer", ["down", {"code": 0, "holiday": {}}])
+def test_the_saved_feed_stands_in_while_the_holiday_api_has_no_days(monkeypatch, answer):
+    from plugins.simple_calendar import cn_holidays
+    from runtime.refresh_contracts import TaskCancelled
+
+    def fetch(year, context=None):
+        if answer == "down":
+            raise RuntimeError("down")
+        return answer
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    monkeypatch.setattr(cn_holidays, "fetch_year", fetch)
+    monkeypatch.setattr(plugin, "_download_calendar_source", lambda url: CHINA_FEED_ICS)
+    china = plugin._get_holiday_sources(SAVED_FEEDS)[1]
+    events = plugin._fetch_holiday_events(china, date(2026, 1, 1), pytz.UTC)
+    assert [(event["date"], event["title"]) for event in events] == [(date(2026, 1, 1), "元旦")]
+
+    def cancelled(year, context=None):
+        raise TaskCancelled("stop")
+
+    monkeypatch.setattr(cn_holidays, "fetch_year", cancelled)
+    with pytest.raises(TaskCancelled):
+        plugin._fetch_holiday_events(china, date(2026, 1, 1), pytz.UTC)
+
+
+def test_the_two_months_of_a_refresh_wait_once_for_a_holiday_api_that_is_down(tmp_path, monkeypatch):
+    from plugins.simple_calendar import cn_holidays
+
+    monkeypatch.setenv("INKYPI_DATA_DIR", os.fspath(tmp_path / "data"))
+    asked = []
+
+    def fetch(year, context=None):
+        asked.append(year)
+        raise RuntimeError("down")
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    monkeypatch.setattr(cn_holidays, "fetch_year", fetch)
+    monkeypatch.setattr(plugin, "_download_calendar_source", lambda url: CHINA_FEED_ICS)
+    events, provenance = plugin._refresh_calendar_event_snapshots(SAVED_FEEDS, date(2026, 1, 1), pytz.UTC)
+    assert asked == [2026] and provenance is calendar_module.SourceProvenance.LIVE
+    assert "元旦" in [event["title"] for event in events]
+
+
+def test_a_holiday_api_that_fails_once_keeps_the_days_it_gave(monkeypatch):
+    from plugins.simple_calendar import cn_holidays
+    from runtime.refresh_contracts import TaskCancelled
+
+    answers = [CN_2026, RuntimeError("429"), {"code": 0, "holiday": {}}, RuntimeError("429"), TaskCancelled("stop")]
+
+    class Client:
+        def request_json(self, *_args, **_kwargs):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return SimpleNamespace(data=answer)
+
+    monkeypatch.setattr(cn_holidays, "_LAST_LISTED", {})
+    monkeypatch.setattr(cn_holidays, "get_http_client", Client)
+    assert cn_holidays.fetch_year(2026) == cn_holidays.fetch_year(2026) == CN_2026
+    # A year without days is not kept, so another failure of it is one.
+    assert cn_holidays.fetch_year(2028) == {"code": 0, "holiday": {}}
+    with pytest.raises(RuntimeError, match="429"):
+        cn_holidays.fetch_year(2028)
+    with pytest.raises(TaskCancelled):
+        cn_holidays.fetch_year(2026)
+
+
+def test_a_holiday_api_that_never_answers_leaves_the_saved_feed_its_turn(monkeypatch):
+    from plugins.simple_calendar import cn_holidays
+    from runtime.refresh_contracts import TaskContext, TaskDeadlineExceeded
+
+    class Client:
+        def request_json(self, *_args, **_kwargs):
+            raise TaskDeadlineExceeded("task deadline expired")  # what a request says when its 15 seconds are up
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    monkeypatch.setattr(cn_holidays, "_LAST_LISTED", {})
+    monkeypatch.setattr(cn_holidays, "get_http_client", Client)
+    monkeypatch.setattr(plugin, "_download_calendar_source", lambda url: CHINA_FEED_ICS)
+    china = plugin._get_holiday_sources(SAVED_FEEDS)[1]
+
+    def titles(seconds):
+        refresh = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + seconds)
+        monkeypatch.setattr(cn_holidays, "current_task_context", lambda: refresh)
+        return [event["title"] for event in plugin._fetch_holiday_events(china, date(2026, 1, 1), pytz.UTC)]
+
+    assert titles(60) == ["元旦"]
+    # The refresh's own deadline still ends it.
+    with pytest.raises(TaskDeadlineExceeded):
+        titles(-1)
+
+
+def test_the_festivals_own_day_is_marked_in_its_days_off_and_survives_the_snapshot():
+    from plugins.simple_calendar import cn_holidays
+
+    def day(month, number, name, wage):
+        return {"holiday": True, "name": name, "wage": wage, "date": f"2027-{month:02d}-{number:02d}"}
+
+    payload = {"holiday": {
+        "02-05": day(2, 5, "除夕", 3), "02-06": day(2, 6, "初一", 3), "02-07": day(2, 7, "初二", 3),
+        "04-03": day(4, 3, "清明节", 2), "04-04": day(4, 4, "清明节", 2), "04-05": day(4, 5, "清明节", 3)}}
+    events = cn_holidays.official_days(payload, 2027)
+    assert [event["date"] for event in events if event.get("festival_day")] == [date(2027, 2, 6), date(2027, 4, 5)]
+
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    restored = [plugin._deserialize_snapshot_event(plugin._serialize_snapshot_event(
+        plugin._normalize_snapshot_event({**event, "label": "CN", "color": (1, 2, 3)}))) for event in events]
+    assert [event["date"].day for event in restored if event.get("festival_day")] == [6, 5]
 
 
 def test_a_day_off_wears_a_red_stamp_and_a_make_up_workday_an_ink_one():
@@ -399,6 +547,7 @@ END:VCALENDAR
         "kind": "personal",
         "time": "8:30a",
         "starts_at": tz.localize(datetime(2026, 5, 28, 8, 30)),
+        "ends_at": tz.localize(datetime(2026, 5, 28, 9, 30)),
     }]
 
 
@@ -442,6 +591,7 @@ END:VCALENDAR
         "kind": "personal",
         "time": "7a",
         "starts_at": tz.localize(datetime(2026, 6, 9, 7, 0)),
+        "ends_at": tz.localize(datetime(2026, 6, 9, 7, 50)),
     }]
 
 
@@ -1627,6 +1777,77 @@ def test_current_month_event_rows_drop_elapsed_events_without_next_month_backfil
         date(2026, 6, 21),
     ]
     assert "Independence Day" not in [event["title"] for event in rows]
+
+
+def test_an_event_is_listed_until_it_ends():
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    tz = pytz.timezone("America/Los_Angeles")
+    day = date(2026, 12, 28)
+    cal = icalendar.Calendar.from_ical(b"""BEGIN:VCALENDAR
+BEGIN:VEVENT
+UID:early
+DTSTART;TZID=America/Los_Angeles:20261228T060000
+DTEND;TZID=America/Los_Angeles:20261228T070000
+SUMMARY:Early meeting
+END:VEVENT
+BEGIN:VEVENT
+UID:trip
+DTSTART;TZID=America/Los_Angeles:20261226T150000
+DTEND;TZID=America/Los_Angeles:20261228T110000
+SUMMARY:Trip
+END:VEVENT
+END:VCALENDAR
+""")
+    events = plugin._extract_holiday_events(cal, {"label": "ME", "color": (1, 2, 3), "kind": "personal"}, day, tz)
+
+    def listed(hour, minute=0):
+        now = tz.localize(datetime(2026, 12, 28, hour, minute))
+        rows = plugin._upcoming_event_rows(events, day, reference_dt=now)
+        assert len(plugin._events_for_focus_day(events, day, now)) == len(rows)
+        return [row["title"] for row in rows]
+
+    assert listed(5) == listed(6, 30) == ["Trip", "6a Early meeting"]
+    assert listed(8) == ["Trip"] and listed(18) == []
+
+
+@pytest.mark.parametrize("ending, over", [
+    ("DTEND;TZID=America/Los_Angeles:20261229T060000", datetime(2026, 12, 29, 6)),
+    ("DURATION:PT90M", datetime(2026, 12, 28, 7, 30)),
+    ("DESCRIPTION:no end", datetime(2026, 12, 28, 6)),
+])
+def test_an_events_end_is_read_from_all_the_ways_a_feed_can_say_it(ending, over):
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    tz = pytz.timezone("America/Los_Angeles")
+    cal = icalendar.Calendar.from_ical("\n".join((
+        "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:one", "DTSTART;TZID=America/Los_Angeles:20261228T060000", ending,
+        "SUMMARY:Shift", "END:VEVENT", "END:VCALENDAR")))
+    (event,) = plugin._extract_holiday_events(cal, {"kind": "personal"}, date(2026, 12, 28), tz)
+    assert (event["date"], event["ends_at"]) == (date(2026, 12, 28), tz.localize(over))
+
+
+def test_a_prepared_page_leaves_out_what_is_over_when_it_is_shown(tmp_path, monkeypatch):
+    monkeypatch.setenv("INKYPI_DATA_DIR", os.fspath(tmp_path / "data"))
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    tz = pytz.timezone("America/Los_Angeles")
+    settings = {**_remote_calendar_settings(), "weatherPanelBackground": "false", "dateHeroOverlays": "false"}
+    sources = plugin._configured_calendar_sources(settings)
+    plugin._write_event_snapshot(sources, date(2026, 7, 12), tz, [{
+        "date": date(2026, 7, 12), "title": "Morning call", "label": "ME", "color": (1, 2, 3), "kind": "personal",
+        "time": "6a", "starts_at": tz.localize(datetime(2026, 7, 12, 6)), "ends_at": tz.localize(datetime(2026, 7, 12, 7))}])
+    agendas = []
+    rows = plugin._upcoming_event_rows
+    monkeypatch.setattr(plugin, "_upcoming_event_rows", lambda *args, **kwargs: agendas.append(rows(*args, **kwargs)) or agendas[-1])
+
+    def titles(hour, day_settings=settings):
+        agendas.clear()
+        plugin.prepare_presentation(day_settings, PresentationDeviceConfig(),
+                                    request=_presentation_request(tz.localize(datetime(2026, 7, 11 if day_settings is not settings else 12, hour))),
+                                    resolved_theme_context=_calendar_theme("day"))
+        return [row["title"] for row in agendas[0]]
+
+    assert titles(5) == ["6a Morning call"] and titles(18) == []
+    # A date pinned by hand is not today: the hour does not empty it.
+    assert titles(18, {**settings, "customDate": "2026-07-12"}) == ["6a Morning call"]
 
 
 def test_focus_holiday_card_uses_spacious_illustrated_banner_style():

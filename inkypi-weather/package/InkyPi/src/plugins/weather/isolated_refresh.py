@@ -79,6 +79,7 @@ _WEATHER_SETTING_KEYS = frozenset(
         "weatherProvider",
         "titleSelection",
         "customTitle",
+        "layoutStyle",
         "weatherTimeZone",
         "displayForecast",
         "displayGraph",

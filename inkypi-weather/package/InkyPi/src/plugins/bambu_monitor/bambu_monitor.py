@@ -278,6 +278,11 @@ PRINT_STAGE_NAMES = {
     21: "Paused: heatbed temperature",
 }
 
+# What the page reads from a report: changed fields that add up to all of these are a full status.
+REPORT_FIELDS = frozenset({"gcode_state", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num",
+                           "subtask_name", "nozzle_temper", "bed_temper", "ams"})
+
+
 class MqttProtocolError(RuntimeError):
     pass
 
@@ -425,8 +430,11 @@ class BambuMqttClient:
         _send_packet(self.sock, 0x30, payload)
 
     def wait_for_report(self):
+        """The printer's full status report. While printing, a P1 or A1 also pushes the few fields
+        that changed (``msg`` 1): one that comes in first is kept, never taken for the status."""
         end = time.time() + self.timeout
         last_error = None
+        seen = {}
         while time.time() < end:
             try:
                 packet_type, body = _read_packet(self.sock)
@@ -441,8 +449,13 @@ class BambuMqttClient:
                     data = json.loads(payload.decode("utf-8", errors="replace"))
                 except json.JSONDecodeError:
                     continue
-                if "print" in data:
-                    return data
+                part = data.get("print") if isinstance(data, dict) else None
+                if not isinstance(part, dict) or part.get("command", "push_status") != "push_status":
+                    continue
+                seen.update(part)
+                full = "gcode_state" in part and part.get("msg") != 1
+                if full or REPORT_FIELDS <= seen.keys():
+                    return {**data, "print": seen}
         if last_error:
             raise MqttProtocolError("Timed out waiting for printer report")
         raise MqttProtocolError("No printer report received")
