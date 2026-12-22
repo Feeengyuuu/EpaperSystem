@@ -1,6 +1,6 @@
-"""800 x 480 Bay Traffic Cams page, laid out like a traffic operations centre: the main camera
-large on the left with its last three hourly stills beneath (a time-lapse up to now), four
-cameras on other roads on the right.
+"""800 x 480 Bay Traffic Cams page. It is a monitoring centre's video wall (wall.py) unless the
+settings ask for the plain cards drawn here: the main camera large on the left with its last three
+hourly stills beneath (a time-lapse up to now), four cameras on other roads on the right.
 
 Every camera is labelled the way the road signs it: its official route shield, the cardinal
 direction plaque posted with it (NORTH, SOUTH, EAST, WEST) and a green guide sign with the place, then a navigation arrow the way it lies from
@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw, ImageOps
 from utils.local_wordmark import paste_local_wordmark
 from utils.page_canvas import PageCanvas
 
-from . import crt, sources
+from . import sources
 from .sign_type import fit_sign
 
 
@@ -55,8 +55,6 @@ def _rgb(value):
 
 
 def _palette(settings):
-    if crt_style(settings):
-        return {key: _rgb(value) for key, value in crt.PALETTE.items()}
     theme = (settings or {}).get("_inkypi_theme") or {}
     palette = NIGHT if theme.get("mode", (settings or {}).get("themeMode")) == "night" else DAY
     return {key: _rgb(value) for key, value in palette.items()}
@@ -120,9 +118,9 @@ def _source_logo(canvas, height):
     return logo
 
 
-def crt_style(settings):
-    """The control-room look is the default; "modern" keeps the plain cards."""
-    return str((settings or {}).get("frameStyle") or "crt").strip().lower() != "modern"
+def wall_style(settings):
+    """The monitoring centre is the default (and what a saved "crt" now means); "modern" keeps the plain cards."""
+    return str((settings or {}).get("frameStyle") or "wall").strip().lower() != "modern"
 
 
 def _view(frame, size):
@@ -133,28 +131,17 @@ def _view(frame, size):
     return ImageOps.fit(view, size, method=Image.Resampling.LANCZOS)
 
 
-def _still(canvas, frame, box, radius=6, bezel=(6, 10)):
-    """Paste a still into ``box`` and return the box the picture fills: the whole box, or in the
-    control-room style the screen of the CRT monitor drawn around it."""
+def _still(canvas, frame, box, radius=6):
+    """Paste a still, round-cornered, into ``box``."""
     x0, y0, x1, y1 = [int(value) for value in box]
-    if getattr(canvas, "crt", False):
-        sx0, sy0, sx1, sy1 = crt.screen_box((x0, y0, x1, y1), *bezel)
-        size = (max(1, sx1 - sx0), max(1, sy1 - sy0))
-        tile = _view(frame, size) if frame is not None else None
-        screen = crt.monitor(canvas.image, (x0, y0, x1, y1), tile, bezel=bezel[0], chin=bezel[1], radius=radius + 4)
-        if frame is None:
-            crt.osd_text(canvas.draw, ((sx0 + sx1) / 2, (sy0 + sy1) / 2), "NO SIGNAL", 16, crt.OSD, anchor="mm")
-        return screen
     size = (max(1, x1 - x0), max(1, y1 - y0))
     if frame is None:
         canvas.draw.rounded_rectangle(box, radius=radius, fill=canvas.color("rule"))
         canvas.text(((x0 + x1) / 2, (y0 + y1) / 2), "暂无画面", 12, "paper", anchor="mm")
-        return x0, y0, x1, y1
-    tile = _view(frame, size)
+        return
     mask = Image.new("L", size, 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
-    canvas.image.paste(tile, (x0, y0), mask)
-    return x0, y0, x1, y1
+    canvas.image.paste(_view(frame, size), (x0, y0), mask)
 
 
 def _taken(frame):
@@ -162,33 +149,6 @@ def _taken(frame):
         return sources.local_now(datetime.fromisoformat(str((frame or {}).get("taken"))))
     except (TypeError, ValueError):
         return None
-
-
-def _crt_osd(canvas, screen, number, camera, frame, now, *, size):
-    """A recorder's on-screen text: the camera and its id at the top left (PATROL for the roving
-    main view), a red REC at the top right (or the still's age in amber once it stops updating),
-    the time it was taken at the bottom right."""
-    sx0, sy0, sx1, sy1 = screen
-    pad = 6 if size >= 13 else 4
-    label = ("PATROL" if camera.get("patrol") else f"CAM-{number:02d}") + (
-        f"  {camera['id']}" if camera.get("id") and size >= 13 else "")
-    crt.osd_text(canvas.draw, (sx0 + pad, sy0 + pad), label, size)
-    if frame is None:
-        return
-    age, stale = age_label(frame, now)
-    if stale or frame.get("live") is False:
-        status = "画面停更" if stale else "缓存"
-        canvas.text((sx1 - pad, sy0 + pad + size / 2), f"{status} {age}", max(9, size - 4), crt.PALETTE["stale"],
-                    anchor="rm", stroke=(0, 0, 0))
-    else:
-        rec_w = crt.osd_text(canvas.draw, (sx1 - pad, sy0 + pad), "REC", size, crt.REC, anchor="ra")
-        dot = size * 0.26
-        cx, cy = sx1 - pad - rec_w - dot - 4, sy0 + pad + size * 0.5
-        canvas.draw.ellipse((cx - dot, cy - dot, cx + dot, cy + dot), fill=crt.REC, outline=(0, 0, 0))
-    taken = _taken(frame)
-    if taken is not None:
-        stamp = f"{taken:%m-%d-%y  %H:%M}" if size >= 13 else f"{taken:%H:%M}"
-        crt.osd_text(canvas.draw, (sx1 - pad, sy1 - pad), stamp, size, anchor="rd")
 
 
 def _badge(canvas, xy, text, fill, size=11, *, right=False):
@@ -292,21 +252,17 @@ def _main(canvas, payload, now):
     camera = cameras[0]
     frame = frames.get(camera["image"])
     still_bottom = y1 - 30
-    screen = _still(canvas, frame, (x0, y0, x1, still_bottom), radius=8, bezel=(9, 15))
+    _still(canvas, frame, (x0, y0, x1, still_bottom), radius=8)
     age, stale = age_label(frame, now)
-    if getattr(canvas, "crt", False):
-        _crt_osd(canvas, screen, 1, camera, frame, now, size=13)
-    elif frame is not None and not stale:
+    if frame is not None and not stale:
         cached = frame.get("live") is False
         _badge(canvas, (x0 + 10, y0 + 10), "缓存" if cached else "● LIVE",
                canvas.color("stale" if cached else "live"), 11)
-    if getattr(canvas, "crt", False):
-        pass
-    elif stale:
+    if stale:
         _badge(canvas, (x1 - 10, y0 + 10), f"画面停更 · {age}", canvas.color("stale"), 11, right=True)
     elif age:
         _badge(canvas, (x1 - 10, y0 + 10), age, canvas.color("shade"), 11, right=True)
-    if frame is not None and not getattr(canvas, "crt", False):
+    if frame is not None:
         _cam_tag(canvas, (x0 + 8, still_bottom - 23), 1, camera)
     top = y1 - 25
     x = x0 + _shield(canvas, camera["route"], (x0, top), 25) + 5
@@ -323,37 +279,37 @@ def _main(canvas, payload, now):
 LAPSE_SLACK = timedelta(minutes=90)
 
 
-def _lapse_label(frame, hours, now):
-    """ "1小时前 · 09:45" from when the still was taken, or just the hour it stands for; a still
-    Caltrans did not renew (taken far from that hour) shows its own date and time instead."""
-    stamp = (frame or {}).get("taken")
-    try:
-        taken = sources.local_now(datetime.fromisoformat(str(stamp)))
-    except (TypeError, ValueError):
-        return f"{hours}小时前"
-    if abs(now - timedelta(hours=hours) - taken) > LAPSE_SLACK:
+def _lapse_age(frame, hours, now):
+    """ "1小时前", the hour the still stands for; one Caltrans did not renew (taken far from that
+    hour) shows its own date instead."""
+    taken = _taken(frame)
+    if taken is not None and abs(now - timedelta(hours=hours) - taken) > LAPSE_SLACK:
         return f"{taken:%m-%d %H:%M}"
-    return f"{hours}小时前 · {taken:%H:%M}"
+    return f"{hours}小时前"
+
+
+def _lapse_label(frame, hours, now):
+    """ "1小时前 · 09:45" from when the still was taken, or just the hour it stands for."""
+    age, taken = _lapse_age(frame, hours, now), _taken(frame)
+    return f"{age} · {taken:%H:%M}" if taken is not None and age.endswith("前") else age
 
 
 def _more_patrol(canvas, payload, now):
     """Three more of the Bay Area's cameras, live, each named by its place and town."""
     x0, y0, x1, y1 = STRIP
+    extras = payload["extras"][:3]
     icon = _art("icons", "cctv", 34)
     if icon is not None:
         _paste(canvas, icon, (x0 + 30 - icon.width / 2, y0 + 6))
     canvas.text((x0 + 30, y0 + 54), "湾区巡视", 11, anchor="mm")
-    canvas.text((x0 + 30, y0 + 70), f"另 {len(payload['extras'])} 个镜头", 9, "muted", anchor="mm", bold=False)
+    canvas.text((x0 + 30, y0 + 70), f"另 {len(extras)} 个镜头", 9, "muted", anchor="mm", bold=False)
     left, gap = x0 + 66, 8
-    count = len(payload["extras"])
+    count = len(extras)
     width = (x1 - left - gap * (count - 1)) / count
-    for index, camera in enumerate(payload["extras"]):
+    for index, camera in enumerate(extras):
         cell_x = left + index * (width + gap)
         frame = payload["frames"].get(camera["image"])
-        screen = _still(canvas, frame, (cell_x, y0, cell_x + width, y1 - PATROL_SIGN_HEIGHT - 3), radius=5, bezel=(4, 7))
-        taken = _taken(frame)
-        if getattr(canvas, "crt", False) and taken is not None:
-            crt.osd_text(canvas.draw, (screen[2] - 4, screen[3] - 4), f"{taken:%H:%M}", 9, anchor="rd")
+        _still(canvas, frame, (cell_x, y0, cell_x + width, y1 - PATROL_SIGN_HEIGHT - 3), radius=5)
         # Named on a green guide sign as the cameras beside it are, centred under its still: its
         # place and town when both fit whole, else the place alone.
         place = camera["place"]
@@ -369,7 +325,7 @@ def _more_patrol(canvas, payload, now):
 def _timelapse(canvas, payload, now):
     """The main camera's hourly stills, oldest first, leading up to the live view above; when
     those stills are not real ones, more of the patrol instead."""
-    if payload.get("extras"):
+    if payload.get("extras") and not payload.get("lapse"):
         _more_patrol(canvas, payload, now)
         return
     cameras = payload["cameras"]
@@ -388,7 +344,7 @@ def _timelapse(canvas, payload, now):
     for index, url in enumerate(history):
         cell_x = left + index * (width + gap)
         frame = payload["frames"].get(url)
-        _still(canvas, frame, (cell_x, y0, cell_x + width, y1 - 16), radius=5, bezel=(4, 7))
+        _still(canvas, frame, (cell_x, y0, cell_x + width, y1 - 16), radius=5)
         label = _lapse_label(frame, len(history) - index, now)
         canvas.text((cell_x + width / 2, y1 - 7), label, 10, "muted", anchor="mm", bold=False, width=width)
 
@@ -403,16 +359,12 @@ def _side(canvas, payload, now):
         cx = x0 + column * (cell_w + 10)
         cy = y0 + row * (cell_h + 10)
         frame = payload["frames"].get(camera["image"])
-        screen = _still(canvas, frame, (cx, cy, cx + cell_w, cy + cell_h - 48), radius=6, bezel=(5, 10))
-        if getattr(canvas, "crt", False):
-            _crt_osd(canvas, screen, index + 2, camera, frame, now, size=10)
-        elif frame is not None:
+        _still(canvas, frame, (cx, cy, cx + cell_w, cy + cell_h - 48), radius=6)
+        if frame is not None:
             _cam_tag(canvas, (cx + 5, cy + 5), index + 2, camera)
         # The still's age sits on it, as on the main view, so the guide sign gets the whole width.
         age, stale = age_label(frame, now)
-        if getattr(canvas, "crt", False):
-            pass
-        elif stale:
+        if stale:
             _badge(canvas, (cx + cell_w - 5, cy + cell_h - 70), "画面停更", canvas.color("stale"), 9, right=True)
         elif age and frame is not None:
             _badge(canvas, (cx + cell_w - 5, cy + cell_h - 70), age, canvas.color("shade"), 9, right=True)
@@ -426,8 +378,9 @@ def _side(canvas, payload, now):
 # The header's message board: the face of one of Caltrans' changeable message signs with the
 # lines the sign shows, in the header between its top and the rule; then what the message
 # reports and where the sign stands.
-BOARD_TOP, BOARD_BOTTOM = 4, 48
+BOARD_TOP, BOARD_BOTTOM = 3, 45
 BOARD_FACE = (6, 7, 8)
+BOARD_EDGE = (98, 103, 108)
 # The sign's lines are highway lettering (Roadgeek series D) in the signs' LED amber (the owner's
 # choice), a yellow the six-colour panel prints almost pure; the housing's beacons are amber.
 BOARD_INK = (255, 214, 10)
@@ -479,7 +432,7 @@ def _message_board(canvas, message, left, right, wall=5):
     if left + face_w > right:
         return None
     face = (round(left), BOARD_TOP, round(left) + face_w, BOARD_BOTTOM)
-    canvas.draw.rounded_rectangle(face, radius=4, fill=BOARD_FACE, outline=crt.BEZEL_LIGHT, width=1)
+    canvas.draw.rounded_rectangle(face, radius=4, fill=BOARD_FACE, outline=BOARD_EDGE, width=1)
     for x in (face[0] + 7, face[2] - 7):
         canvas.draw.ellipse((x - 3, BOARD_TOP + 4, x + 3, BOARD_TOP + 10), fill=BOARD_BEACON)
     middle = (BOARD_TOP + BOARD_BOTTOM) / 2
@@ -491,31 +444,45 @@ def _message_board(canvas, message, left, right, wall=5):
     fill = canvas.color("live" if urgent else "stale")
     label_w = canvas.width(message["label"], 11) + 14
     if x + label_w <= right:
-        canvas.draw.rounded_rectangle((x, 7, x + label_w, 25), radius=9, fill=fill)
+        canvas.draw.rounded_rectangle((x, 5, x + label_w, 23), radius=9, fill=fill)
         # Dark lettering on a light pill (the console's amber), white on a dark one.
         light = 0.299 * fill[0] + 0.587 * fill[1] + 0.114 * fill[2] > 160
-        canvas.text((x + label_w / 2, 16), message["label"], 11, BLACK if light else WHITE, anchor="mm")
+        canvas.text((x + label_w / 2, 14), message["label"], 11, BLACK if light else WHITE, anchor="mm")
         room = right - x - label_w - 6
         note = next((note for note in board_notes(message, wall) if canvas.width(note, 10, bold=False) <= room), "")
         if note:
-            canvas.text((x + label_w + 6, 16), note, 10, "ink", anchor="lm", bold=False)
+            canvas.text((x + label_w + 6, 14), note, 10, "ink", anchor="lm", bold=False)
     if x + 24 <= right:
-        where = x + _shield(canvas, message["route"], (x, 29), 19) + 4
-        where += _direction_plate(canvas, message.get("direction"), (where, 31), 15)
+        where = x + _shield(canvas, message["route"], (x, 26), 19) + 4
+        where += _direction_plate(canvas, message.get("direction"), (where, 28), 15)
         place = str(message.get("place") or "")
         count = f"等 {message['signs']} 处" if isinstance(message.get("signs"), int) and message["signs"] > 1 else ""
         count_w = canvas.width(count, 10, bold=False) + 5 if count else 0
         if place:
             where += 4
-            where += _guide_sign(canvas, place, (where, 30), 17, right - where - count_w, series="D")
+            where += _guide_sign(canvas, place, (where, 27), 17, right - where - count_w, series="D")
         if count and where + count_w <= right:
-            canvas.text((where + 5, 38.5), count, 10, "ink", anchor="lm", bold=False)
+            canvas.text((where + 5, 35.5), count, 10, "ink", anchor="lm", bold=False)
     return face
 
 
 def render_page(dimensions, payload, settings, now):
-    canvas = PageCanvas(_palette(settings), family=(settings or {}).get("fontFamily") or "Microsoft YaHei")
-    canvas.crt = crt_style(settings)
+    family = (settings or {}).get("fontFamily") or "Microsoft YaHei"
+    if wall_style(settings):
+        from . import wall
+
+        canvas = PageCanvas({key: _rgb(value) for key, value in wall.PALETTE.items()}, family=family)
+        wall.draw_wall(canvas, payload, now)
+    else:
+        canvas = PageCanvas(_palette(settings), family=family)
+        _cards(canvas, payload, now)
+    result = canvas.image
+    if tuple(dimensions) != (800, 480):
+        result = result.resize(tuple(dimensions), Image.Resampling.LANCZOS)
+    return result
+
+
+def _cards(canvas, payload, now):
     placed = paste_local_wordmark(canvas.image, ASSETS / "title_wordmark.png", (10, 2, 250, 50), align="left")
     title_right = placed[2] if placed else 14 + canvas.text((14, 26), "湾区路况", 28, anchor="lm")
     date_left = 788 - canvas.text((788, 26), f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, anchor="rm")
@@ -543,7 +510,3 @@ def render_page(dimensions, payload, settings, now):
     _main(canvas, payload, now)
     _timelapse(canvas, payload, now)
     _side(canvas, payload, now)
-    result = canvas.image
-    if tuple(dimensions) != (800, 480):
-        result = result.resize(tuple(dimensions), Image.Resampling.LANCZOS)
-    return result

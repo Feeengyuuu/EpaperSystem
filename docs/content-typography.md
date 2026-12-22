@@ -73,7 +73,7 @@ for each new pair and do not retain native font objects.
 | --- | --- |
 | `apod`, `orbital_signal`, `planet_now` | `utils/space_typography.py` already separates Inter headings, Public Sans body and DM Mono telemetry with CJK fallback. Keep. |
 | `bay_commute` | Space Grotesk/Inter readings, Hind transit labels and RG2014 road-sign roles already match different transport modes. Keep. |
-| `bay_traffic_cams` | RG2014 OSD/road lettering already matches the camera display. Keep. |
+| `bay_traffic_cams` | Video wall: DM Mono for channel tags and clock, RG2014 road lettering for plaques and places. Keep. |
 | `flight_radar` | Inter airport codes and clear shared Chinese city labels. Keep. |
 | `nature_nearby` | Noto Serif SC with Lora Italic gives the existing field-guide identity. Keep. |
 | `daily_art` | `cover_type.py` gallery role uses Spectral with Noto Serif fallback; small reversed chips retain readable UI text. Keep. |
