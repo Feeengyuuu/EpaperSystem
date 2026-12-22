@@ -171,8 +171,10 @@ class F1Mixin:
         if source is not None:
             if self._f1_jolpica_calls_left(settings, now_utc) <= 0:
                 return form
+            # The standings' own season: "current" is already the new one while the last table stands.
+            suffix = source.replace("current", through.split("/")[0])
             try:
-                total, races = self._fetch_f1_season_page(settings, source, offsets.get(source, 0))
+                total, races = self._fetch_f1_season_page(settings, suffix, offsets.get(source, 0))
             except TaskCancelled:
                 raise
             except Exception as exc:

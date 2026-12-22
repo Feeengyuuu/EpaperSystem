@@ -1502,9 +1502,9 @@ def test_f1_season_form_comes_one_page_per_render_and_is_kept_on_failure(monkeyp
     monkeypatch.setattr(plugin, "_f1_jolpica_state_path", lambda: tmp_path / "state.json")
     fetches = []
     pages = {
-        ("current/results.json", 0): (150, [_jolpica_race(17, [("antonelli", 2, 18)])]),
-        ("current/results.json", 100): (150, [_jolpica_race(18, [("antonelli", 1, 25)])]),
-        ("current/sprint.json", 0): (1, [_jolpica_race(18, [("antonelli", 1, 8)], key="SprintResults")]),
+        ("2026/results.json", 0): (150, [_jolpica_race(17, [("antonelli", 2, 18)])]),
+        ("2026/results.json", 100): (150, [_jolpica_race(18, [("antonelli", 1, 25)])]),
+        ("2026/sprint.json", 0): (1, [_jolpica_race(18, [("antonelli", 1, 8)], key="SprintResults")]),
     }
 
     def fetch(_settings, suffix, offset):
@@ -1524,7 +1524,7 @@ def test_f1_season_form_comes_one_page_per_render_and_is_kept_on_failure(monkeyp
     rows = attach("2026/18")
     assert rows[0]["form"] == [[17, 18.0, 2], [18, 33.0, 1]]
     assert "form" not in rows[1]
-    assert fetches == [("current/results.json", 0), ("current/results.json", 100), ("current/sprint.json", 0)]
+    assert fetches == [("2026/results.json", 0), ("2026/results.json", 100), ("2026/sprint.json", 0)]
     attach("2026/18")
     assert len(fetches) == 3
 
@@ -1542,6 +1542,33 @@ def test_f1_season_form_comes_one_page_per_render_and_is_kept_on_failure(monkeyp
     (tmp_path / "form.json").unlink()
     attach("2026/19", {"_theme_render_only": True})
     assert len(fetches) == 4
+
+
+def test_f1_season_form_is_of_the_standings_season_after_new_year(monkeypatch, tmp_path):
+    from plugins.sports_dashboard import f1
+
+    # Jolpica on 1 January: "current" is 2027, without a race; the last standings are still shown.
+    rows = {"2026/results.json": [_jolpica_race(23, [("antonelli", 1, 25)])],
+            "2026/sprint.json": [_jolpica_race(23, [("antonelli", 1, 8)], key="SprintResults")]}
+
+    def get(url, **_kwargs):
+        races = rows.get("/".join(url.split("/")[-2:]), [])
+        return SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                               json=lambda: {"MRData": {"total": str(len(races)), "RaceTable": {"Races": races}}})
+
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "_f1_season_form_cache_path", lambda: tmp_path / "form.json")
+    monkeypatch.setattr(plugin, "_f1_jolpica_state_path", lambda: tmp_path / "state.json")
+    monkeypatch.setattr(f1, "get_http_session", lambda: SimpleNamespace(get=get))
+    # Last year's reading was half in when the year turned.
+    pending = {"through": "2026/23", "offsets": {"current/results.json": 100}, "totals": {"current/results.json": 1},
+               "pages": {"current/results.json": rows["2026/results.json"]}}
+    (tmp_path / "form.json").write_text(json.dumps({"version": f1.F1_FORM_STATE_VERSION, "pending": pending}), encoding="utf-8")
+    assert plugin._load_f1_season_form({}, "2026/23") == {"antonelli": [[23, 33.0, 1]]}
+    # Nothing kept at all: both of its pages again.
+    (tmp_path / "form.json").unlink()
+    plugin._load_f1_season_form({}, "2026/23")
+    assert plugin._load_f1_season_form({}, "2026/23") == {"antonelli": [[23, 33.0, 1]]}
 
 
 def test_f1_side_cars_cover_every_team_and_match_their_sources():
