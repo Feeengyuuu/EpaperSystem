@@ -305,3 +305,27 @@ def test_prepare_image_keeps_rejecting_an_unknown_orientation(tmp_path):
 
     with pytest.raises(UnboundLocalError):
         manager.prepare_image(Image.new("RGB", (8, 6), "red"))
+
+
+def test_driver_that_failed_at_startup_is_tried_again_by_a_page_write(tmp_path, monkeypatch):
+    panel = FakeDisplay()
+    attempts = []
+
+    def driver(_config):
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise OSError("panel not answering")
+        return panel
+
+    monkeypatch.setattr(display_manager_module, "InkyDisplay", driver)
+    config = FakeDeviceConfig(tmp_path)
+    config.values["display_type"] = "inky"
+    manager = DisplayManager(config, RuntimeStateStore(config.data_dir / "runtime_state.json"))
+
+    with pytest.raises(DisplayUnavailableError):
+        manager.display_image(Image.new("RGB", (8, 6), "red"), task_context=_context())
+    manager.display_image(Image.new("RGB", (8, 6), "red"), task_context=_context())
+    manager.display_image(Image.new("RGB", (8, 6), "blue"), task_context=_context())
+
+    assert len(attempts) == 3
+    assert len(panel.calls) == 2

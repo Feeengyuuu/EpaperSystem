@@ -16,7 +16,9 @@ from utils.atomic_file import atomic_write_json
 
 logger = logging.getLogger(__name__)
 HISTORY_NAME = "supervised-recoveries.json"
-RECOVERY_REASONS = frozenset({"isolated_worker_cleanup_failed", "memory_pressure", "refresh_worker_overrun"})
+RECOVERY_REASONS = frozenset({
+    "isolated_worker_cleanup_failed", "memory_pressure", "refresh_worker_overrun", "refresh_worker_unavailable",
+})
 SOURCE_LIMIT = 128 * 1024
 ISSUE_MARKERS = (("stale_cache", "source_stale"), ("deadline", "deadline"),
                  ("resource", "resource_pressure"), ("cleanup", "worker_cleanup"))

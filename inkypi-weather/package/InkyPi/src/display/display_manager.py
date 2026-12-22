@@ -9,7 +9,7 @@ from utils.image_utils import resize_image, change_orientation, apply_image_enha
 from utils.safe_image import safe_open_image
 from display.mock_display import MockDisplay
 from display.display_transaction import DisplayTransaction
-from runtime.refresh_contracts import TaskContext
+from runtime.refresh_contracts import TaskCancelled, TaskContext
 from runtime.runtime_state import RuntimeStateStore
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,7 @@ class DisplayManager:
         else:
             raise ValueError(f"Unsupported display type: {display_type}")
 
+        self._display_factory = display_factory
         try:
             if display_factory is None:
                 raise ImportError(
@@ -190,6 +191,8 @@ class DisplayManager:
         task_context.raise_if_cancelled()
         if not hasattr(self, "display"):
             raise ValueError("No valid display instance initialized.")
+        if isinstance(self.display, _UnavailableDisplay):
+            self._reinitialize_display()
         contextual_display = getattr(
             self.display,
             "display_image_with_context",
@@ -203,6 +206,21 @@ class DisplayManager:
             )
         else:
             self.display.display_image(image, image_settings)
+
+    def _reinitialize_display(self):
+        """Try the driver again after a failed start, once per page write."""
+
+        factory = getattr(self, "_display_factory", None)
+        if factory is None:
+            return
+        try:
+            self.display = factory(self.device_config)
+        except TaskCancelled:
+            raise
+        except Exception as error:
+            self.display = _UnavailableDisplay(error)
+            return
+        logger.warning("Display driver initialized after an earlier failure.")
 
     def write_hardware_path(self, image_path, *, image_settings=(), task_context):
         image = safe_open_image(image_path)

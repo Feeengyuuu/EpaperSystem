@@ -72,7 +72,9 @@ MEMORY_PRESSURE_RESTART_EXIT_CODE = 75
 RESTART_REQUEST_POLL_SECONDS = 0.25
 MEMORY_PRESSURE_WORKER_STOP_TIMEOUT_SECONDS = 5.0
 ISOLATION_RECOVERY_EXIT_TIMEOUT_SECONDS = 15.0
-FORCED_EXIT_RECOVERY_REASONS = frozenset({"isolated_worker_cleanup_failed", "refresh_worker_overrun"})
+FORCED_EXIT_RECOVERY_REASONS = frozenset({
+    "isolated_worker_cleanup_failed", "refresh_worker_overrun", "refresh_worker_unavailable",
+})
 PLATFORM_OS_NAME = os.name
 
 
@@ -84,13 +86,17 @@ def _interrupt_waitress_for_restart() -> None:
 
 
 def _monitor_restart_request(refresh_task, stop_event: threading.Event) -> None:
+    from runtime import worker_liveness
     from runtime.overrun_recovery import guard_for_refresh_task, stage_worker_overrun
 
     overrun_guard = guard_for_refresh_task(refresh_task)
+    liveness_guard = worker_liveness.guard_for_refresh_task(refresh_task)
     while not stop_event.wait(RESTART_REQUEST_POLL_SECONDS):
         request = getattr(refresh_task, "restart_request", None)
         if not request:
             request = stage_worker_overrun(overrun_guard, refresh_task)
+        if not request:
+            request = worker_liveness.stage_unavailable_worker(liveness_guard, refresh_task)
         if not request:
             continue
         logger.error(

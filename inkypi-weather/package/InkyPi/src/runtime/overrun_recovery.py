@@ -73,6 +73,49 @@ def _event_epoch(event: Mapping[str, Any]) -> float | None:
     return stamp.timestamp()
 
 
+class WorkerRecoveryCooldown:
+    """Whether the persisted ledger holds a recovery for ``reason`` that is too recent."""
+
+    def __init__(
+        self,
+        reason: str,
+        min_interval_seconds: float,
+        *,
+        history: Callable[[], Iterable[Mapping[str, Any]]] = lambda: (),
+        wall_clock: Callable[[], float] = time.time,
+    ):
+        self._reason = reason
+        self._min_interval_seconds = min_interval_seconds
+        self._history = history
+        self._wall_clock = wall_clock
+        self._not_before: float | None = None
+
+    @classmethod
+    def for_refresh_task(cls, refresh_task: Any, reason: str, min_interval_seconds: float):
+        from runtime.runtime_status import recovery_events
+
+        device_config = getattr(refresh_task, "device_config", None)
+        data_dir = getattr(getattr(device_config, "runtime_paths", None), "data_dir", None)
+        return cls(reason, min_interval_seconds, history=lambda: recovery_events(data_dir))
+
+    def active(self) -> bool:
+        now = self._wall_clock()
+        # The monitor polls four times per second. Reuse a known cooldown,
+        # then re-read the ledger at expiry in case a newer recovery extended it.
+        if self._not_before is not None and now < self._not_before:
+            return True
+        self._not_before = None
+        for event in self._history():
+            if not isinstance(event, Mapping) or event.get("reason") != self._reason:
+                continue
+            at = _event_epoch(event)
+            if at is not None and 0 <= now - at < self._min_interval_seconds:
+                expires_at = at + self._min_interval_seconds
+                if self._not_before is None or expires_at > self._not_before:
+                    self._not_before = expires_at
+        return self._not_before is not None
+
+
 class WorkerOverrunGuard:
     """Decide, from the restart monitor thread, when an overrun needs recovery."""
 
@@ -82,36 +125,20 @@ class WorkerOverrunGuard:
         *,
         history: Callable[[], Iterable[Mapping[str, Any]]] = lambda: (),
         wall_clock: Callable[[], float] = time.time,
+        cooldown: WorkerRecoveryCooldown | None = None,
     ):
         self.policy = policy
-        self._history = history
-        self._wall_clock = wall_clock
+        self._cooldown = cooldown or WorkerRecoveryCooldown(
+            OVERRUN_REASON, policy.min_interval_seconds, history=history, wall_clock=wall_clock,
+        )
         self._suppressed_command_id = None
-        self._recovery_not_before: float | None = None
-
-    def _recently_recovered(self) -> bool:
-        now = self._wall_clock()
-        # The monitor polls four times per second. Reuse a known cooldown,
-        # then re-read the ledger at expiry in case a newer recovery extended it.
-        if self._recovery_not_before is not None and now < self._recovery_not_before:
-            return True
-        self._recovery_not_before = None
-        for event in self._history():
-            if not isinstance(event, Mapping) or event.get("reason") != OVERRUN_REASON:
-                continue
-            at = _event_epoch(event)
-            if at is not None and 0 <= now - at < self.policy.min_interval_seconds:
-                expires_at = at + self.policy.min_interval_seconds
-                if self._recovery_not_before is None or expires_at > self._recovery_not_before:
-                    self._recovery_not_before = expires_at
-        return self._recovery_not_before is not None
 
     def evaluate(self, active: Any, overrun_seconds: float | None) -> dict | None:
         if not self.policy.enabled or active is None or overrun_seconds is None:
             return None
         if overrun_seconds < self.policy.grace_seconds:
             return None
-        if self._recently_recovered():
+        if self._cooldown.active():
             # Deduplicate diagnostics without making suppression permanent for
             # the same command: a stuck worker cannot advance its command id.
             if active.command_id != self._suppressed_command_id:
@@ -138,13 +165,12 @@ def guard_for_refresh_task(refresh_task: Any) -> WorkerOverrunGuard | None:
     required = ("active_operation_snapshot", "active_operation_overrun_seconds", "stage_restart_request")
     if not all(callable(getattr(refresh_task, name, None)) for name in required):
         return None
-    from runtime.runtime_status import recovery_events
-
-    device_config = getattr(refresh_task, "device_config", None)
-    data_dir = getattr(getattr(device_config, "runtime_paths", None), "data_dir", None)
+    policy = OverrunPolicy.from_config(getattr(refresh_task, "device_config", None))
     return WorkerOverrunGuard(
-        OverrunPolicy.from_config(device_config),
-        history=lambda: recovery_events(data_dir),
+        policy,
+        cooldown=WorkerRecoveryCooldown.for_refresh_task(
+            refresh_task, OVERRUN_REASON, policy.min_interval_seconds,
+        ),
     )
 
 

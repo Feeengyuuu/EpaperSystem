@@ -53,6 +53,7 @@ from utils.theme_utils import (
 from model import RefreshInfo, PlaylistManager
 from runtime.background_live import background_live_plugin
 from runtime.display_preflight import filter_display_preflight_candidates
+from runtime.display_recovery import DisplayRecovery
 from runtime.refresh_contracts import (
     CommandKind,
     CommandSource,
@@ -597,6 +598,7 @@ class RefreshTask:
         self._rotation_cache_starved_since = None
         self._yielded_presentations = YieldedPresentationReservations()
         self._display_transactions_enabled = False
+        self._display_recovery = None
         bind_runtime_state = getattr(display_manager, "bind_runtime_state", None)
         if callable(bind_runtime_state):
             bind_runtime_state(self.runtime_state)
@@ -1155,11 +1157,12 @@ class RefreshTask:
             self._prune_runtime_state()
             recover_display = getattr(self.display_manager, "recover_display", None)
             if self._display_transactions_enabled and callable(recover_display):
-                recover_display(
-                    task_context=self.make_cleanup_context(
-                        self._config_int("display_timeout_seconds", 120, 1, 900)
-                    )
+                self._display_recovery = DisplayRecovery(
+                    recover_display, self.runtime_state,
+                    lambda: self.make_cleanup_context(self._config_int("display_timeout_seconds", 120, 1, 900)),
+                    clock=self._clock,
                 )
+                self._display_recovery.attempt()
             logger.info("Starting refresh task")
             self.thread = threading.Thread(
                 target=self._run,
@@ -1224,6 +1227,8 @@ class RefreshTask:
         """Coordinate scheduled and queued refresh commands on one worker."""
         try:
             while not self.stop_event.is_set():
+                if self._display_recovery is not None:
+                    self._display_recovery.retry_if_due(self.scheduler_state.record_heartbeat)
                 entry = self._wait_for_work()
                 if entry is None:
                     if self.stop_event.is_set() or not self.refresh_queue.snapshot().accepting:

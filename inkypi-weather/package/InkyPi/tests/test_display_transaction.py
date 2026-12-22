@@ -636,7 +636,7 @@ def test_display_maintenance_never_touches_compatibility_current_image(
 
 
 def test_compatibility_image_shares_the_committed_object(display_transaction):
-    transaction, _state, _manager = display_transaction
+    transaction, _manager, _state = display_transaction
 
     first = transaction.commit(transaction.prepare(_image("red")), task_context=_context())
     compatibility = transaction.compatibility_image_path
@@ -654,7 +654,7 @@ def test_compatibility_image_shares_the_committed_object(display_transaction):
 def test_compatibility_image_is_copied_where_hard_links_are_refused(
     display_transaction, monkeypatch,
 ):
-    transaction, _state, _manager = display_transaction
+    transaction, _manager, _state = display_transaction
     monkeypatch.setattr(
         transaction_module.os, "link",
         lambda *_args: (_ for _ in ()).throw(OSError("operation not permitted")),
@@ -666,3 +666,15 @@ def test_compatibility_image_is_copied_where_hard_links_are_refused(
     assert compatibility.read_bytes() == commit.image_path.read_bytes()
     assert not os.path.samefile(compatibility, commit.image_path)
     assert not list(compatibility.parent.glob(".*.tmp"))
+
+
+def test_identical_page_is_written_again_after_a_failed_recovery(display_transaction):
+    transaction, manager, state = display_transaction
+    first = transaction.commit(transaction.prepare(_image("red")), task_context=_context())
+    state.set_display_state("display_unknown", first.commit_id)
+
+    second = transaction.commit(transaction.prepare(_image("red")), task_context=_context())
+
+    assert second.hardware_written is True
+    assert len(manager.calls) == 2
+    assert state.snapshot().display_state == "committed"

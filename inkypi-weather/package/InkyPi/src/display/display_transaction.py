@@ -235,7 +235,9 @@ class DisplayTransaction:
         with self._lock:
             self._validate_prepared(prepared)
             previous = self.current()
-            hardware_needed = prepared.force_hardware_write or previous is None or (
+            # After a failed or uncertain write the manifest no longer proves what is on the panel.
+            panel_unknown = self.runtime_state.snapshot().display_state == "display_unknown"
+            hardware_needed = prepared.force_hardware_write or previous is None or panel_unknown or (
                 previous.pixel_hash != prepared.pixel_hash
                 or previous.hardware_fingerprint != prepared.hardware_fingerprint
             )
