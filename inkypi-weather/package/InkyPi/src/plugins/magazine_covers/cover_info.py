@@ -15,6 +15,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter
 
 from plugins.base_plugin.cover_gallery import Label
+from plugins.magazine_covers.issue_dates import ARCHIVES, MONTH, MONTH_RANGE, is_current, title_date
 from utils.app_utils import get_base_ui_font
 from utils.safe_image import ImageLimits, safe_open_image
 
@@ -55,7 +56,7 @@ def card_box(index, count, dimensions):
     return left, dimensions[1] - INFO_HEIGHT - PAD, left + width, dimensions[1] - PAD
 
 
-def cover_info(record, this_year):
+def cover_info(record, today):
     """The card's lines for one cover record (bank record or decorated cover)."""
     record = record or {}
     year = record.get("year")
@@ -64,6 +65,8 @@ def cover_info(record, this_year):
     except (TypeError, ValueError):
         year = None
     issue_date = str(record.get("issue_date") or "").strip()
+    if not _ISO_MONTH.match(issue_date):
+        issue_date = title_date(record.get("title") or record.get("publication"), year) or issue_date
     month = _ISO_MONTH.match(issue_date)
     if month:
         year = year or int(month.group(1))
@@ -72,16 +75,25 @@ def cover_info(record, this_year):
         when = f"{year} 年"
     else:
         when = str(record.get("issue") or issue_date or "").strip()[:24]
-    era = "historical" if record.get("temporal_class") == "historical" else "latest"
-    if era == "historical" and year and this_year - year > 0:
-        era_text = f"{this_year - year} 年前"
+    # An archive's scan is a current issue only by its date; a publisher's own page shows one.
+    if str(record.get("provider") or "") in ARCHIVES:
+        current = is_current(issue_date, today) or bool(year and year > today.year)
     else:
-        era_text = "最新" if era == "latest" else "往期"
+        current = record.get("temporal_class") != "historical"
+    era = "latest" if current else "historical"
+    if current:
+        era_text = "最新"
+    elif year:
+        age = today.year - year
+        era_text = {0: "今年", 1: "去年"}.get(age, f"{age} 年前")
+    else:
+        era_text = "往期"
     category = str(record.get("category") or "general_history")
     provider = str(record.get("provider") or "")
     return {
         "publication": str(record.get("publication") or record.get("source_name") or "Magazine").strip(),
         "when": when,
+        "issue_date": issue_date,
         "era": era,
         "era_text": era_text,
         "category": category if category in CATEGORY_LABELS else "general_history",
@@ -99,15 +111,14 @@ def provider_label(record):
     return PROVIDER_LABELS.get(provider, provider.replace("_", " ").title())
 
 
-def gallery_label(record, this_year):
+def gallery_label(record, today):
     """The shared gallery's label for one cover: the magazine (its title without the date the
     chip already gives), the issue date with its age or price and its volume and number, then
     the issue's headline, who published or drew it, its category and, when free of copyright,
     that it is in the public domain, after the logo of the collection the scan came from."""
-    info = cover_info(record, this_year)
+    info = cover_info(record, today)
     record = record or {}
-    issue_date = str(record.get("issue_date") or "").strip()
-    day = re.match(r"^(\d{4})-(\d{2})-(\d{2})", issue_date)
+    day = re.match(r"^(\d{4})-(\d{2})-(\d{2})", info["issue_date"])
     chip = f"{day.group(1)}.{day.group(2)}.{day.group(3)}" if day else (info["when"] or info["era_text"])
     beside = str(record.get("price") or "").strip()
     if info["era"] == "historical" or not beside:
@@ -137,10 +148,10 @@ def gallery_label(record, this_year):
 
 
 # A date or year the chip already gives, at the end of a scan's file title: "1966-03-24",
-# "(1973 04)", "193002", "Feb 17 1933", "-1924".
+# "(1973 04)", "193002", "Feb 17 1933", "April 1916", "-1924".
 _TRAILING_DATE = re.compile(
     r"[\s,._-]*(?:\(?\b(?:1[7-9]|20)\d{2}(?:[\s._-]?\d{2}){0,2}\)?|"
-    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2},?\s+(?:1[7-9]|20)\d{2})\s*$",
+    rf"\b{MONTH}\.?,?\s+(?:\d{{1,2}}(?:st|nd|rd|th)?,?\s+)?(?:1[7-9]|20)\d{{2}})\s*$",
     re.IGNORECASE)
 _NUMBER = re.compile(r"\b(?:vol(?:ume)?\.?\s*(\d+))?[\s,]*(?:issue|no\.?|#)\s*(\d+)\b|\bv(\d+)\s*n(\d+)\b",
                      re.IGNORECASE)
@@ -153,7 +164,10 @@ def clean_publication(text):
     text = str(text or "").strip()
     cleaned = _SCAN_CREDIT.sub("", text)
     for _ in range(2):
-        cleaned = _TRAILING_DATE.sub("", cleaned).strip(" ,-_")
+        # "October/November 2025" keeps its months, which the chip does not show.
+        spanned = MONTH_RANGE.search(cleaned)
+        cleaned = (cleaned[:-4] if spanned and spanned.end() == len(cleaned)
+                   else _TRAILING_DATE.sub("", cleaned)).strip(" ,-_")
     cleaned = re.sub(r"\s*#\d+$", "", cleaned)
     return cleaned if re.search(r"[^\W\d_]{3,}", cleaned) else text
 

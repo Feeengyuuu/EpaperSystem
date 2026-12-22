@@ -31,6 +31,7 @@ from utils.atomic_file import atomic_write_bytes, fsync_directory
 from utils.cache_manager import touch_in_use
 from utils.safe_image import ImageLimitError, ImageLimits, safe_open_image
 from plugins.base_plugin import presentation_bank_kit as kit
+from plugins.magazine_covers.issue_dates import issue_dating, temporal_class
 from plugins.magazine_covers.text_page import looks_like_text_page
 
 
@@ -873,28 +874,43 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             field_name="adult",
             default=False,
         ) or category == "adult"
+        provider = _normalize_optional_text(
+            cover.get("provider") or source.get("provider"),
+            field_name="provider",
+            max_chars=64,
+        ).lower()
+        title = str(cover.get("title") or cover.get("issue_title") or source_name).strip()[:600]
+        kept_year = _normalize_optional_year(cover.get("year", source.get("year")))
+        # A record kept by an earlier release can hold an upload time as its issue date.
+        issue_date, year = issue_dating(
+            provider,
+            _normalize_optional_text(
+                cover.get("issue_date") or source.get("issue_date"),
+                field_name="issue_date",
+                max_chars=128,
+            ),
+            kept_year,
+            title,
+        )
+        shelf = _normalize_temporal_class(
+            cover.get("temporal_class") or source.get("temporal_class")
+        )
         return {
             "source_id": source_id,
             "source_name": source_name,
             "source_url": source_url,
             "image_url": image_url,
             "page_url": page_url,
-            "title": str(cover.get("title") or cover.get("issue_title") or source_name).strip()[:600],
+            "title": title,
             "publication": publication or source_name,
             "cover_id": cover_id,
             "category": category,
-            "temporal_class": _normalize_temporal_class(
-                cover.get("temporal_class") or source.get("temporal_class")
-            ),
+            "temporal_class": shelf if year == kept_year else temporal_class(year),
             "curation_tier": _normalize_curation_tier(
                 cover.get("curation_tier") or source.get("curation_tier")
             ),
             "perceptual_hash": _normalize_perceptual_hash(cover.get("perceptual_hash")),
-            "provider": _normalize_optional_text(
-                cover.get("provider") or source.get("provider"),
-                field_name="provider",
-                max_chars=64,
-            ).lower(),
+            "provider": provider,
             "provider_record_id": _normalize_optional_text(
                 cover.get("provider_record_id")
                 or cover.get("source_record_id")
@@ -908,12 +924,8 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
                 field_name="issue",
                 max_chars=512,
             ),
-            "issue_date": _normalize_optional_text(
-                cover.get("issue_date") or source.get("issue_date"),
-                field_name="issue_date",
-                max_chars=128,
-            ),
-            "year": _normalize_optional_year(cover.get("year", source.get("year"))),
+            "issue_date": issue_date,
+            "year": year,
             "price": _normalize_optional_text(cover.get("price"), field_name="price", max_chars=16),
             "adult": adult,
             "rights": _normalize_optional_text(

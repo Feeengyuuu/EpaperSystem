@@ -158,6 +158,25 @@ def test_historical_bank_contract_and_normalized_records(tmp_path):
     assert second["curation_tier"] == "discovery"
 
 
+def test_a_bank_record_with_an_upload_time_is_repaired_when_read(tmp_path):
+    from datetime import date
+
+    from plugins.magazine_covers import cover_info
+
+    bank = make_bank(tmp_path)
+    document, profile = bank.load_for_data()
+    record = bank.ingest(profile, source("Vogue"), cover(1, publication="Vogue"), cover_image(1))
+    record.update(provider="wikimedia_commons", title="Vogue, April 1916", issue_date="2025-08-19 04:15:01",
+                  year=2025, temporal_class="latest")
+    bank.save(document)
+
+    kept = make_bank(tmp_path).load_warm()[1]["records"][0]
+
+    assert (kept["year"], kept["issue_date"], kept["temporal_class"]) == (1916, "", "historical")
+    shown = cover_info.gallery_label(kept, date(2026, 12, 22))
+    assert (shown.title, shown.chip, shown.lines) == ("Vogue", "1916 年 4 月", ("110 年前",))
+
+
 def test_bank_deduplicates_cover_pixels_and_perceptual_identity(tmp_path):
     bank = make_bank(tmp_path)
     _document, profile = bank.load_for_data()

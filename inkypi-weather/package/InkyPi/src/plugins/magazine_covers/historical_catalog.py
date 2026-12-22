@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field, replace
 from email.utils import parsedate_to_datetime
 import hashlib
 import html
@@ -17,6 +16,7 @@ import xml.etree.ElementTree as ElementTree
 
 import requests
 
+from plugins.magazine_covers.issue_dates import issue_dating, temporal_class, year_in
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.atomic_file import atomic_write_bytes
 from utils.http_client import HttpClientError, HttpStatusError, get_http_client
@@ -586,13 +586,7 @@ def _truthy_provider_flag(value):
 
 
 def _year_from_value(value):
-    match = re.search(r"(?<!\d)(1[5-9]\d{2}|20\d{2}|2100)(?!\d)", _first_text(value))
-    return int(match.group(1)) if match else None
-
-
-def _temporal_class(year):
-    current_year = datetime.now(timezone.utc).year
-    return "latest" if year is not None and year >= current_year - 1 else "historical"
+    return year_in(_first_text(value))
 
 
 def _curation_tier(publication, title="", featured_signal=""):
@@ -638,6 +632,10 @@ def _historically_documented_tier(
     if rights_are_open and category in _CULTURAL_FEATURED_CATEGORIES and has_named_creator:
         return "featured"
     return "discovery"
+
+
+def _ia_first_page_url(identifier):
+    return f"https://archive.org/download/{quote(identifier, safe='._-')}/page/n0_w600.jpg"
 
 
 def _issue_label(document):
@@ -1024,10 +1022,11 @@ class InternetArchiveProvider(_ProviderBase):
             lower_name = name.casefold()
             if "back" in lower_name and "cover" in lower_name:
                 continue
+            if "__ia_thumb" in lower_name:
+                # The item's 180 px tile: too small for a cover, unlike the page the search result names.
+                continue
             if "front" in lower_name or "cover" in lower_name:
                 rank = 0
-            elif "__ia_thumb" in lower_name:
-                rank = 1
             elif any(
                 marker in lower_name
                 for marker in (
@@ -1041,7 +1040,7 @@ class InternetArchiveProvider(_ProviderBase):
                     "scan_0001",
                 )
             ):
-                rank = 2
+                rank = 1
             else:
                 continue
             eligible.append((rank, -size, lower_name, name))
@@ -1076,7 +1075,7 @@ class InternetArchiveProvider(_ProviderBase):
         title = _first_text(document.get("title"), identifier)
         creator = _first_text(document.get("creator"), "Internet Archive contributor")
         issue_date = _first_text(document.get("date"))
-        year = _year_from_value(issue_date)
+        issue_date, year = issue_dating(self.provider, issue_date, _year_from_value(issue_date), title)
         encoded_identifier = quote(identifier, safe="._-")
         collection = _first_text(document.get("collection"), "Magazine Rack")
         publication = title.split(",", 1)[0].strip() or title
@@ -1091,7 +1090,7 @@ class InternetArchiveProvider(_ProviderBase):
             issue_title=title,
             issue_date=issue_date,
             category=category,
-            temporal_class=_temporal_class(year),
+            temporal_class=temporal_class(year),
             curation_tier=_historically_documented_tier(
                 publication,
                 title,
@@ -1104,7 +1103,7 @@ class InternetArchiveProvider(_ProviderBase):
             adult=adult,
             cover_url=(
                 cover_url
-                or f"https://archive.org/download/{encoded_identifier}/page/n0_w600.jpg"
+                or _ia_first_page_url(identifier)
             ),
             fallback_cover_url=(f"https://archive.org/services/img/{encoded_identifier}"),
             record_url=f"https://archive.org/details/{encoded_identifier}",
@@ -1207,8 +1206,9 @@ class WikimediaCommonsProvider(_ProviderBase):
             title = _first_text(document.get("title"), f"Commons file {page_id}")
             title = re.sub(r"^File:", "", title, flags=re.IGNORECASE)
             title = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", title)
-        issue_date = _metadata_value(metadata, "DateTimeOriginal") or _metadata_value(metadata, "DateTime")
-        year = _year_from_value(issue_date or title)
+        # "DateTime" is when the file was last uploaded, never when the magazine came out.
+        issue_date = _metadata_value(metadata, "DateTimeOriginal")
+        issue_date, year = issue_dating(self.provider, issue_date, _year_from_value(issue_date), title)
         rights = (
             _metadata_value(metadata, "LicenseShortName")
             or _metadata_value(metadata, "UsageTerms")
@@ -1233,7 +1233,7 @@ class WikimediaCommonsProvider(_ProviderBase):
             issue_title=title,
             issue_date=issue_date,
             category=category,
-            temporal_class=_temporal_class(year),
+            temporal_class=temporal_class(year),
             curation_tier=_historically_documented_tier(
                 publication,
                 title,
@@ -1350,7 +1350,7 @@ class LibraryOfCongressProvider(_ProviderBase):
             issue_title=title,
             issue_date=issue_date,
             category=category,
-            temporal_class=_temporal_class(year),
+            temporal_class=temporal_class(year),
             curation_tier=_historically_documented_tier(
                 publication,
                 title,
@@ -1475,7 +1475,7 @@ class GallicaProvider(_ProviderBase):
             issue_title=title,
             issue_date=issue_date,
             category=category,
-            temporal_class=_temporal_class(year),
+            temporal_class=temporal_class(year),
             curation_tier=_historically_documented_tier(
                 publication,
                 title,
@@ -1568,7 +1568,7 @@ class MagazineHistoricalCatalog:
                 ),
                 WikimediaCommonsProvider(http_client=http_client),
                 LibraryOfCongressProvider(http_client=http_client),
-                GallicaProvider(http_client=http_client),
+                # Gallica answers every search and picture with a 403 bot check (12-2026).
             )
         providers = tuple(providers)
         provider_names = []
@@ -1748,6 +1748,19 @@ def _deduplicated_candidates(candidates):
     return tuple(by_id.values())
 
 
+def _repaired(candidate):
+    """A stored entry as it would be read from its archive today: an earlier release kept the
+    Internet Archive's thumbnail as the cover and upload times as issue dates, and an entry
+    ages from the "latest" shelf to the historical one."""
+    issue_date, year = issue_dating(candidate.provider, candidate.issue_date, candidate.year, candidate.issue_title)
+    values = {"issue_date": issue_date, "year": year, "temporal_class": temporal_class(year)}
+    if candidate.provider == "internet_archive" and candidate.cover_url.endswith("/__ia_thumb.jpg"):
+        values["cover_url"] = _ia_first_page_url(candidate.source_record_id)
+    if all(getattr(candidate, name) == value for name, value in values.items()):
+        return candidate
+    return replace(candidate, **values)
+
+
 def _encoded_catalog(candidates):
     document = {
         "version": CATALOG_VERSION,
@@ -1804,7 +1817,8 @@ class MagazineHistoricalCatalogStore:
             items = document.get("items")
             if type(items) is not list or len(items) > self.max_items:
                 return ()
-            candidates = _deduplicated_candidates(MagazineIssueCandidate.from_document(item) for item in items)
+            candidates = _deduplicated_candidates(
+                _repaired(MagazineIssueCandidate.from_document(item)) for item in items)
             if len(payload) == info.st_size:
                 self._loaded = (snapshot, candidates)
             return candidates
