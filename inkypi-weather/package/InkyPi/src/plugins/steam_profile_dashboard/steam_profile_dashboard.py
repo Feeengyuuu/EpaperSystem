@@ -36,8 +36,9 @@ STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
 STEAM_COMMUNITY_PROFILE_URL = "https://steamcommunity.com/profiles/{steam_id}/"
 DEFAULT_STEAM_ID = "76561198176386838"
 STEAM_NAME_DISPLAY_VERSION = "zh-store-full-single-fetch-v1"
-STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-hero-foot-v53"
+STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-profile-banner-v54"
 STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES = (
+    "midnight-console-hero-foot-v53",
     "midnight-console-game-progress-v52",
     "midnight-console-full-cover-friends-v51",
     "midnight-console-adaptive-roster-v50",
@@ -58,25 +59,13 @@ STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES = (
 )
 THEME_SNAPSHOT_SECONDS = 15 * 60
 STEAM_AVATAR_FRAME_STATE_FILE = ".steam_avatar_frame_rotation.json"
-STEAM_SECTION_WORDMARK_IMAGES = {
-    "recent_live": "section_recent_live_wordmark.png",
-    "library_friends": "section_library_friends_wordmark.png",
-}
-STEAM_SECTION_WORDMARK_SIZES = {
-    "recent_live": (160, 29),
-    "library_friends": (190, 29),
-}
-STEAM_SECTION_WORDMARK_Y_OFFSET = -3
-STEAM_SECTION_WORDMARK_DARK_TINT = (72, 224, 202)
-STEAM_SECTION_WORDMARK_LIGHT_TINT = (232, 255, 248)
-STEAM_SECTION_WORDMARK_WARM_TINT = (255, 222, 78)
 STEAM_PRIMARY_GAME_LANGUAGE = "schinese"
 STEAM_SECONDARY_GAME_LANGUAGE = "english"
 STEAM_RECENT_GAME_LIMIT = 6
 STEAM_LEFT_GAME_ITEM_TARGET = 4
-# Distinct games one console render may load: hero 1, recent rows 4, top three 3, the
-# games of four visible online friends, and room to spare so the friends (drawn last)
-# are never squeezed out by the art drawn before them.
+# Distinct games one page may load: its focus game and the hours list (7), three friends'
+# game rows, and room to spare for the icons on the other friends' portraits, so the friends
+# (drawn last) are never squeezed out by the art drawn before them.
 STEAM_CONSOLE_GAME_ASSET_LIMIT = 16
 OPTIONAL_MEDIA_NEGATIVE_TTL_SECONDS = 6 * 60 * 60
 # The hero game's progress: the owner's achievements (GetPlayerAchievements, with the key, names in
@@ -1017,7 +1006,8 @@ class SteamProfileDashboard(BasePlugin):
             add(game.get("appid"))
 
         online_friends = [friend for friend in data.get("friends", []) if int(friend.get("personastate", 0)) != 0]
-        for friend in online_friends[:4]:
+        # The friends' column names the games of five at most: three rows and two lines beside them.
+        for friend in online_friends[:5]:
             add(friend.get("gameid"))
 
         return appids
@@ -1103,10 +1093,10 @@ class SteamProfileDashboard(BasePlugin):
             )
         return self._game_assets
 
-    def _game_background(self, data, appid, size):
+    def _game_background(self, data, appid, size, zoom=1.0):
         appid = self._normalize_appid(appid)
-        return self._official_game_assets().get_background(
-            appid, size, record=self._game_record(data, appid),
+        return self._official_game_assets().get_art(
+            appid, size, record=self._game_record(data, appid), zoom=zoom,
         ) if appid else None
 
     def _avatar_frame_state_path(self):
@@ -1124,7 +1114,7 @@ class SteamProfileDashboard(BasePlugin):
 
     @staticmethod
     def _profile_background_record(equipped):
-        """The rail's backdrop: the equipped mini profile background's still image, else the
+        """The banner's backdrop: the equipped mini profile background's still image, else the
         profile background's (Steam also offers videos of both), or None."""
         response = (equipped or {}).get("response") or {}
         for slot in ("mini_profile_background", "profile_background"):
@@ -1164,15 +1154,6 @@ class SteamProfileDashboard(BasePlugin):
         finally:
             source.close()
 
-    def _center_text(self, draw, center, text, font, fill):
-        if not text:
-            return
-        cx, cy = center
-        bbox = draw.textbbox((0, 0), str(text), font=font)
-        text_w = bbox[2] - bbox[0]
-        text_h = bbox[3] - bbox[1]
-        draw.text((cx - text_w / 2 - bbox[0], cy - text_h / 2 - bbox[1]), str(text), font=font, fill=fill)
-
     def _cached_profile_media(self, url, path, ttl, mode):
         def fetch():
             response = get_http_session().get(url, timeout=25, stream=True)
@@ -1191,61 +1172,6 @@ class SteamProfileDashboard(BasePlugin):
                                   max_files=384, max_bytes=32 * 1024 * 1024,
                                   max_age=90 * 24 * 3600, label="steam_profile_media", protected=(path,))
         return image
-
-    def _draw_section_wordmark(self, image, key, x, y):
-        wordmark = self._section_wordmark_image(key)
-        if wordmark is None:
-            return None
-        target_size = STEAM_SECTION_WORDMARK_SIZES.get(key, wordmark.size)
-        target_w, target_h = int(target_size[0]), int(target_size[1])
-        if wordmark.size != (target_w, target_h):
-            fitted = ImageOps.contain(wordmark, (target_w, target_h), method=Image.Resampling.LANCZOS)
-            canvas = Image.new("RGBA", (target_w, target_h), (255, 255, 255, 0))
-            canvas.alpha_composite(
-                fitted,
-                ((target_w - fitted.width) // 2, (target_h - fitted.height) // 2),
-            )
-            wordmark = canvas
-        px = int(x)
-        py = int(y + STEAM_SECTION_WORDMARK_Y_OFFSET)
-        image.paste(wordmark, (px, py), wordmark)
-        return (px, py, px + wordmark.width, py + wordmark.height)
-
-    def _section_wordmark_image(self, key):
-        image_name = STEAM_SECTION_WORDMARK_IMAGES.get(key)
-        if not image_name:
-            return None
-        path = self.get_plugin_dir(image_name)
-        try:
-            with Image.open(path) as source:
-                return self._readable_section_wordmark(source.convert("RGBA"))
-        except Exception as e:
-            logger.warning(
-                "Steam dashboard section wordmark unavailable: %s: %s",
-                image_name,
-                redact_sensitive_text(e),
-            )
-            return None
-
-    def _readable_section_wordmark(self, wordmark):
-        if wordmark.mode != "RGBA":
-            wordmark = wordmark.convert("RGBA")
-        result = Image.new("RGBA", wordmark.size, (255, 255, 255, 0))
-        source = wordmark.load()
-        target = result.load()
-        for py in range(wordmark.height):
-            for px in range(wordmark.width):
-                r, g, b, a = source[px, py]
-                if a == 0:
-                    continue
-                luminance = (r * 299 + g * 587 + b * 114) // 1000
-                if r >= 150 and g >= 105 and b <= 150:
-                    target[px, py] = (*STEAM_SECTION_WORDMARK_WARM_TINT, a)
-                elif luminance < 118:
-                    target[px, py] = (*STEAM_SECTION_WORDMARK_DARK_TINT, a)
-                else:
-                    target[px, py] = (*STEAM_SECTION_WORDMARK_LIGHT_TINT, a)
-        return result
 
     def _recent_items(self, data):
         items = []
@@ -1482,72 +1408,11 @@ class SteamProfileDashboard(BasePlugin):
         # Steam's own Motiva Sans when installed on the device (utils.steam_font), else the UI font.
         return steam_font(int(size), bold=bool(bold))
 
-    def _text(self, draw, position, text, font, fill):
-        draw.text(position, str(text), font=font, fill=fill)
-
-    def _wrap_text(self, draw, text, font, max_width):
-        text = str(text or "")
-        if not text or self._text_width(draw, text, font) <= max_width:
-            return [text] if text else []
-
-        lines = []
-        current = ""
-        for unit in self._wrap_units(text):
-            candidate = current + unit
-            if current and self._text_width(draw, candidate, font) > max_width:
-                lines.append(current.rstrip())
-                if self._text_width(draw, unit, font) > max_width:
-                    current = ""
-                    for char in unit:
-                        char_candidate = current + char
-                        if current and self._text_width(draw, char_candidate, font) > max_width:
-                            lines.append(current.rstrip())
-                            current = char
-                        else:
-                            current = char_candidate
-                else:
-                    current = "" if unit.isspace() else unit
-            else:
-                current = candidate
-        if current:
-            lines.append(current.rstrip())
-        return [line for line in lines if line]
-
-    def _wrap_units(self, text):
-        units = []
-        ascii_word = ""
-        for char in str(text or ""):
-            if ord(char) < 128 and not char.isspace():
-                ascii_word += char
-                continue
-            if ascii_word:
-                units.append(ascii_word)
-                ascii_word = ""
-            units.append(char)
-        if ascii_word:
-            units.append(ascii_word)
-        return units
-
-    def _line_height(self, draw, font):
-        try:
-            bbox = draw.textbbox((0, 0), "测试Ag", font=font)
-            return max(1, bbox[3] - bbox[1]) + 3
-        except Exception:
-            return int(getattr(font, "size", 14)) + 4
-
     def _minutes_to_hours(self, minutes):
         try:
             return int(round(int(minutes) / 60))
         except Exception:
             return 0
-
-    def _text_width(self, draw, text, font):
-        text = str(text or "")
-        try:
-            return draw.textlength(text, font=font)
-        except Exception:
-            bbox = draw.textbbox((0, 0), text, font=font)
-            return bbox[2] - bbox[0]
 
     def _first(self, items, default=None):
         if isinstance(items, list) and items:

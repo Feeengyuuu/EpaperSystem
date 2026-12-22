@@ -1,4 +1,4 @@
-"""The rail avatar frames are bundled artwork dealt in non-repeating rounds."""
+"""The avatar frames are bundled artwork dealt in non-repeating rounds."""
 
 import json
 import random
@@ -9,7 +9,6 @@ from plugins.steam_profile_dashboard import avatar_frame
 from plugins.steam_profile_dashboard.avatar_frame import (
     AVATAR_BOX,
     AVATAR_SIZE,
-    FRAME_ORIGIN,
     OVERLAY_SIZE,
     frame_catalog,
     load_avatar_frame,
@@ -57,9 +56,7 @@ def test_every_frame_opening_fits_the_original_avatar(frame_id):
 
 @pytest.mark.parametrize("frame_id", FRAME_IDS)
 def test_the_overlay_holds_the_whole_frame(frame_id):
-    # Anchored at the rail's corner, the canvas reaches past the persona name (y 175) and
-    # into the hero panel (x 194), so no frame is cut at its right or bottom edge.
-    assert FRAME_ORIGIN == (0, 0) and OVERLAY_SIZE[0] > 194 and OVERLAY_SIZE[1] > 207
+    # The canvas reaches well past the photo, so no frame is cut at its right or bottom edge.
     alpha = load_avatar_frame(frame_id).image.getchannel("A")
     width, height = alpha.size
 
@@ -67,7 +64,7 @@ def test_the_overlay_holds_the_whole_frame(frame_id):
     assert alpha.crop((width - 1, 0, width, height)).getbbox() is None
 
 
-def test_rebuilt_frames_run_on_over_the_name_and_into_the_hero_panel():
+def test_rebuilt_frames_run_on_well_past_the_photo():
     def solid(frame_id, box):
         alpha = load_avatar_frame(frame_id).image.getchannel("A")
         return alpha.crop(box).point(lambda value: 255 if value == 255 else 0).getbbox() is not None
@@ -82,7 +79,6 @@ def test_heavy_frames_break_out_of_the_old_box():
 
     assert alpha.crop((0, 0, 1, height)).getbbox() is not None
     assert alpha.crop((0, 0, width, 1)).getbbox() is not None
-    # Past the rail divider at x=181.
     assert alpha.crop((183, 0, width, height)).getbbox() is not None
 
 

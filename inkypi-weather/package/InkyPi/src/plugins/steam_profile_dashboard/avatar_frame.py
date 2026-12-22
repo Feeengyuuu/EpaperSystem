@@ -1,15 +1,14 @@
-"""Rotating artwork frames around the console rail avatar.
+"""Rotating artwork frames around the profile avatar.
 
 The bundled frames (built by tools/build_steam_avatar_frames.py) are dealt in
 shuffled rounds: every frame appears once per round, and a new round never
 opens with the frame that closed the previous one, so two consecutive renders
 never share a frame.
 
-The avatar photo keeps its original 146 px box. Each frame is pre-scaled so its
-opening fits that photo, which lets heavy frames break out of the old box: an
-overlay may run off the screen's top and left edges, across the rail divider
-and over the persona name, and the console draws the whole of it above the
-rest of the page. A mask per frame limits the photo to the frame's opening.
+The avatar photo has a 146 px box in a 210 px tile. Each frame is pre-scaled so its
+opening fits that photo, which lets heavy frames reach well beyond it; the page scales
+the whole tile and draws it above everything it reaches. A mask per frame limits the
+photo to the frame's opening.
 
 The round survives restarts in a small JSON file. Without a writable state
 file the rotation continues in memory for the life of the process.
@@ -36,8 +35,7 @@ FRAME_ROOT = Path(__file__).resolve().parent / "assets" / "avatar_frames"
 MANIFEST_VERSION = 2
 AVATAR_BOX = (16, 16, 162, 162)
 AVATAR_SIZE = AVATAR_BOX[2] - AVATAR_BOX[0]
-# Pasted at the rail's top-left corner; the canvas holds the whole of every frame.
-FRAME_ORIGIN = (0, 0)
+# The tile holds the whole of every frame.
 OVERLAY_SIZE = (210, 210)
 STATE_VERSION = 1
 _ID_PATTERN = re.compile(r"\d{2,3}\Z")

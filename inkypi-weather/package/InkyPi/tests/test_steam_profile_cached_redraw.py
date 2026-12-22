@@ -205,6 +205,7 @@ def tree_snapshot(root):
 @pytest.mark.parametrize("source_theme,display_theme", [("day", "day"), ("night", "day"), ("day", "night")])
 @pytest.mark.parametrize("source_style", [
     OLD_STYLE, "midnight-console-black-base-aligned-v37", "midnight-console-whole-avatar-frame-v47",
+    "midnight-console-hero-foot-v53",
 ])
 def test_compatible_styles_recompose_with_readonly_media_and_original_timestamps(
     tmp_path, monkeypatch, age, provenance, source_theme, display_theme, source_style,
@@ -277,11 +278,11 @@ def test_each_display_redraw_deals_a_new_avatar_frame_from_the_data_dir(tmp_path
     monkeypatch.setattr(avatar_frame, "load_avatar_frame",
                         lambda frame_id: dealt.append(frame_id) or original(frame_id))
 
-    rails = [plugin.render_cached_display(SETTINGS, Device(), resolved_theme_context=theme())
+    corners = [plugin.render_cached_display(SETTINGS, Device(), resolved_theme_context=theme())
              .crop((0, 0, 182, 178)) for _ in range(3)]
 
     assert len(set(dealt)) == 3
-    assert rails[0].tobytes() != rails[1].tobytes() != rails[2].tobytes()
+    assert corners[0].tobytes() != corners[1].tobytes() != corners[2].tobytes()
     state_path = tmp_path / "data" / "plugins" / "steam_profile_dashboard" / ".steam_avatar_frame_rotation.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
     assert state["last"] == dealt[-1] and len(state["queue"]) == len(avatar_frame.frame_catalog()) - 3
@@ -302,7 +303,8 @@ def test_current_style_selects_newer_source_and_missing_icons_remain_readonly(tm
     image = plugin.render_cached_display(SETTINGS, Device(), resolved_theme_context=theme())
     assert read_source_provenance(image) is SourceProvenance.FRESH_CACHE
     assert image.info["steam_profile_status_updated_at"] == newest["status_updated_at"]
-    assert plugin._game_assets.diagnostics["missing"] == 2
+    # The hero, the header and the icon.
+    assert plugin._game_assets.diagnostics["missing"] == 3
     assert tree_snapshot(root) == before
 
 
