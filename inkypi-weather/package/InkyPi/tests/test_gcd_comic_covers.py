@@ -2830,3 +2830,39 @@ def test_gcd_refresh_lets_a_cancellation_through(tmp_path, monkeypatch):
     monkeypatch.setattr(plugin, "_download_cover_image", cancelled)
     with pytest.raises(TaskCancelled):
         plugin.generate_image(settings, DeviceConfig())
+
+
+@pytest.mark.parametrize("saved", ["auto", "", None])
+def test_gcd_newest_year_follows_the_current_one(tmp_path, monkeypatch, saved):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    settings = {"startYear": "2020", "endYear": saved}
+    assert plugin._target_years(settings, date(2026, 12, 31))[-1] == 2026
+    assert plugin._target_years(settings, date(2027, 1, 1))[-1] == 2027
+
+
+def test_gcd_years_to_come_take_none_of_the_refresh_allowance(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path, monkeypatch)
+    today = date(2027, 1, 1)
+    assert plugin._target_years({"startYear": "2025", "endYear": "2050"}, today) == [2025, 2026, 2027]
+    assert plugin._target_years({"startYear": "2030", "endYear": "2050"}, today) == [2027]
+    assert plugin._target_years({"startYear": "2025", "endYear": "2026"}, today) == [2025, 2026]
+
+
+def test_gcd_automatic_newest_year_keeps_the_bank_saved_under_2026():
+    from plugins.gcd_comic_covers.presentation_bank import settings_key
+
+    saved = {"startYear": "1938", "endYear": "2026", "maxYearsPerRefresh": "10"}
+    key = settings_key(saved, "triptych")
+    assert settings_key({**saved, "endYear": "auto"}, "triptych") == key
+    assert settings_key({**saved, "endYear": ""}, "triptych") == key
+    assert settings_key({**saved, "endYear": "2025"}, "triptych") != key
+
+
+def test_gcd_settings_form_leaves_the_newest_year_blank():
+    from jinja2 import Environment, FileSystemLoader
+
+    folder = Path(__file__).resolve().parents[1] / "src/plugins/gcd_comic_covers"
+    html = Environment(loader=FileSystemLoader(folder), autoescape=True).get_template("settings.html").render(
+        default_end_year=2026)
+    field = next(line for line in html.splitlines() if 'id="endYear"' in line)
+    assert 'value=""' in field and "2026 (current year)" in field and "getFullYear" not in html

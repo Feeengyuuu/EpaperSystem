@@ -1095,10 +1095,12 @@ class GcdComicCovers(BasePlugin):
 
     def _target_years(self, settings, today=None):
         start_year = self._bounded_int(settings.get("startYear"), DEFAULT_START_YEAR, 1933, 2050)
-        default_end_year = (today or date.today()).year
-        end_year = self._bounded_int(settings.get("endYear"), default_end_year, 1933, 2050)
+        # A blank or "auto" newest year is the current one, and a later one adds nothing yet:
+        # its empty lists would only use up maxYearsPerRefresh.
+        this_year = (today or date.today()).year
+        end_year = min(self._bounded_int(settings.get("endYear"), this_year, 1933, 2050), this_year)
         if end_year < start_year:
-            start_year, end_year = end_year, start_year
+            start_year, end_year = end_year, min(start_year, this_year)
         years = list(range(start_year, end_year + 1))
         if len(years) > 150:
             years = years[:150]

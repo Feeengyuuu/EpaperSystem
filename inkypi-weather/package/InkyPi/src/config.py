@@ -389,7 +389,13 @@ class Config:
         self._add_composite_pages()
         self._retire_composite_pages()
         self._approve_five_page_trial()
+        self._follow_the_current_year_on_comic_covers()
         self._fence_recovery_enabled = True
+
+    def _follow_the_current_year_on_comic_covers(self):
+        from gcd_end_year_migration import apply_gcd_end_year_migration
+
+        apply_gcd_end_year_migration(self)
 
     def _approve_five_page_trial(self):
         from five_pages_trial_migration import apply_five_pages_approval

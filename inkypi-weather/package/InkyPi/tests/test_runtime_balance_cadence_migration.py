@@ -71,6 +71,7 @@ def _document(*, migrations=None, soft_threshold=None):
         "opaque_top_level": {"keep": True},
         "runtime_migrations": {
             "daily_art_gallery_decor_v1": True,
+            "gcd_comic_covers_end_year_auto_v1": True,
             **dict(migrations or {}),
         },
         "playlist_config": {

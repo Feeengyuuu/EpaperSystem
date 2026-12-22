@@ -95,6 +95,15 @@ _TEXT_LIMITS = {
 }
 
 
+def _end_year_identity(value):
+    """The saved newest year as the bank is filed under. A form saved in 2026 stored that year to
+    mean "the current one"; "auto" and blank keep its name, so the covers already banked stay in
+    use after gcd_end_year_migration and across each New Year."""
+    if isinstance(value, str) and value.strip().lower() in {"", "auto"}:
+        return "2026"
+    return value
+
+
 def settings_key(settings, fit_mode):
     """Return the stable, device-independent source and layout identity."""
 
@@ -103,7 +112,7 @@ def settings_key(settings, fit_mode):
         "source_mode": str(settings.get("sourceMode") or "mixed").strip().lower(),
         "country_codes": str(settings.get("countryCodes") or "us").strip().lower(),
         "start_year": settings.get("startYear"),
-        "end_year": settings.get("endYear"),
+        "end_year": _end_year_identity(settings.get("endYear")),
         "max_years_per_refresh": settings.get("maxYearsPerRefresh"),
         "comic_vine_limit": settings.get("comicVineLimit"),
         "max_cover_attempts": settings.get("maxCoverAttempts"),
