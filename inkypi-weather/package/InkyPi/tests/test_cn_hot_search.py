@@ -739,6 +739,7 @@ def test_chinese_wikipedias_most_read_reads_in_simplified_chinese_with_its_views
     assert [(row["rank"], row["title"]) for row in rows] == [(1, "美国中期选举"), (2, "嫁金钗")]
     assert (rows[0]["heat"], rows[0]["summary"]) == (42723, "美国定期选举之一")
     assert rows[0]["image"].startswith("https://thumb.wikimedia.org/") and rows[1]["image"] is None
+    assert sources._simplified("著名導演的著作") == "著名导演的著作"
     with pytest.raises(ValueError):
         sources.normalize_zhwiki({"tfa": {}})
 

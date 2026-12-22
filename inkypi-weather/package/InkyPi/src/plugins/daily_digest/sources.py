@@ -30,7 +30,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import feedparser
 
-from plugins.daily_ai_news.news_text import TRADITIONAL_PHRASE_REPLACEMENTS, TRADITIONAL_TO_SIMPLIFIED
+from plugins.daily_ai_news.news_text import convert_traditional
 from utils.http_client import HttpClientError, create_single_attempt_http_client, get_http_client
 
 
@@ -96,19 +96,11 @@ def device_zone(name):
         return PACIFIC
 
 
-_WRITTEN_ZHU = re.compile("(?<=[显顯卓昭名土原专專编編译譯巨])著|著(?=[名作称稱述者录錄])")
-
-
 def simplified(text):
     """``text`` in Simplified Chinese, one line, without invisible format marks (a stray U+200E)."""
     value = html.unescape(str(text or ""))
     value = "".join(char for char in value if unicodedata.category(char) != "Cf")
-    value = " ".join(value.split())
-    for traditional, replacement in TRADITIONAL_PHRASE_REPLACEMENTS:
-        value = value.replace(traditional, replacement)
-    # 著 is 着 only as the particle ("看著"); in 显著, 著名 and their like it is the simplified word already.
-    parts = _WRITTEN_ZHU.split(value)
-    return "著".join(part.translate(TRADITIONAL_TO_SIMPLIFIED) for part in parts)
+    return convert_traditional(" ".join(value.split()))
 
 
 def _clean(text, limit):

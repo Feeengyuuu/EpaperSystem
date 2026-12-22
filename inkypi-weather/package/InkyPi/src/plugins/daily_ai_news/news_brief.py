@@ -18,10 +18,9 @@ from .news_common import MAINLAND_NEWS_MAX, WORLD_NEWS_MAX
 from .news_sources import PAGE_ONLY_ITEM_FIELDS
 from .news_text import (
     ENGLISH_NEWS_TERM_REPLACEMENTS,
-    TRADITIONAL_PHRASE_REPLACEMENTS,
-    TRADITIONAL_TO_SIMPLIFIED,
     VISIBLE_ENGLISH_ALLOWLIST,
     VISIBLE_ENGLISH_WORD_RE,
+    convert_traditional,
 )
 
 logger = logging.getLogger(__name__)
@@ -51,6 +50,8 @@ AI_MAX_OUTPUT_TOKENS = 9000
 NEWS_TITLE_MAX_CHARS = 30
 NEWS_FACT_MAX_CHARS = 44
 NEWS_TAG_MAX_CHARS = 4
+# The titles sent as shown already: two days of a lead and both columns.
+RECENT_TITLES_SENT = 2 * (1 + MAINLAND_NEWS_MAX + WORLD_NEWS_MAX)
 # The lead's fact is two sentences: it fills the two summary lines of the lead band.
 LEAD_FACT_MAX_CHARS = 64
 # The fixed tag vocabulary the AI picks from, with the meaning the prompt gives it.
@@ -251,7 +252,8 @@ def news_request(items: list[dict[str, str]], recent_titles: list[str] | None, n
     return {
         "date": now.strftime("%Y-%m-%d"),
         "style": style or "china_global",
-        "recent_titles": list(recent_titles or [])[:24],
+        # Newest first: the last two days' pages, whose stories are the ones still in the feeds.
+        "recent_titles": list(reversed(recent_titles or []))[:RECENT_TITLES_SENT],
         "output_schema": NEWS_OUTPUT_SCHEMA,
         "rules": [rule for group in NEWS_RULES.values() for rule in group],
         # A picture link or script mark is for the page; the model gets each item's words only.
@@ -1074,12 +1076,11 @@ class NewsBriefMixin:
         simplified = str(text)
         if simplified.startswith(("http://", "https://")):
             return simplified
-        for traditional, replacement in TRADITIONAL_PHRASE_REPLACEMENTS:
-            simplified = simplified.replace(traditional, replacement)
+        simplified = convert_traditional(simplified)
         for pattern, replacement in ENGLISH_NEWS_TERM_REPLACEMENTS:
             simplified = pattern.sub(replacement, simplified)
         simplified = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", simplified)
-        return simplified.translate(TRADITIONAL_TO_SIMPLIFIED)
+        return simplified
 
     def _traditional_residue(self, text: str) -> str:
         """The characters of ``text`` still traditional after conversion: in Big5 but not in GB2312

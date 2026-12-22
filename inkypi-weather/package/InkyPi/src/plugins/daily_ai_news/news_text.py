@@ -803,3 +803,14 @@ TRADITIONAL_TO_SIMPLIFIED = str.maketrans({
     "鹽": "盐",
     "齒": "齿",
 })
+
+
+_WRITTEN_ZHU = re.compile("(?<=[显顯卓昭名土原专專编編译譯巨])著|著(?=[名作称稱述者录錄])")
+
+
+def convert_traditional(text: str) -> str:
+    """``text`` with its traditional phrases and characters in Simplified Chinese."""
+    for traditional, replacement in TRADITIONAL_PHRASE_REPLACEMENTS:
+        text = text.replace(traditional, replacement)
+    # 著 is 着 only as the particle ("看著"); in 显著, 著名 and their like it is the simplified word already.
+    return "著".join(part.translate(TRADITIONAL_TO_SIMPLIFIED) for part in _WRITTEN_ZHU.split(text))
