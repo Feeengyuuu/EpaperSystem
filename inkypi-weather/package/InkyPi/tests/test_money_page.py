@@ -1,7 +1,7 @@
 """How Money Radar's page is laid out: the focus, the markets, the expectations, the panels and the holdings."""
 
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -296,6 +296,35 @@ def test_reports_stand_in_two_columns_and_one_or_two_show_their_earnings_a_share
     assert not any("预期" in text for text in canvas.words())
     assert len({round(x) for x, _y, text, _colour in canvas.texts if text.startswith("11/1")}) == 2
     assert holdings_panel.earnings_figures({"eps_estimate": -0.22}) == ["预期 -$0.22"]
+
+
+@pytest.mark.parametrize("markets_age, crypto_age, note", [
+    (0.5, 0.5, None), (0.5, 1.4, None), (0.5, 3, "行情截至 10:00"), (15, 3, "行情截至 11.10 22:00"), (15, None, "行情截至 11.10 22:00"),
+    (None, None, None)])
+def test_the_header_says_when_old_prices_were_read(monkeypatch, markets_age, crypto_age, note):
+    payload, canvas = _payload(), Recorder()
+    for name, age in (("markets", markets_age), ("crypto", crypto_age)):
+        payload[name]["fetched_at"] = None if age is None else (NOW - timedelta(hours=age)).astimezone(timezone.utc).isoformat()
+
+    render._header(canvas, payload, NOW)
+
+    assert next((text for text in canvas.words() if "截至" in text), None) == note
+    # The clock and the note stand clear of each other, of the rule below and of the logos beside them.
+    corner = canvas.image.crop((720, 0, 790, 52)).convert("L")
+    rows = [y for y in range(50) if min(corner.crop((0, y, 70, y + 1)).get_flattened_data()) < 200]
+    assert rows[-1] < 48 and sum(after - before > 1 for before, after in zip(rows, rows[1:])) == (note is not None)
+    assert canvas.image.info["source_logos"][1] < min(x for x, *_rest in canvas.texts)
+    assert all(colour == "ink" for *_place, colour in canvas.texts)
+
+
+@pytest.mark.parametrize("source, logo", [("nasdaq", "nasdaq"), (None, "finnhub")])
+def test_an_unread_calendar_keeps_its_own_logo(monkeypatch, source, logo):
+    payload, asked = _payload(), []
+    payload["earnings"] = {"state": "unavailable", "data": {}, "source": source}
+    monkeypatch.setattr(render, "_source_logos", lambda _canvas, _left, _right, name=None: asked.append(
+        render.EARNINGS_SOURCE_LOGOS.get(name, "finnhub")))
+    render._header(Recorder(), payload, NOW)
+    assert asked == [logo]
 
 
 def test_no_report_due_is_told_from_no_calendar(monkeypatch):

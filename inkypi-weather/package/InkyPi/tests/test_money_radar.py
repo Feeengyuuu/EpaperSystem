@@ -429,6 +429,31 @@ def test_nasdaq_days_merge_into_one_earnings_result(monkeypatch, tmp_path):
     assert image.size == (800, 480)
 
 
+def test_an_unread_calendar_day_is_not_told_as_no_report(monkeypatch, tmp_path):
+    monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])
+    _fake_sources(monkeypatch)
+    now = datetime(2026, 11, 2, 9, 0, tzinfo=sources.PACIFIC)
+    unread = {"2026-11-05"}
+
+    def fetch(day, _symbols, _ctx):
+        if day in unread:
+            raise HttpStatusError("GET", "nasdaq", 503)
+        return {"items": [], "date": day}
+
+    monkeypatch.setattr(sources, "fetch_nasdaq_earnings", fetch)
+    plugin = MoneyRadar({"id": "money_radar"})
+    context = money_module.TaskContext.never_cancelled(deadline_monotonic=1e12)
+
+    def earnings():
+        return plugin._payload({"symbols": "AAPL"}, Device(), now, allow_network=True, context=context)["earnings"]
+
+    # The page then says the calendar is unavailable, still under Nasdaq's logo.
+    assert (earnings()["data"], earnings()["source"]) == ({}, "nasdaq")
+    unread.clear()
+    assert earnings()["data"] == {"items": [], "source": "nasdaq", "days": 5}
+
+
 def test_keys_and_contact_switch_on_earnings_and_filings(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(money_module, "read_contexts", lambda *_args, **_kwargs: [])
