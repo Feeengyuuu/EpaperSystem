@@ -3,6 +3,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from io import BytesIO
@@ -1223,8 +1224,13 @@ def test_source_health_records_platform_counts_and_sanitized_fallback(tmp_path, 
     plugin._cache_dir = lambda: tmp_path
     plugin._write_source_health = LiveRadar._write_source_health.__get__(plugin, LiveRadar)
     plugin._twitch_credentials = ("private-client-id", "private-client-secret")
-    elapsed = iter([1.0, 1.2, 2.0, 2.3, 3.0, 3.4])
-    plugin._source_health_elapsed_clock = lambda: next(elapsed)
+    # Platforms run side by side, so each start is paired with its own end.
+    elapsed = {}
+    plugin._source_health_elapsed_clock = lambda: elapsed.get(threading.get_ident(), 1.0)
+
+    def spend(seconds):
+        elapsed[threading.get_ident()] = plugin._source_health_elapsed_clock() + seconds
+
     plugin._source_health_wall_clock = lambda: 1784476800.0
     rooms = [
         {"platform": "twitch", "id": "xqc", "label": "xQc", "isFav": False},
@@ -1242,9 +1248,11 @@ def test_source_health_records_platform_counts_and_sanitized_fallback(tmp_path, 
             "error": None,
         }
 
-    plugin._fetch_twitch_statuses_direct = lambda *_args: (_ for _ in ()).throw(
-        RuntimeError("private-client-id private-client-secret")
-    )
+    def refused(*_args):
+        spend(0.2)
+        raise RuntimeError("private-client-id private-client-secret")
+
+    plugin._fetch_twitch_statuses_direct = refused
     plugin._fetch_bilibili_statuses_direct = lambda session, source_rooms, timeout, fetch_avatars: [
         result_for(room, "BILIBILI_DIRECT") for room in source_rooms
     ]

@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from html import unescape
-from functools import lru_cache
+from functools import lru_cache, partial
 from urllib.parse import quote, urlsplit
 import hashlib
 import json
@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 import unicodedata
 
@@ -34,6 +35,7 @@ from plugins.sports_dashboard.render_fonts import render_font_scope
 from utils.decoded_art import decoded_art_cache
 from utils.doodle_backdrop import paint_doodles
 from runtime.long_task_executor import current_task_context
+from runtime.provider_lanes import run_provider_lanes
 from runtime.refresh_contracts import TaskCancelled
 from utils.cache_manager import touch_in_use
 from utils.http_client import DeadlineRetry, get_http_session
@@ -45,6 +47,9 @@ logger = logging.getLogger(__name__)
 
 MEDIA_DOWNLOAD_SECONDS = 20
 MEDIA_RENDER_RESERVE_SECONDS = 5
+# Platforms whose statuses are asked for at the same time.
+STATUS_FETCH_WORKERS = 2
+_BATCH_CIRCUIT_LOCK = threading.Lock()
 
 DEFAULT_API_URL = "https://liveradar.pages.dev/api/status/batch"
 DEFAULT_ROOMS_TEXT = "\n".join(
@@ -609,174 +614,35 @@ class LiveRadar(BasePlugin):
 
     def _fetch_statuses(self, rooms, api_url, timeout, fetch_avatars):
         session = get_http_session()
-        source_health = {}
         rooms_by_platform = {}
         for room in rooms:
             platform = str(room.get("platform") or "").lower()
             rooms_by_platform.setdefault(platform, []).append(room)
 
+        direct = {
+            "twitch": self._fetch_twitch_platform,
+            "bilibili": self._fetch_bilibili_platform,
+            "douyin": self._fetch_douyin_platform,
+            "youtube": self._fetch_youtube_platform,
+        }
+        # The aggregator's Douyu batch takes about as long as all other platforms together,
+        # so it starts first and has one of the two workers to itself.
+        relayed = [platform for platform in rooms_by_platform if platform not in direct]
+        started = relayed + [platform for platform in ("douyin", "youtube", "bilibili", "twitch")
+                             if platform in rooms_by_platform]
+
+        def lane(platform):
+            fetch = direct.get(platform) or partial(self._fetch_relayed_platform, platform)
+            return partial(fetch, session, rooms_by_platform[platform], api_url, timeout, fetch_avatars)
+
+        outcomes = dict(zip(started, run_provider_lanes(
+            [lane(platform) for platform in started], STATUS_FETCH_WORKERS)))
+
         fetched_results = []
-        twitch_rooms = rooms_by_platform.pop("twitch", [])
-        if twitch_rooms:
-            started = self._source_health_elapsed_now()
-            source_name = "twitch_helix"
-            source_error = None
-            client_id, client_secret = getattr(self, "_twitch_credentials", ("", ""))
-            client_id = str(client_id or os.getenv("TWITCH_CLIENT_ID", "") or "").strip()
-            client_secret = str(client_secret or os.getenv("TWITCH_CLIENT_SECRET", "") or "").strip()
-            try:
-                fetched_results.extend(
-                    self._fetch_twitch_statuses_direct(
-                        session,
-                        twitch_rooms,
-                        timeout,
-                        fetch_avatars,
-                        client_id,
-                        client_secret,
-                    )
-                )
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("LiveRadar Twitch Helix unavailable; using platform fallback: %s", exc.__class__.__name__)
-                source_name = "twitch_helix+aggregator_fallback"
-                source_error = exc
-                twitch_results = self._fetch_aggregator_platform(
-                    session,
-                    twitch_rooms,
-                    api_url,
-                    timeout,
-                    fetch_avatars,
-                    "twitch",
-                )
-                fetched_results.extend(twitch_results)
-            else:
-                twitch_results = fetched_results[-len(twitch_rooms) :]
-            source_health["twitch"] = self._source_health_entry(
-                source_name,
-                started,
-                twitch_rooms,
-                twitch_results,
-                source_error,
-            )
-
-        bilibili_rooms = rooms_by_platform.pop("bilibili", [])
-        if bilibili_rooms:
-            started = self._source_health_elapsed_now()
-            source_name = "bilibili_direct"
-            source_error = None
-            try:
-                direct_results = self._fetch_bilibili_statuses_direct(
-                    session,
-                    bilibili_rooms,
-                    timeout,
-                    fetch_avatars,
-                )
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("LiveRadar direct Bilibili source unavailable: %s", exc.__class__.__name__)
-                source_error = exc
-                direct_results = []
-            direct_by_key = self._results_by_key(direct_results)
-            fallback_rooms = [
-                room
-                for room in bilibili_rooms
-                if (
-                    direct_by_key.get(self._room_key(room), {}).get("error")
-                    != "bilibili_room_not_found"
-                    and self._needs_bilibili_direct_fallback(
-                        room,
-                        direct_by_key.get(self._room_key(room), {}),
-                    )
-                )
-            ]
-            if fallback_rooms:
-                source_name = "bilibili_direct+aggregator_fallback"
-                fallback_results = self._fetch_aggregator_platform(
-                    session,
-                    fallback_rooms,
-                    api_url,
-                    timeout,
-                    fetch_avatars,
-                    "bilibili",
-                )
-                direct_by_key.update(self._results_by_key(fallback_results))
-            bilibili_results = [
-                direct_by_key.get(self._room_key(room), self._missing_source_result(room))
-                for room in bilibili_rooms
-            ]
-            fetched_results.extend(bilibili_results)
-            source_health["bilibili"] = self._source_health_entry(
-                source_name,
-                started,
-                bilibili_rooms,
-                bilibili_results,
-                source_error,
-            )
-
-        douyin_rooms = rooms_by_platform.pop("douyin", [])
-        if douyin_rooms:
-            started = self._source_health_elapsed_now()
-            source_error = None
-            try:
-                douyin_results = self._fetch_douyin_statuses_direct(session, douyin_rooms, timeout, fetch_avatars)
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("LiveRadar direct Douyin source unavailable: %s", exc.__class__.__name__)
-                source_error = exc
-                douyin_results = [self._missing_source_result(room) for room in douyin_rooms]
-            fetched_results.extend(douyin_results)
-            source_health["douyin"] = self._source_health_entry(
-                "douyin_direct",
-                started,
-                douyin_rooms,
-                douyin_results,
-                source_error,
-            )
-
-        youtube_rooms = rooms_by_platform.pop("youtube", [])
-        if youtube_rooms:
-            started = self._source_health_elapsed_now()
-            source_error = None
-            try:
-                youtube_results = self._fetch_youtube_statuses_direct(session, youtube_rooms, timeout, fetch_avatars)
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("LiveRadar direct YouTube source unavailable: %s", exc.__class__.__name__)
-                source_error = exc
-                youtube_results = [self._missing_source_result(room) for room in youtube_rooms]
-            fetched_results.extend(youtube_results)
-            source_health["youtube"] = self._source_health_entry(
-                "youtube_direct",
-                started,
-                youtube_rooms,
-                youtube_results,
-                source_error,
-            )
-
-        for platform, platform_rooms in rooms_by_platform.items():
-            started = self._source_health_elapsed_now()
-            platform_results = self._fetch_aggregator_platform(
-                session,
-                platform_rooms,
-                api_url,
-                timeout,
-                fetch_avatars,
-                platform,
-            )
-            if platform == "kick":
-                platform_results = self._attach_kick_thumbnails(session, platform_results, timeout)
+        source_health = {}
+        for platform in [name for name in direct if name in outcomes] + relayed:
+            platform_results, source_health[platform] = outcomes[platform]
             fetched_results.extend(platform_results)
-            source_health[platform] = self._source_health_entry(
-                "aggregator",
-                started,
-                platform_rooms,
-                platform_results,
-            )
-
         results_by_key = self._results_by_key(fetched_results)
         ordered_results = [
             results_by_key.get(self._room_key(room), self._missing_source_result(room))
@@ -784,6 +650,108 @@ class LiveRadar(BasePlugin):
         ]
         self._write_source_health(source_health)
         return ordered_results
+
+    # One platform's whole fetch, fallback included: (results, source health entry). Two of
+    # these run at a time, so any state shared between platforms needs a lock.
+    def _fetch_twitch_platform(self, session, rooms, api_url, timeout, fetch_avatars):
+        started = self._source_health_elapsed_now()
+        source_name = "twitch_helix"
+        source_error = None
+        client_id, client_secret = getattr(self, "_twitch_credentials", ("", ""))
+        client_id = str(client_id or os.getenv("TWITCH_CLIENT_ID", "") or "").strip()
+        client_secret = str(client_secret or os.getenv("TWITCH_CLIENT_SECRET", "") or "").strip()
+        try:
+            results = self._fetch_twitch_statuses_direct(
+                session,
+                rooms,
+                timeout,
+                fetch_avatars,
+                client_id,
+                client_secret,
+            )
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            logger.warning("LiveRadar Twitch Helix unavailable; using platform fallback: %s", exc.__class__.__name__)
+            source_name = "twitch_helix+aggregator_fallback"
+            source_error = exc
+            results = self._fetch_aggregator_platform(session, rooms, api_url, timeout, fetch_avatars, "twitch")
+        return results, self._source_health_entry(source_name, started, rooms, results, source_error)
+
+    def _fetch_bilibili_platform(self, session, rooms, api_url, timeout, fetch_avatars):
+        started = self._source_health_elapsed_now()
+        source_name = "bilibili_direct"
+        source_error = None
+        try:
+            direct_results = self._fetch_bilibili_statuses_direct(session, rooms, timeout, fetch_avatars)
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            logger.warning("LiveRadar direct Bilibili source unavailable: %s", exc.__class__.__name__)
+            source_error = exc
+            direct_results = []
+        direct_by_key = self._results_by_key(direct_results)
+        fallback_rooms = [
+            room
+            for room in rooms
+            if (
+                direct_by_key.get(self._room_key(room), {}).get("error")
+                != "bilibili_room_not_found"
+                and self._needs_bilibili_direct_fallback(
+                    room,
+                    direct_by_key.get(self._room_key(room), {}),
+                )
+            )
+        ]
+        if fallback_rooms:
+            source_name = "bilibili_direct+aggregator_fallback"
+            fallback_results = self._fetch_aggregator_platform(
+                session,
+                fallback_rooms,
+                api_url,
+                timeout,
+                fetch_avatars,
+                "bilibili",
+            )
+            direct_by_key.update(self._results_by_key(fallback_results))
+        results = [
+            direct_by_key.get(self._room_key(room), self._missing_source_result(room))
+            for room in rooms
+        ]
+        return results, self._source_health_entry(source_name, started, rooms, results, source_error)
+
+    def _fetch_douyin_platform(self, session, rooms, _api_url, timeout, fetch_avatars):
+        started = self._source_health_elapsed_now()
+        source_error = None
+        try:
+            results = self._fetch_douyin_statuses_direct(session, rooms, timeout, fetch_avatars)
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            logger.warning("LiveRadar direct Douyin source unavailable: %s", exc.__class__.__name__)
+            source_error = exc
+            results = [self._missing_source_result(room) for room in rooms]
+        return results, self._source_health_entry("douyin_direct", started, rooms, results, source_error)
+
+    def _fetch_youtube_platform(self, session, rooms, _api_url, timeout, fetch_avatars):
+        started = self._source_health_elapsed_now()
+        source_error = None
+        try:
+            results = self._fetch_youtube_statuses_direct(session, rooms, timeout, fetch_avatars)
+        except TaskCancelled:
+            raise
+        except Exception as exc:
+            logger.warning("LiveRadar direct YouTube source unavailable: %s", exc.__class__.__name__)
+            source_error = exc
+            results = [self._missing_source_result(room) for room in rooms]
+        return results, self._source_health_entry("youtube_direct", started, rooms, results, source_error)
+
+    def _fetch_relayed_platform(self, platform, session, rooms, api_url, timeout, fetch_avatars):
+        started = self._source_health_elapsed_now()
+        results = self._fetch_aggregator_platform(session, rooms, api_url, timeout, fetch_avatars, platform)
+        if platform == "kick":
+            results = self._attach_kick_thumbnails(session, results, timeout)
+        return results, self._source_health_entry("aggregator", started, rooms, results)
 
     def _source_health_elapsed_now(self):
         clock = getattr(self, "_source_health_elapsed_clock", time.monotonic)
@@ -953,9 +921,10 @@ class LiveRadar(BasePlugin):
         return float(circuits.get(str(platform or "aggregator"), 0.0) or 0.0) > self._batch_clock_now()
 
     def _set_batch_circuit(self, platform, until):
-        circuits = dict(getattr(self, "_batch_circuit_until_by_platform", {}))
-        circuits[str(platform or "aggregator")] = float(until or 0.0)
-        self._batch_circuit_until_by_platform = circuits
+        with _BATCH_CIRCUIT_LOCK:
+            circuits = dict(getattr(self, "_batch_circuit_until_by_platform", {}))
+            circuits[str(platform or "aggregator")] = float(until or 0.0)
+            self._batch_circuit_until_by_platform = circuits
 
     @staticmethod
     def _room_key(room):
