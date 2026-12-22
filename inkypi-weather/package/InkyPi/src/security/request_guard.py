@@ -12,7 +12,7 @@ import socket
 import time
 from urllib.parse import urlsplit
 
-from flask import current_app, jsonify, request, session
+from flask import current_app, jsonify, redirect, request, session, url_for
 from flask.sessions import SecureCookieSessionInterface
 
 from security.rate_limit import BoundedRateLimiter
@@ -29,6 +29,15 @@ PUBLIC_MUTATION_ENDPOINTS = frozenset(
 DISPLAY_CONTROL_ENDPOINTS = frozenset(
     {"plugin.display_plugin_instance", "plugin.refresh_plugin_instance"}
 )
+# Reads that carry stored private data (service logs, saved prompts).  Every
+# other GET stays public: the frame's pages, images, health probes, the brief
+# publisher's /playlist read and the release toolkit all run without a login.
+AUTHENTICATED_READ_ENDPOINTS = frozenset(
+    {"settings.download_logs", "plugin.presets_list"}
+)
+# The plugin page is public as a blank form, but ``?instance=`` fills it with
+# the stored settings: calendar links, home coordinates, printer addresses.
+INSTANCE_SETTINGS_ENDPOINT = "plugin.plugin_page"
 ADMIN_SESSION_KEY = "admin_identity"
 CSRF_SESSION_KEY = "csrf_token"
 CSRF_HEADER = "X-CSRF-Token"
@@ -107,6 +116,8 @@ def install_request_guards(
     @app.before_request
     def inkypi_request_guard():
         if request.method in SAFE_METHODS:
+            if _read_requires_admin() and not current_admin_authenticated():
+                return _login_required_for_read()
             return None
 
         host = _authority_hostname(request.host)
@@ -185,7 +196,7 @@ def install_request_guards(
     def inkypi_security_headers(response):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "same-origin")
-        if request.path.startswith("/auth/"):
+        if request.path.startswith("/auth/") or _read_requires_admin():
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -193,6 +204,24 @@ def install_request_guards(
         lambda _request: current_admin_authenticated()
     )
     return state
+
+
+def _read_requires_admin() -> bool:
+    if request.endpoint in AUTHENTICATED_READ_ENDPOINTS:
+        return True
+    return (
+        request.endpoint == INSTANCE_SETTINGS_ENDPOINT
+        and "instance" in request.args
+    )
+
+
+def _login_required_for_read():
+    """Send a browser page load to the login form; answer anything else with 401."""
+
+    accepted = request.accept_mimetypes
+    if accepted["text/html"] <= accepted["application/json"]:
+        return _failure("authentication_required", 401)
+    return redirect(url_for("auth.login", next=request.full_path.rstrip("?")))
 
 
 def _failure(code, status, *, retry_after=None):

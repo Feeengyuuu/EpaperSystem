@@ -273,6 +273,7 @@
         "Runtime status": "运行状态",
         "View details": "查看详情",
         "Loading…": "加载中…",
+        "This page could not be refreshed. Sign in to see the reason.": "此页面刷新失败，登录后可查看原因。",
         "Sign in to see runtime details.": "登录后可查看运行详情。",
         "Maintenance": "维护",
         "Download the service log from the last 24 hours.": "下载最近 24 小时的服务日志。",

@@ -13,6 +13,7 @@ from plugins.plugin_registry import (
 from refresh_task import ManualRefresh
 from runtime.refresh_contracts import JobRecord, thaw_payload
 from runtime.refresh_queue import QueueFullError, QueueStoppingError
+from security.request_guard import current_admin_authenticated
 from security.request_limits import UploadError
 from utils.app_utils import (
     RequestFileReferenceError,
@@ -37,6 +38,13 @@ _PLUGIN_THEME_SETTING_KEYS = (
     "theme",
     "sportsDashboardTheme",
 )
+
+
+# These codes carry a plugin's own exception text, which can quote a stored
+# address (a private calendar link, the printer's host).  The other codes carry
+# messages the scheduler wrote itself.
+_PLUGIN_ERROR_CODES = frozenset({"refresh_failed", "presentation_display_failed"})
+_ANONYMOUS_PLUGIN_ERROR = "This page could not be refreshed. Sign in to see the reason."
 
 
 def _plugin_theme_mode(plugin_settings):
@@ -632,4 +640,11 @@ def refresh_job(job_id):
     job = refresh_task.get_manual_update_job(job_id) if hasattr(refresh_task, "get_manual_update_job") else None
     if not job:
         return jsonify({"success": False, "message": "Refresh job not found"}), 404
-    return jsonify({"success": True, "job": _serialize_job(job)}), 200
+    payload = _serialize_job(job)
+    if (
+        payload.get("error")
+        and payload.get("error_code") in _PLUGIN_ERROR_CODES
+        and not current_admin_authenticated()
+    ):
+        payload["error"] = _ANONYMOUS_PLUGIN_ERROR
+    return jsonify({"success": True, "job": payload}), 200
