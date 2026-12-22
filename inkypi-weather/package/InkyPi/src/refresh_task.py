@@ -136,6 +136,7 @@ from runtime.refresh_planning import (
     plan_candidate, plan_reserved_presentation,
 )
 from runtime.bounded_parallel_stage import BoundedParallelStageRunner
+from runtime.cache_image import StagedCacheImage, save_image_atomic as _save_image_atomic
 from runtime.command_memory import CommandPeakMeter, memory_and_write_fields
 from runtime.execution_policy import ExecutionClass, plugin_execution_class
 from runtime.resource_governor import RuntimeResourceGovernor
@@ -469,46 +470,6 @@ def _display_refresh_under_resource_pressure(device_config, *, log_warning=True)
             max_swap_percent,
         )
     return under_pressure
-
-
-def _save_image_atomic(image, path):
-    """Write a PNG/JPEG cache image without exposing a partially-written file."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    root, ext = os.path.splitext(path)
-    tmp_path = f"{root}.tmp-{os.getpid()}-{threading.get_ident()}{ext or '.png'}"
-    save_format = {
-        ".bmp": "BMP",
-        ".gif": "GIF",
-        ".jpg": "JPEG",
-        ".jpeg": "JPEG",
-        ".png": "PNG",
-        ".webp": "WEBP",
-    }.get((ext or ".png").lower())
-
-    def write_image(target_path):
-        with open(target_path, "wb") as handle:
-            kwargs = {"format": save_format} if save_format else {}
-            image.save(handle, **kwargs)
-            handle.flush()
-            os.fsync(handle.fileno())
-
-    if os.name == "nt":
-        write_image(path)
-        return
-
-    try:
-        write_image(tmp_path)
-        try:
-            os.replace(tmp_path, path)
-        except OSError:
-            logger.exception("Atomic image replace failed; falling back to direct write: %s", path)
-            write_image(path)
-    finally:
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except OSError:
-            logger.warning("Could not remove temporary image file: %s", tmp_path)
 
 
 def _load_image_copy(path):
@@ -7105,23 +7066,15 @@ class RefreshTask:
                 if effective_theme_context is not None
                 else _resolved_theme_mode(command.payload)
             )
-            stage_path = None
             promoted_for_intent = False
             if generated and cacheable:
-                stage_path = self._staging_cache_path(instance, theme_mode)
-                _save_image_atomic(image, stage_path)
-                try:
+                with StagedCacheImage(
+                    image,
+                    self._staging_cache_path(instance, theme_mode),
+                    self._snapshot_cache_path(instance, theme_mode),
+                ) as staged:
                     self._require_fresh_selection(command, context)
-                    canonical_path = self._snapshot_cache_path(instance, theme_mode)
-                    os.makedirs(os.path.dirname(canonical_path), exist_ok=True)
-                    os.replace(stage_path, canonical_path)
-                    stage_path = None
-                finally:
-                    if stage_path and os.path.exists(stage_path):
-                        try:
-                            os.remove(stage_path)
-                        except OSError:
-                            logger.warning("Could not remove stale staged cache: %s", stage_path)
+                    staged.promote()
                 self._require_fresh_selection(command, context)
                 promoted_for_intent = True
             elif (
@@ -7411,12 +7364,11 @@ class RefreshTask:
         ):
             raise _StaleSelection("prepared presentation changed after display commit")
 
-        stage_path = self._staging_cache_path(
-            instance,
-            prepared_selection.theme_mode,
-        )
-        _save_image_atomic(image, stage_path)
-        try:
+        with StagedCacheImage(
+            image,
+            self._staging_cache_path(instance, prepared_selection.theme_mode),
+            self._snapshot_cache_path(instance, prepared_selection.theme_mode),
+        ) as staged:
             self._require_fresh_selection(command, context)
             if not self._presentation_request_is_current(
                 instance,
@@ -7425,22 +7377,7 @@ class RefreshTask:
                 require_prepared=True,
             ):
                 raise _StaleSelection("prepared presentation changed before cache promotion")
-            canonical_path = self._snapshot_cache_path(
-                instance,
-                prepared_selection.theme_mode,
-            )
-            os.makedirs(os.path.dirname(canonical_path), exist_ok=True)
-            os.replace(stage_path, canonical_path)
-            stage_path = None
-        finally:
-            if stage_path and os.path.exists(stage_path):
-                try:
-                    os.remove(stage_path)
-                except OSError:
-                    logger.warning(
-                        "Could not remove stale prepared stage: %s",
-                        stage_path,
-                    )
+            staged.promote()
 
         image_hash = compute_image_hash(image)
         latest_refresh = self.device_config.get_refresh_info()
