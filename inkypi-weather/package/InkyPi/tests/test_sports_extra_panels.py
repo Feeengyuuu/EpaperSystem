@@ -225,8 +225,8 @@ def test_a_tour_playing_alone_fills_both_columns_of_the_tennis_panel(monkeypatch
                     monkeypatch, drawn)
 
     # The second column carries on the tournament under its own header, with last year's champion.
-    assert {"更多对阵", "上届冠军", "Kamilla Rakhimova", "Elsa Jacquemot", "中央球场", "3号场"} <= set(drawn), set(drawn)
-    assert "Angers" in drawn and "Central" not in drawn
+    assert {"更多女单对阵", "上届冠军", "Kamilla Rakhimova", "Elsa Jacquemot", "中央球场", "3号场"} <= set(drawn), set(drawn)
+    assert {"Open Angers Loire Trelaze", "女单"} <= set(drawn) and "Central" not in drawn
     lefts = sorted({box[0] for box in boxes})
     assert len(boxes) == 5 and len(lefts) == 2 and lefts[1] > BOX[2] // 2
     # The player serving has the ball beside their name.
@@ -237,7 +237,7 @@ def test_a_tour_playing_alone_fills_both_columns_of_the_tennis_panel(monkeypatch
     two = tennis.build_card({"WTA": tennis.parse_scoreboard({"events": [feeds._angers(), feeds._quito()]}, "WTA")}, feeds.NOW)
     drawn.clear()
     _render(plugin, "_draw_tennis_panel", two, feeds.NOW, DEEP_NIGHT_COLORS, monkeypatch, drawn)
-    assert {"Quito Open", "Julia Riera", "Sonay Kartal"} <= set(drawn) and "更多对阵" not in drawn
+    assert {"Quito Open", "Julia Riera", "Sonay Kartal"} <= set(drawn) and not any("对阵" in str(text) for text in drawn)
 
 
 def test_tennis_labels_distinguish_old_results_from_the_next_start_in_local_time():

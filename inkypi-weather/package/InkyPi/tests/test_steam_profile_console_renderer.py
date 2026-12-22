@@ -81,6 +81,8 @@ def plugin(monkeypatch):
         return Image.new("RGB", (size, size), FACE)
 
     monkeypatch.setattr(plugin, "_game_background", background)
+    monkeypatch.setattr(plugin, "_game_title_art", lambda _data, appid, size: (
+        plugin.asset_calls.append(("title", str(appid), size)) or Image.new("RGB", size, (130, 110, 70))))
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: load_avatar_frame("12"))
     monkeypatch.setattr(plugin, "_game_square_icon", icon)
     monkeypatch.setattr(plugin, "_avatar_image", avatar)
@@ -146,10 +148,11 @@ def test_each_shown_games_media_is_asked_for_once_and_before_any_friends_portrai
     # The focus game's icon stands by its title and in the list; every other game's once.
     assert icons == Counter({"108600": 2, "3751260": 1, "1867240": 1, "292030": 1, "1454400": 1,
                              "730": 1, "431960": 1, "1172470": 1, "2868840": 1, "570": 1})
-    # Every listed game lends its row its art; the focus game also its own picture, and a small one
-    # for the page's colours.
+    # Every listed game lends its row its art; the focus game also a small one for the page's colours,
+    # and its own picture with its title.
+    assert [appid for kind, appid, _ in plugin.asset_calls if kind == "title"] == ["108600"]
     art = Counter(appid for kind, appid, _ in plugin.asset_calls if kind == "background")
-    assert art == Counter({"108600": 3, "3751260": 1, "1867240": 1, "292030": 1, "1454400": 1, "730": 1,
+    assert art == Counter({"108600": 2, "3751260": 1, "1867240": 1, "292030": 1, "1454400": 1, "730": 1,
                            "431960": 1, "1172470": 1, "2868840": 1, "570": 1})
     avatars = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind == "avatar"]
     games = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind != "avatar"]
@@ -437,6 +440,7 @@ def test_a_stale_page_without_a_sample_time_still_says_it_is_cached(plugin, data
 
 
 def test_an_empty_profile_without_any_art_says_so(plugin, drawn, monkeypatch):
+    monkeypatch.setattr(plugin, "_game_title_art", lambda *_args: None)
     monkeypatch.setattr(plugin, "_game_background", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(plugin, "_game_square_icon", lambda *_args: None)
     image = render_console(plugin, {"profile": {"personastate": 0}, "friend_count": 0,
@@ -447,8 +451,12 @@ def test_an_empty_profile_without_any_art_says_so(plugin, drawn, monkeypatch):
     assert image.mode == "RGB"
 
 
-def test_the_art_fills_its_box_to_a_clean_edge(plugin, data, drawn, monkeypatch):
+@pytest.mark.parametrize("titled", [True, False])
+def test_the_art_fills_its_box_to_a_clean_edge(plugin, data, drawn, monkeypatch, titled):
     monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+    # Without the art that carries the title, the game's plain art stands there.
+    monkeypatch.setattr(plugin, "_game_title_art",
+                        lambda _data, _appid, size: Image.new("RGB", size, (235, 235, 225)) if titled else None)
     monkeypatch.setattr(plugin, "_game_background",
                         lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (235, 235, 225)))
     image = render_console(plugin, data, (800, 480))
@@ -695,11 +703,11 @@ def test_style_version_moves_on_while_previous_cache_stays_compatible():
         STEAM_DASHBOARD_STYLE_VERSION,
     )
 
-    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-listed-game-art-v55"
+    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-title-on-hero-v56"
     # The device redraws from what the released version saved until its next refresh.
     assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:3] == (
-        "midnight-console-profile-banner-v54", "midnight-console-hero-foot-v53",
-        "midnight-console-game-progress-v52")
+        "midnight-console-listed-game-art-v55", "midnight-console-profile-banner-v54",
+        "midnight-console-hero-foot-v53")
     assert STEAM_DASHBOARD_STYLE_VERSION not in STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES
 
 
@@ -733,3 +741,26 @@ def test_equipped_mini_profile_background_is_preferred():
         "mini_profile_background": {"image_large": "https://evil.example/x.jpg"},
     }})
     assert fallback["slot"] == "profile_background"
+
+
+@pytest.mark.parametrize("more", [17, -26])
+def test_a_store_header_shown_whole_moves_the_lines_under_it(plugin, data, drawn, monkeypatch, more):
+    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+    sizes = []
+
+    def page(extra):
+        drawn.clear()
+        monkeypatch.setattr(plugin, "_game_title_art", lambda _data, _appid, size: (
+            sizes.append(size) or Image.new("RGB", (size[0], size[1] + extra), (235, 235, 225))))
+        image = render_console(plugin, data, (800, 480))
+        title, = [line for line in drawn if line.value == "Project Zomboid" and line.size >= 20]
+        return image, title, max(line.box[3] for line in drawn if line.box[0] < 300)
+
+    _image, before, _foot = page(0)
+    image, title, foot = page(more)
+    left, top, right = console_renderer.GAME_ART
+    # The whole picture is there, and the name and all under it stand clear of it and of the page's foot.
+    height = sizes[0][1] + more
+    assert image.crop((left, top, right, top + height)).getcolors() == [(right * height, (235, 235, 225))]
+    assert top + height + 2 <= title.box[1] <= top + height + 16 and foot <= 476
+    assert (title.box[1] > before.box[1]) is (more > 0)

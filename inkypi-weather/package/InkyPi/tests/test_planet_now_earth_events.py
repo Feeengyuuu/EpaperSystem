@@ -144,6 +144,7 @@ def _plugin(monkeypatch, tmp_path, fetchers):
 
     for name in ("_text", "_json", "_bytes"):
         monkeypatch.setattr(sources, name, offline)
+    monkeypatch.setattr(sources, "fetch_goes", offline)  # It asks its two servers through its own client.
     for name, fetch in fetchers.items():
         monkeypatch.setattr(sources, name, fetch)
     monkeypatch.setattr(planet_now, "load_thumbnails", lambda *_a, **_kw: {})

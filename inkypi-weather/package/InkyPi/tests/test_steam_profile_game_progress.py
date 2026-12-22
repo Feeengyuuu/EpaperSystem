@@ -186,6 +186,7 @@ def _data(progress):
 
 @pytest.fixture
 def drawn(plugin, monkeypatch):
+    monkeypatch.setattr(plugin, "_game_title_art", lambda *_args: None)
     monkeypatch.setattr(plugin, "_game_background",
                         lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (40, 60, 80)))
     monkeypatch.setattr(plugin, "_game_square_icon", lambda _data, _appid, size: Image.new("RGB", (size, size)))
