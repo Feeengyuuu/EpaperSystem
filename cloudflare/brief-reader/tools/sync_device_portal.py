@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -811,7 +812,8 @@ def _panel_committed_at(base: str, opener) -> str | None:
                 return None
             value = response.headers.get("Last-Modified")
         return _utc_timestamp(parsedate_to_datetime(value))
-    except (HTTPError, URLError, OSError, TimeoutError, TypeError, ValueError, SyncPortalError):
+    except (http.client.HTTPException, HTTPError, URLError, OSError, TimeoutError, TypeError, ValueError,
+            SyncPortalError):
         return None
 
 
@@ -830,7 +832,7 @@ def send_panel_heartbeat(
         return False
     try:
         push(endpoint, panel_committed_at=committed_at, portal_current=portal_current)
-    except (push_portal.PushPortalError, OSError, URLError, TimeoutError):
+    except (push_portal.PushPortalError, http.client.HTTPException, OSError, URLError, TimeoutError):
         return False
     return True
 

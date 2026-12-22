@@ -5,6 +5,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from email.message import Message
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -931,6 +932,25 @@ class SyncDevicePortalTests(unittest.TestCase):
                 push=mock.Mock(side_effect=push_portal.UploadError("HTTP 404")),
             )
         )
+
+    def test_a_broken_http_answer_to_the_heartbeat_never_fails_the_publication(self) -> None:
+        # http.client's own errors are not OSErrors; one would end a finished run in a retry loop.
+        broken = mock.Mock()
+        broken.open.side_effect = http.client.BadStatusLine("garbage")
+        working = self._heartbeat_opener("Mon, 03 Aug 2026 03:28:07 GMT", [])
+        for opener, push in (
+            (broken, mock.Mock()),
+            (working, mock.Mock(side_effect=http.client.IncompleteRead(b""))),
+        ):
+            self.assertFalse(
+                sync_device_portal.send_panel_heartbeat(
+                    endpoint="https://portal.example",
+                    device_url=DEVICE_ORIGIN,
+                    portal_current=True,
+                    opener=opener,
+                    push=push,
+                )
+            )
 
     def test_cli_sends_a_heartbeat_for_every_outcome_without_changing_the_exit_code(self) -> None:
         arguments = ["--endpoint", "https://portal.example", "--state-dir", "unused"]
