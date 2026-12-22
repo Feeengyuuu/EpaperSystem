@@ -514,7 +514,7 @@ def test_a_person_asking_is_never_told_to_wait(tmp_path):
     book.load(_twice_daily(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
 
     def ask(source=CommandSource.BACKGROUND, **options):
-        with source_refresh_scope(SimpleNamespace(source=source)):
+        with source_refresh_scope(SimpleNamespace(source=source, instance_uuid=None)):
             return book.load(_twice_daily(_failing(calls)), late, allow_network=True, context=_context(), **options)
 
     for expected in (1, 2, 2):

@@ -120,6 +120,14 @@ def _presentation_banks_remember_no_decodes():
 
 
 @pytest.fixture(autouse=True)
+def _no_page_is_noted_as_the_next_display(monkeypatch):
+    """The scheduler notes the page shown next for the whole process: each test starts with none."""
+    from runtime import source_refresh_scope
+
+    monkeypatch.setattr(source_refresh_scope, "_next_display", None)
+
+
+@pytest.fixture(autouse=True)
 def _extra_sports_feeds_offline(monkeypatch):
     """The sports page's UFC, tennis and MotoGP feeds never reach the network in tests: their
     loader finds no client (and leaves the leagues out) unless a test gives it one."""
