@@ -15,7 +15,7 @@ import math
 import re
 from datetime import datetime
 from itertools import pairwise
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from runtime.refresh_contracts import TaskCancelled
@@ -66,6 +66,8 @@ MOVERS_LISTED, MOVERS_KEPT = 40, 12
 MOVER_MIN_TRADED, MOVER_MIN_LIQUIDITY, MOVER_MIN_24H = 50_000, 5_000, 500
 MOVERS_MAX_BYTES = 1024 * 1024
 IMAGE_HOSTS = ("polymarket-upload.s3.us-east-2.amazonaws.com",)
+# The site's own resizer: it answers for widths of 256, 600 and 1024 only.
+SMALL_COPY = "https://polymarket.com/_next/image?url={url}&w=600&q=75"
 
 
 def local_now(now=None):
@@ -93,6 +95,16 @@ def safe_image_url(value):
     if parts.scheme != "https" or parts.hostname not in IMAGE_HOSTS:
         return None
     return url
+
+
+def small_copy_url(url):
+    """Where the site serves an uploaded picture 600 px wide."""
+    return SMALL_COPY.format(url=quote(url, safe=""))
+
+
+def safe_copy_url(value):
+    url = str(value or "")
+    return url if url.startswith(SMALL_COPY.partition("{url}")[0]) else None
 
 
 def _get(url, context, *, max_bytes, params=None):

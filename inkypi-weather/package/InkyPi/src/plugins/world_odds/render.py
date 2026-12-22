@@ -2,7 +2,8 @@
 
 Left: the busiest question of the day with its outcomes' whole race since trading opened, each outcome's
 odds now and against a week and a year (or month) ago; beneath it the busiest question of politics,
-geopolitics, tech and culture with its month. Right: the questions whose odds moved most in a month.
+geopolitics, tech and culture with its month. Right: the questions whose odds moved most in a month. Each
+question stands on its own picture (backdrops), which fills its box to the edges; the type on it is ink.
 """
 
 from __future__ import annotations
@@ -16,15 +17,22 @@ from plugins.base_plugin.source_book import parse_utc
 from utils.ledger_page import FIGURE, PLAIN, LedgerCanvas, is_night
 from utils.local_wordmark import load_source_logo, paste_local_wordmark
 
-from . import marks, sources
+from . import backdrops, marks, sources
 
 
 # Each subject's line icon and colour.
 KINDS = {"政治": ("building-bank", "blue"), "地缘": ("world", "red"), "科技": ("cpu", "teal"), "文娱": ("star", "orange"),
          "健康": ("heart-rate-monitor", "violet"), "航天": ("rocket", "violet")}
+# Orange deep enough for figures on a pale picture.
+ON_PICTURES = {"orange": (216, 92, 0)}
 RACE = ("blue", "orange", "teal", "violet")
 LEFT, LEAD_RIGHT = 12, 500
+# The boxes the pictures fill: the lead's, the tiles' columns and rows, and the movers' rows.
+LEAD_GROUND = (0, 54, 510, 290)
+TILE_COLUMNS, TILE_ROWS = ((0, 255), (256, 510)), ((291, 384), (385, 480))
+MOVERS_LEFT, MOVER_TOP = 511, 92
 PLOT = (14, 146, 318, 268)
+FACTS_Y = 124
 TABLE_LEFT = 330
 TILE_TOP, TILE_PITCH, TILE_WIDTH = 302, 88, 238
 MOVERS_BOX = (520, 62, 788)
@@ -77,13 +85,29 @@ def _kind(category):
     return KINDS.get(category, ("news", "blue"))
 
 
-def _question_mark(canvas, category, art, x, y, side):
-    """A question's picture, or its subject's icon where it has none."""
-    if art is not None:
-        marks.picture(canvas, art, (x, y, x + side, y + side), 5)
-        return
+def _backdrop(canvas, box, category, pictures):
+    """A question's own pictures over the whole of ``box``, or its subject's ground without one."""
+    left, top, right, bottom = box
+    size = (right - left, bottom - top)
     icon, colour = _kind(category)
-    canvas.icon(icon, x + 2, y + side / 2, side - 4, colour)
+    accent = canvas.color(colour)
+    art = backdrops.backdrop(pictures, size, accent, canvas.night) if pictures \
+        else backdrops.subject_ground(icon, size, accent, canvas.night)
+    canvas.image.paste(art, (left, top))
+
+
+def _pictures(images, event, count):
+    """What stands behind an event: the ``count`` people it chooses between, else its own picture, else
+    its likeliest outcome's."""
+    shown = event["outcomes"][:count]
+    people = [picture for outcome in shown if (picture := _art(images, outcome.get("image"))) is not None
+              and backdrops.flat_ground(backdrops.on_white(picture)) is None]
+    if len(people) > 1:
+        return people
+    own = _art(images, event.get("image"))
+    if own is None:
+        own = next((picture for outcome in shown if (picture := _art(images, outcome.get("image"))) is not None), None)
+    return [own] if own is not None else []
 
 
 def _fitted(canvas, text, sizes, width, weight="bold"):
@@ -99,23 +123,19 @@ def _lead(canvas, payload, images, now):
         canvas.write((LEFT + LEAD_RIGHT) / 2, 170, "Polymarket 数据暂不可用", 15, color="muted", align="middle")
         return
     outcomes = event["outcomes"][:len(RACE)]
-    # The event's own picture, else its likeliest outcome's (a 2560 px event banner is too large to fetch).
-    art = next((picture for picture in (_art(images, url) for url in [event.get("image"), *(
-        outcome.get("image") for outcome in outcomes)]) if picture is not None), None)
     icon, colour = _kind(event["category"])
-    if art is not None:
-        marks.emblem(canvas, art, (LEFT, 62, LEFT + 46, 108), 6)
-    else:
-        canvas.icon(icon, LEFT, 85, 44, colour)
-    x = LEFT + 56
-    canvas.icon("flame", x, 71, 17, "orange")
-    x += 21 + canvas.write(x + 21, 71, "今日最热", 13) + 13
+    _backdrop(canvas, LEAD_GROUND, event["category"], _pictures(images, event, len(RACE)))
+    canvas.icon("flame", LEFT, 71, 17, "orange")
+    x = LEFT + 21
+    x += canvas.write(x, 71, "今日最热", 13) + 13
     canvas.icon(icon, x, 71, 16, colour)
     canvas.write(x + 20, 71, event["category"], 13)
-    canvas.write(LEAD_RIGHT, 71, f"24 小时成交 {money_text(event['volume_24h'])}", 12, PLAIN, align="right")
-    x, room = LEFT + 56, LEAD_RIGHT - LEFT - 56
-    size = _fitted(canvas, event["title"], (21, 19, 17, 15, 14), room)
-    canvas.write(x, 96, event["title"], size, width=room)
+    canvas.write(LEAD_RIGHT, 71, f"24 小时成交 {money_text(event['volume_24h'])}", 12, align="right")
+    room = LEAD_RIGHT - LEFT
+    size = _fitted(canvas, event["title"], (23, 21, 19, 17, 15), room)
+    lines = canvas.lines(event["title"], size, room, 2)
+    for y, line in zip((96,) if len(lines) == 1 else (89, 106), lines):
+        canvas.write(LEFT, y, line, size)
     _facts(canvas, event, now)
     histories = payload.get("histories") or {}
     lines = [_seasoned(histories.get(outcome.get("token"))) for outcome in outcomes]
@@ -127,7 +147,7 @@ def _lead(canvas, payload, images, now):
     if any(len(points) > 1 for points in lines):
         _race(canvas, lines)
     else:
-        canvas.write((PLOT[0] + PLOT[2]) / 2, (PLOT[1] + PLOT[3]) / 2, "走势待下次更新", 13, PLAIN, "muted", "middle")
+        canvas.write((PLOT[0] + PLOT[2]) / 2, (PLOT[1] + PLOT[3]) / 2, "走势待下次更新", 13, align="middle")
     _table(canvas, outcomes, [histories.get(outcome.get("token")) or [] for outcome in outcomes], images)
 
 
@@ -149,10 +169,10 @@ def _facts(canvas, event, now):
         pass
     x = LEFT
     for icon, text in facts:
-        if x + 19 + canvas.measure(text, 12, PLAIN) > LEAD_RIGHT:
+        if x + 19 + canvas.measure(text, 12) > LEAD_RIGHT:
             break
-        canvas.icon(icon, x, 122, 15, "muted")
-        x += 35 + canvas.write(x + 19, 122, text, 12, PLAIN)
+        canvas.icon(icon, x, FACTS_Y, 15)
+        x += 33 + canvas.write(x + 19, FACTS_Y, text, 12)
 
 
 def _race(canvas, lines):
@@ -172,13 +192,13 @@ def _race(canvas, lines):
 
     for index in range(int(high / step + 1e-6) + 1):
         y = y_of(index * step)
-        canvas.across(left, right, y)
+        canvas.across(left, right, y, "past")
         if index:
-            canvas.write(left, y - 7, f"{index * step * 100:.0f}%", 10, PLAIN, "muted")
+            canvas.write(left, y - 7, f"{index * step * 100:.0f}%", 10)
     for stamp, label in _dates(start, end):
         x = x_of(stamp)
-        canvas.down(x, bottom, bottom + 4, "past")
-        canvas.write(x, bottom + 13, label, 11, PLAIN, "muted", "middle")
+        canvas.down(x, bottom, bottom + 4, "ink")
+        canvas.write(x, bottom + 13, label, 11, align="middle")
     for points, colour in reversed(list(zip(lines, RACE))):
         if len(points) > 1:
             canvas.draw.line([(x_of(stamp), y_of(chance)) for stamp, chance in points], fill=canvas.color(colour), width=2,
@@ -223,9 +243,9 @@ def _table(canvas, outcomes, histories, images):
     """Each outcome with its line's colour, its picture, its odds now and its moves."""
     heading, days, needed = next((column for column in PASTS if any(
         _past(points, column[1], column[2]) is not None for points in histories)), (None, 0, 0))
-    canvas.write(462, 145, "比上周", 11, PLAIN, "muted", "right")
+    canvas.write(462, 145, "比上周", 11, align="right")
     if heading:
-        canvas.write(LEAD_RIGHT, 145, heading, 11, PLAIN, "muted", "right")
+        canvas.write(LEAD_RIGHT, 145, heading, 11, align="right")
     for index, (outcome, points, colour) in enumerate(zip(outcomes, histories, RACE)):
         y = 168 + index * 29
         canvas.draw.rectangle((TABLE_LEFT, y - 11, TABLE_LEFT + 2, y + 11), fill=canvas.color(colour))
@@ -246,35 +266,27 @@ def _table(canvas, outcomes, histories, images):
 # --- Each subject's busiest ----------------------------------------------------------------------------
 
 def _tiles(canvas, payload, images):
-    canvas.across(LEFT, LEAD_RIGHT, 290, "ink")
     histories = payload.get("histories") or {}
     for index, event in enumerate((payload.get("tiles") or [])[:4]):
         x, y = LEFT + (index % 2) * 250, TILE_TOP + (index // 2) * TILE_PITCH
-        if index % 2:
-            canvas.down(x - 7, y - 4, y + 72)
-        if index == 2:
-            canvas.across(LEFT, LEAD_RIGHT, y - 9)
-        _tile(canvas, event, histories.get(event["outcomes"][0].get("token")) or [], x, y, images)
+        (left, right), (top, bottom) = TILE_COLUMNS[index % 2], TILE_ROWS[index // 2]
+        _backdrop(canvas, (left, top, right, bottom), event["category"], _pictures(images, event, 2))
+        _tile(canvas, event, histories.get(event["outcomes"][0].get("token")) or [], x, y)
 
 
-def _tile(canvas, event, points, x, y, images):
+def _tile(canvas, event, points, x, y):
     right = x + TILE_WIDTH
     icon, colour = _kind(event["category"])
-    art = _art(images, event.get("image"))
-    _question_mark(canvas, event["category"], art, x, y, 34)
-    if art is not None:
-        canvas.icon(icon, right - 15, y + 8, 15, colour)
+    canvas.icon(icon, right - 16, y + 8, 16, colour)
     # The subject stands in the first line's corner; the second has the whole width.
-    lines = canvas.lines(event["title"], 13, right - x - 62, 2)
+    lines = canvas.lines(event["title"], 14, right - x - 22, 2)
     if len(lines) == 2:
-        rest = event["title"][len(lines[0]):].strip()
-        lines[1] = canvas.shorten(rest, 13, right - x - 42)
+        lines[1] = canvas.shorten(event["title"][len(lines[0]):].strip(), 14, right - x)
     for number, line in enumerate(lines):
-        canvas.write(x + 42, y + 8 + number * 17, line, 13)
+        canvas.write(x, y + 8 + number * 18, line, 14)
     for number, outcome in enumerate(event["outcomes"][:2]):
         line_y = y + 48 + number * 18
-        weight = "bold" if number == 0 else PLAIN
-        canvas.write(x, line_y, outcome["name"], _fitted(canvas, outcome["name"], (12, 11, 10), 116, weight), weight, width=116)
+        canvas.write(x, line_y, outcome["name"], _fitted(canvas, outcome["name"], (12, 11, 10), 116), width=116)
         canvas.write(x + 157, line_y, chance_text(outcome["chance"]), 16 if number == 0 else 13, FIGURE,
                      colour if number == 0 else "ink", "right")
         change = outcome.get("change")
@@ -284,14 +296,13 @@ def _tile(canvas, event, points, x, y, images):
         chances = [chance for _stamp, chance in points]
         canvas.line((x + 196, y + 42, right - 5, y + 57), chances, colour)
         days = max(1, round((points[-1][0] - points[0][0]) / DAY))
-        canvas.write(right, y + 68, f"{days}天 {min(chances) * 100:.0f}–{max(chances) * 100:.0f}%", 11, PLAIN, "muted", "right")
+        canvas.write(right, y + 68, f"{days}天 {min(chances) * 100:.0f}–{max(chances) * 100:.0f}%", 11, align="right")
 
 
 # --- What a month changed ------------------------------------------------------------------------------
 
 def _movers(canvas, payload, images):
     left, top, right = MOVERS_BOX
-    canvas.down(left - 10, top, 470)
     canvas.section(left, right, top + 10, "trending-up", "一个月来变化最大", "violet", note="百分点", size=16)
     movers = payload.get("movers") or []
     if not movers:
@@ -299,24 +310,22 @@ def _movers(canvas, payload, images):
         return
     histories = payload.get("histories") or {}
     for index, mover in enumerate(movers):
-        y = 97 + index * MOVER_PITCH
-        if index:
-            canvas.across(left, right, y - 5)
-        icon, colour = _kind(mover["category"])
+        y, row = 97 + index * MOVER_PITCH, MOVER_TOP + index * MOVER_PITCH
         art = _art(images, mover.get("image"))
-        _question_mark(canvas, mover["category"], art, left, y, 32)
-        for size in (12, 11):
-            lines = canvas.lines(mover["title"], size, right - left - 40, 2)
+        _backdrop(canvas, (MOVERS_LEFT, row, 800, 480 if index == len(movers) - 1 == 4 else row + MOVER_PITCH - 1), mover["category"],
+                  [art] if art is not None else [])
+        icon, colour = _kind(mover["category"])
+        for size in (13, 12, 11):
+            lines = canvas.lines(mover["title"], size, right - left, 2)
             if not lines[-1].endswith("…"):
                 break
         for number, line in enumerate(lines):
-            canvas.write(left + 40, y + 8 + number * 16, line, size)
-        line_y, before = y + 53, mover["chance"] - mover["month"]
-        if art is not None:
-            canvas.icon(icon, left + 8, line_y, 17, colour)
-        canvas.write(left + 40, line_y, chance_text(before), 13, PLAIN)
+            canvas.write(left, y + 8 + number * 17, line, size)
+        line_y, before = y + 54, mover["chance"] - mover["month"]
+        canvas.icon(icon, left, line_y, 17, colour)
+        canvas.write(left + 26, line_y, chance_text(before), 14)
         chances = [chance for _stamp, chance in histories.get(mover.get("token")) or []]
-        canvas.line((left + 76, line_y - 10, left + 150, line_y + 10), chances, colour, dot=4, low=0, high=1)
+        canvas.line((left + 68, line_y - 10, left + 148, line_y + 10), chances, colour, dot=4, low=0, high=1)
         canvas.write(left + 162, line_y, chance_text(mover["chance"]), 20, FIGURE, colour)
         _move(canvas, right, line_y, before, mover["chance"], 15, "right")
 
@@ -331,7 +340,8 @@ def _reading_note(payload, now):
 
 def render_page(dimensions, payload, settings, now, images):
     now = sources.local_now(now)
-    canvas = LedgerCanvas(is_night(settings), family=(settings or {}).get("fontFamily"))
+    canvas = LedgerCanvas(is_night(settings), family=(settings or {}).get("fontFamily"),
+                          palette=None if is_night(settings) else ON_PICTURES)
     placed = paste_local_wordmark(canvas.image, marks.ASSETS / "title_wordmark.png", (12, 4, 236, 50), align="left")
     x = placed[2] if placed else 14 + canvas.write(14, 26, "世界赔率榜", 28)
     canvas.put(load_source_logo(marks.ASSETS / "logos" / "polymarket.png", 18, canvas.color("ink") if canvas.night else None),

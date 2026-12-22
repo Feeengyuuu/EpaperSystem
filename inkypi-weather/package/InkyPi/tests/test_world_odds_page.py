@@ -3,9 +3,9 @@
 from datetime import datetime, timedelta
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageStat
 
-from plugins.world_odds import marks, render, sources
+from plugins.world_odds import backdrops, marks, render, sources
 from tests.ledger_recorder import Recorder
 
 NOW = datetime(2026, 12, 22, 9, 0, tzinfo=sources.PACIFIC)
@@ -45,8 +45,9 @@ def drawn(monkeypatch):
     """Renders a page and returns the canvas it was drawn on."""
     canvases = []
 
-    def canvas(night, family=None):
+    def canvas(night, family=None, palette=None):
         canvases.append(Recorder(night, family))
+        canvases[-1].palette.update(palette or {})
         return canvases[-1]
 
     monkeypatch.setattr(render, "LedgerCanvas", canvas)
@@ -138,18 +139,110 @@ def test_figures_hours_old_say_since_when(drawn):
     assert "赔率更新延迟，截至 12.22 02:00" in drawn(payload).words()
 
 
-def test_a_question_without_a_picture_shows_its_subjects_icon_once(monkeypatch, drawn):
-    icons = []
-    icon = Recorder.icon
-    monkeypatch.setattr(Recorder, "icon", lambda self, name, *args: icons.append(name) or icon(self, name, *args))
-    drawn({**_payload(), "movers": []})
-    assert icons.count("cpu") == icons.count("star") == icons.count("world") == 1
-    icons.clear()
-    url = "https://polymarket-upload.s3.us-east-2.amazonaws.com/a.png"
-    payload = {**_payload(), "movers": []}
-    payload["tiles"][2]["image"] = url
-    canvas = drawn(payload, images={url: Image.new("RGB", (80, 80), (250, 10, 200))})
-    assert icons.count("cpu") == 1 and (250, 10, 200) in set(canvas.image.convert("RGB").get_flattened_data())
+HOST = "https://polymarket-upload.s3.us-east-2.amazonaws.com/"
+
+
+def _portrait(colour=(150, 90, 60), backdrop=(250, 200, 200)):
+    """A head and shoulders on a backdrop that deepens downwards."""
+    art = Image.linear_gradient("L").resize((200, 200)).convert("RGB")
+    art = Image.blend(Image.new("RGB", art.size, backdrop), art, 0.3)
+    draw = ImageDraw.Draw(art)
+    draw.ellipse((60, 16, 140, 120), fill=colour)
+    draw.rectangle((0, 150, 199, 199), fill=(20, 20, 60))
+    return art
+
+
+def _logo(colour=(220, 30, 30), ground=(255, 255, 255)):
+    art = Image.new("RGB", (200, 200), ground)
+    ImageDraw.Draw(art).rectangle((60, 60, 140, 140), fill=colour)
+    return art
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_every_question_stands_on_a_ground_that_fills_its_box(drawn, mode):
+    """With its picture or without one, no paper is left inside a box, to its very corners."""
+    payload, boxes = _payload(), [render.LEAD_GROUND]
+    boxes += [(left, top, right, bottom) for top, bottom in render.TILE_ROWS for left, right in render.TILE_COLUMNS]
+    boxes += [(render.MOVERS_LEFT, top, 800, top + render.MOVER_PITCH - 1)
+              for top in range(render.MOVER_TOP, render.MOVER_TOP + 5 * render.MOVER_PITCH, render.MOVER_PITCH)]
+    assert boxes[-1][1] < 480 and boxes[-1][3] <= 480
+    bare = drawn(payload, mode).image.copy()
+    questions = [payload["lead"], *payload["tiles"], *payload["movers"]]
+    for index, question in enumerate(questions):
+        question["image"] = f"{HOST}{index}.png"
+    noise = Image.merge("RGB", [Image.effect_noise((400, 200), 90)] * 3).convert("RGB")
+    canvas = drawn(payload, mode, {question["image"]: noise for question in questions})
+    paper = canvas.color("paper")
+    for left, top, right, bottom in boxes:
+        corners = [(left, top), (right - 1, top), (left, bottom - 1), (right - 1, bottom - 1)]
+        assert all(bare.getpixel(corner) != paper for corner in corners), (left, top)
+        assert canvas.image.crop((left, top, right, bottom)).tobytes() != bare.crop((left, top, right, bottom)).tobytes()
+
+
+@pytest.mark.parametrize("art", [_portrait(), _logo((0, 0, 0)), _logo((250, 250, 250), (0, 0, 0)), Image.new("RGB", (300, 200), (0, 0, 0)),
+                                 Image.new("RGB", (300, 200), (255, 255, 255)), Image.effect_noise((400, 220), 120).convert("RGB")])
+@pytest.mark.parametrize("size", [(510, 236), (254, 93), (289, 75)])
+def test_ink_reads_on_every_ground(art, size):
+    from utils.ledger_page import DAY, NIGHT
+    from utils.theme_utils import contrast_ratio
+
+    for night, palette in ((False, DAY), (True, NIGHT)):
+        ground = backdrops.backdrop([art], size, palette["blue"], night)
+        assert ground.size == size
+        mean = tuple(round(value) for value in ImageStat.Stat(ground).mean)
+        worst = min(contrast_ratio(colour, palette["ink"]) for _count, colour in ground.getcolors(ground.width * ground.height))
+        assert contrast_ratio(mean, palette["ink"]) > 9 and worst > 4.5, (night, mean, worst)
+
+
+def test_a_portrait_keeps_its_whole_head_in_a_wide_box_and_its_backdrop_runs_on():
+    ground = backdrops._filled(_portrait(), (289, 75))
+    head = [(x, y) for y in range(75) for x in range(289) if max(abs(a - b) for a, b in zip(ground.getpixel((x, y)), (150, 90, 60))) < 12]
+    rows, columns = {y for _x, y in head}, {x for x, _y in head}
+    assert min(rows) > 0 and max(rows) < 74
+    # Not stretched: 80 x 104 in the picture.
+    assert (max(columns) - min(columns)) / (max(rows) - min(rows)) == pytest.approx(80 / 104, abs=0.06)
+    assert ground.getpixel((0, 40)) == ground.getpixel((100, 40))
+
+
+def test_a_mark_is_shown_whole_on_a_tint_of_its_own_colour():
+    for picture in (_logo(), _logo((255, 255, 255), (0, 30, 220))):
+        ground = backdrops.backdrop([picture], (254, 93), (0, 200, 0), False)
+        tint = ground.getpixel((0, 0))
+        box = ImageChops.difference(ground, Image.new("RGB", ground.size, tint)).getbbox()
+        assert box[1] > 0 and box[3] < 93 and box[2] < 254 and abs((box[2] - box[0]) - (box[3] - box[1])) <= 2
+        assert max(tint) - min(tint) >= 20 and tint[1] < max(tint)  # its own red or blue, not the subject's green
+    grey = backdrops.backdrop([_logo((0, 0, 0))], (254, 93), (0, 200, 0), False).getpixel((0, 0))
+    assert grey[1] == max(grey) > min(grey)
+
+
+def test_a_round_seal_that_touches_its_edges_is_a_mark_and_a_photo_is_not():
+    seal = Image.new("RGB", (300, 300), (255, 255, 255))
+    ImageDraw.Draw(seal).ellipse((0, 0, 299, 299), outline=(220, 0, 20), width=18)
+    assert backdrops.flat_ground(seal) == (255, 255, 255)
+    assert backdrops.flat_ground(_portrait()) is None
+
+
+def test_people_a_question_chooses_between_stand_side_by_side():
+    """The two a tile names, the four of the lead; logos leave the box to the event's own picture."""
+    event = _event("Who wins?", "政治", ("A", "B", "C", "D", "E"), (0.4, 0.3, 0.1, 0.1, 0.05), image=f"{HOST}event.png")
+    images = {f"{HOST}event.png": _logo()}
+    for index, outcome in enumerate(event["outcomes"]):
+        outcome["image"] = f"{HOST}{index}.png"
+        images[outcome["image"]] = _portrait((100 + index, 90, 60))
+    faces = [images[outcome["image"]] for outcome in event["outcomes"]]
+    assert render._pictures(images, event, 2) == faces[:2] and render._pictures(images, event, 4) == faces[:4]
+    logos = {url: _logo() for url in images}
+    assert render._pictures(logos, event, 2) == [logos[f"{HOST}event.png"]]
+    del logos[f"{HOST}event.png"]
+    assert render._pictures(logos, event, 2) == [logos[f"{HOST}0.png"]] and render._pictures({}, event, 2) == []
+
+
+def test_a_long_lead_question_takes_two_lines(drawn):
+    payload = _payload()
+    payload["lead"]["title"] = "Will the Republican Party nominate somebody other than the sitting Vice President in 2028?"
+    words = drawn(payload).words()
+    first = next(index for index, text in enumerate(words) if text.startswith("Will the Republican"))
+    assert " ".join(words[first:first + 2]) == payload["lead"]["title"]
 
 
 # --- the marks -----------------------------------------------------------------------------------------------
@@ -175,12 +268,24 @@ def test_an_outcome_without_a_picture_is_marked_without_a_plate(mode):
             assert inked < 0.6 * box.width * box.height, name
 
 
-def test_the_leads_picture_loses_its_flat_ground_but_a_photo_keeps_its_frame():
-    seal = Image.new("RGB", (120, 120), (76, 105, 113))
-    ImageDraw.Draw(seal).ellipse((10, 10, 110, 110), fill=(250, 60, 60))
-    canvas = Recorder()
-    assert marks.emblem(canvas, seal, (10, 10, 56, 56), 6)
-    assert canvas.image.getpixel((11, 11)) == canvas.color("paper") and canvas.image.getpixel((33, 33)) == (250, 60, 60)
-    canvas = Recorder()
-    marks.emblem(canvas, Image.effect_noise((120, 120), 80).convert("RGB"), (10, 10, 56, 56), 6)
-    assert canvas.image.getpixel((33, 11)) != canvas.color("paper")
+def test_a_logo_has_no_plate_and_is_turned_where_the_page_would_swallow_it():
+    def drawn_logo(art, mode):
+        canvas = Recorder(mode)
+        marks.outcome_mark(canvas, "OpenAI", art, 100, 100, 24, (0, 0, 0))
+        box = canvas.image.convert("RGB").crop((100, 88, 124, 112))
+        return canvas.color("paper"), box.getpixel((12, 12)), box.getpixel((12, 0)), drawn_corner(box)
+
+    def drawn_corner(box):
+        return box.getpixel((3, 3))
+
+    wide = Image.new("RGB", (200, 200), (255, 255, 255))
+    ImageDraw.Draw(wide).rectangle((10, 70, 190, 130), fill=(0, 0, 0))
+    paper, middle, top, corner = drawn_logo(wide, "day")
+    assert top == corner == paper and max(middle) < 40
+    paper, middle, top, corner = drawn_logo(wide, "night")
+    assert top == corner == paper and min(middle) > 215
+    paper, middle, _top, _corner = drawn_logo(ImageChops.invert(wide), "day")
+    assert max(middle) < 40
+    face = Recorder()
+    marks.outcome_mark(face, "J.D. Vance", _portrait(), 100, 100, 24, (0, 0, 0))
+    assert face.image.getpixel((112, 90)) != face.color("paper")
