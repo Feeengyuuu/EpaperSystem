@@ -7,6 +7,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 
 from .common import *
 from .common import _normalize_country_alias, _safe_exception_text
+from .espn_status import called_off
 from .football_espn import fetch_scoreboard
 from .region_steps import step_finished
 from . import club_table, event_ranking
@@ -642,7 +643,7 @@ class ClubFootballMixin:
                 (item for item in competitors if str((item or {}).get("homeAway") or "").lower() == "away"),
                 None,
             )
-            if not home or not away:
+            if not home or not away or called_off(competition.get("status") or raw_event.get("status")):
                 continue
 
             start_utc = SportsDashboard._club_parse_utc(raw_event.get("date"))
@@ -836,6 +837,8 @@ class ClubFootballMixin:
             home_name = str(home_team.get("name") or home_team.get("shortName") or "TBD").strip()
             away_name = str(away_team.get("name") or away_team.get("shortName") or "TBD").strip()
             provider_status = str(raw_match.get("status") or "").strip().upper()
+            if provider_status in {"POSTPONED", "CANCELLED", "CANCELED"}:
+                continue
             completed = provider_status in {"FINISHED", "AWARDED"}
             confirmed_live = provider_status in {"IN_PLAY", "PAUSED"}
             status = "FINAL" if completed else ("LIVE" if confirmed_live else "SCHEDULED")
@@ -1115,7 +1118,11 @@ class ClubFootballMixin:
                 and event.get("provider_status_confirmed")
             ):
                 return CLUB_FOOTBALL_LIVE_CACHE_SECONDS
-            if isinstance(start, datetime) and now <= start <= now + CLUB_FOOTBALL_PREGAME_WINDOW:
+            # From a quarter of an hour ahead until the match has ended or its time has passed.
+            if (
+                isinstance(start, datetime)
+                and start - CLUB_FOOTBALL_PREGAME_WINDOW <= now < start + CLUB_FOOTBALL_DEFAULT_MATCH_WINDOW
+            ):
                 return CLUB_FOOTBALL_LIVE_CACHE_SECONDS
         for event in events or []:
             start = (event or {}).get("start_utc")
@@ -1161,9 +1168,10 @@ class ClubFootballMixin:
         competition = competitions[0] if competitions else {}
         status_block = competition.get("status") or raw_event.get("status") or {}
         type_block = status_block.get("type") or {}
-        return bool(type_block.get("completed")) or str(
-            type_block.get("state") or ""
-        ).strip().lower() == "post"
+        return bool(type_block.get("completed")) or (
+            str(type_block.get("state") or "").strip().lower() == "post"
+            and not called_off(status_block)
+        )
 
     @staticmethod
     def _merge_club_espn_payloads(base_payload, overlay_payload):

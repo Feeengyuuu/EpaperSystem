@@ -2,6 +2,8 @@ from runtime.refresh_contracts import TaskCancelled
 
 from .common import *
 from .espn_date_range import fetch_scoreboard
+from .espn_status import called_off
+from .nba import ESPN_POSTSEASON, ESPN_PRESEASON
 from . import hockey
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
 
@@ -19,6 +21,20 @@ FOOTBALL_WEATHER_CONDITIONS = {
 MLB_PITCHER_HYDRATE = "stats(group=[pitching],type=[season],gameType=[R,P])"
 MLB_PITCHER_GAMES = 3
 
+# A feed that fails is asked again after a quarter of an hour, and its last good answer stays on the
+# page meanwhile; one still failing after three hours goes, and waits for the ordinary refresh.
+HUB_FAILURE_RETRY_SECONDS = 15 * 60
+HUB_FAILURE_WINDOW = timedelta(hours=3)
+# (words of ESPN's headline, the label of that round), the first match wins.
+FOOTBALL_POSTSEASON_LABELS = {
+    "NFL": (("WILD CARD", "WILD CARD"), ("DIVISIONAL", "DIVISIONAL"), ("AFC CHAMPIONSHIP", "AFC CHAMPIONSHIP"),
+            ("NFC CHAMPIONSHIP", "NFC CHAMPIONSHIP"), ("SUPER BOWL", "SUPER BOWL"), ("PRO BOWL", "PRO BOWL")),
+    "NCAA": ((r"\bFCS\b", "FCS POSTSEASON"), ("NATIONAL CHAMPIONSHIP", "NATIONAL CHAMPIONSHIP"), ("PLAYOFF", "PLAYOFF"),
+             ("BOWL", "BOWL SEASON")),
+}
+# What a league's payload brings along from a second request.
+HUB_COMPANION_PAYLOADS = {"mlb": "mlb_pitchers", "wnba": "wnba_series"}
+
 
 class OffseasonHubMixin:
     def _load_offseason_hub(self, settings, timezone_info, now):
@@ -28,6 +44,8 @@ class OffseasonHubMixin:
             selected = self._select_offseason_hub(parsed, now)
             if self._offseason_hub_has_displayable_card(selected):
                 return selected, source_state
+        except TaskCancelled:
+            raise
         except Exception as exc:
             logger.warning("Offseason hub fetch failed: %s", exc)
         parsed = self._fallback_offseason_hub_data(timezone_info, now)
@@ -71,6 +89,8 @@ class OffseasonHubMixin:
             cache = None
         try:
             payload = self._fetch_offseason_hub_payload(settings, timezone_info, cache_key, now_utc)
+        except TaskCancelled:
+            raise
         except Exception:
             if low_memory and (force_refresh or has_compatible_cache):
                 cache = self._read_json_file(cache_path)
@@ -81,11 +101,36 @@ class OffseasonHubMixin:
                 return cache, "HUB STALE", cache.get("fetched_at")
             raise
 
+        if payload.get("errors"):
+            self._keep_failed_hub_sources(payload, self._read_json_file(cache_path), now_utc)
         try:
             self._write_json_file(cache_path, payload)
         except OSError as exc:
             logger.warning("Failed to write offseason hub cache: %s", exc)
         return payload, "HUB LIVE", payload.get("fetched_at")
+
+    @staticmethod
+    def _keep_failed_hub_sources(payload, previous, now_utc):
+        """Log each feed that failed and give it back what the ``previous`` cache holds for it."""
+        since = previous.get("failing_since") if isinstance(previous.get("failing_since"), Mapping) else {}
+        payload["failing_since"] = {key: since.get(key) or now_utc.isoformat() for key in payload["errors"]}
+        same_window = previous.get("cache_key") == payload.get("cache_key")
+        kept = previous.get("payloads") if same_window and isinstance(previous.get("payloads"), Mapping) else {}
+        for key, error in payload["errors"].items():
+            logger.warning("Offseason hub source failed. | source: %s | error: %s", key, error)
+            if not kept.get(key) or not SportsDashboard._hub_failure_is_recent(payload, key, now_utc):
+                continue
+            # Some of the hockey board's days may have answered: they come first.
+            payload["payloads"][key] = (hockey.merge_scoreboards([payload["payloads"].get(key), kept[key]])
+                                        if key == "nhl" else kept[key])
+            companion = HUB_COMPANION_PAYLOADS.get(key)
+            if kept.get(companion):
+                payload["payloads"].setdefault(companion, kept[companion])
+
+    @staticmethod
+    def _hub_failure_is_recent(payload, key, now_utc):
+        since = SportsDashboard._parse_cached_utc((payload.get("failing_since") or {}).get(key))
+        return since is not None and now_utc - since < HUB_FAILURE_WINDOW
 
     def _fetch_offseason_hub_payload(self, settings, timezone_info, cache_key, now_utc):
         local_date = now_utc.astimezone(timezone_info).date()
@@ -137,6 +182,8 @@ class OffseasonHubMixin:
             for key, url, params in endpoints:
                 try:
                     payloads[key] = fetch_scoreboard(session, url, params)
+                except TaskCancelled:
+                    raise
                 except Exception as exc:
                     errors[key] = _safe_exception_text(exc)
                     payloads[key] = {}
@@ -178,6 +225,8 @@ class OffseasonHubMixin:
                     errors["mlb_pitchers"] = _safe_exception_text(exc)
         finally:
             self._record_offseason_hub_call(settings, now_utc)
+        if not boards and all(key in errors for key, _url, _params in endpoints):
+            raise RuntimeError(f"every source failed ({next(iter(errors.values()))})")
         return {
             "version": OFFSEASON_HUB_STATE_VERSION,
             "cache_key": cache_key,
@@ -192,6 +241,9 @@ class OffseasonHubMixin:
         cache_hours = self._int_setting(settings, "offseasonHubCacheHours", DEFAULT_OFFSEASON_HUB_CACHE_HOURS, 1, 12)
         if not self._worldcup_cache_is_fresh(cache, cache_hours, now_utc):
             return False
+        if any(self._hub_failure_is_recent(cache, key, now_utc) for key in cache.get("failing_since") or {}):
+            if not self._cache_is_fresh_seconds(cache, HUB_FAILURE_RETRY_SECONDS, now_utc):
+                return False
         try:
             parsed = self._parse_offseason_hub_payload(cache, timezone_info, now)
             selected = self._select_offseason_hub(parsed, now)
@@ -448,13 +500,15 @@ class OffseasonHubMixin:
             return None
         competitions = event.get("competitions") or []
         competition = competitions[0] if competitions else {}
-        start = SportsDashboard._parse_start_time(competition.get("date") or event.get("date"), timezone_info)
+        start, time_tbd = SportsDashboard._espn_game_start(event, competition, timezone_info)
         if not start:
             return None
         away, home = SportsDashboard._nba_competitors_by_side(competition.get("competitors") or [])
         if not away or not home:
             return None
         status = competition.get("status") or event.get("status") or {}
+        if called_off(status):
+            return None
         situation = competition.get("situation") or event.get("situation") or {}
         show_score = SportsDashboard._football_state(status) in {"live", "final"}
         away_info = SportsDashboard._football_team_info(away, sport, show_score)
@@ -464,13 +518,14 @@ class OffseasonHubMixin:
         notes = SportsDashboard._football_event_note(event, competition)
         week_info = event.get("week") if isinstance(event.get("week"), Mapping) else {}
         week = SportsDashboard._lpl_int_value((week_info or {}).get("number"))
-        week_label = SportsDashboard._football_week_label({"week": week_info}) if week_info else (f"WEEK {week}" if week else "")
+        week_label = SportsDashboard._football_event_week_label(event, competition, week_info, sport)
         return {
             "sport": sport,
             "event_id": str(event.get("id") or competition.get("id") or "").strip(),
             "start": start,
+            "time_tbd": time_tbd,
             "state": SportsDashboard._football_state(status),
-            "status_text": SportsDashboard._football_status_text(status, start),
+            "status_text": SportsDashboard._football_status_text(status, start, time_tbd),
             "team_a": away_info["display"],
             "team_b": home_info["display"],
             "team_a_code": away_info["code"],
@@ -691,7 +746,7 @@ class OffseasonHubMixin:
         return "scheduled"
 
     @staticmethod
-    def _football_status_text(status, start):
+    def _football_status_text(status, start, time_tbd=False):
         state = SportsDashboard._football_state(status)
         status_type = (status or {}).get("type") or {}
         if state == "live":
@@ -702,7 +757,7 @@ class OffseasonHubMixin:
             return str(status_type.get("shortDetail") or status_type.get("detail") or "LIVE").strip() or "LIVE"
         if state == "final":
             return str(status_type.get("shortDetail") or status_type.get("detail") or status_type.get("description") or "Final").strip() or "Final"
-        return SportsDashboard._format_time(start)
+        return "TBD" if time_tbd else SportsDashboard._format_time(start)
 
     @staticmethod
     def _football_possession_code(situation, away_id, home_id, away_code, home_code):
@@ -939,8 +994,27 @@ class OffseasonHubMixin:
         return text.upper()
 
     @staticmethod
+    def _football_event_week_label(event, competition, week_info, sport):
+        """'WEEK 16', or the round of a playoff game and PRESEASON: ESPN starts the week numbers again
+        at 1 in each part of the season, and seldom names the week itself."""
+        label = SportsDashboard._football_week_label({"week": week_info})
+        season = event.get("season") if isinstance(event.get("season"), Mapping) else {}
+        part = SportsDashboard._lpl_int_value(season.get("type"))
+        if part not in (ESPN_PRESEASON, ESPN_POSTSEASON) or (label and not re.fullmatch(r"WEEK \d+", label)):
+            return label
+        if part == ESPN_PRESEASON:
+            return "PRESEASON"
+        notes = event.get("notes") or competition.get("notes") or []
+        headline = " ".join(str((note or {}).get("headline") or "") for note in notes).upper()
+        for pattern, stage in FOOTBALL_POSTSEASON_LABELS.get(sport, ()):
+            if re.search(pattern, headline):
+                return stage
+        return "PLAYOFFS" if sport == "NFL" else "POSTSEASON"
+
+    @staticmethod
     def _football_header_week_label(card, event):
-        label = str((card or {}).get("week_label") or (event or {}).get("week_label") or (event or {}).get("week") or "").strip()
+        """The game's own week before the card's: the board's first day may still be last week's."""
+        label = str((event or {}).get("week_label") or (card or {}).get("week_label") or (event or {}).get("week") or "").strip()
         if not label:
             return ""
         number = SportsDashboard._lpl_int_value(label)

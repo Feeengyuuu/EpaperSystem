@@ -3,9 +3,12 @@ from runtime.refresh_contracts import TaskCancelled
 from .common import *
 from .nba_free_odds import attach_free_odds
 from .common import _ACTIVE_COLORS, _safe_exception_text, _normalize_country_alias
+from .espn_status import called_off
 from .nba_calendar import load_calendar
 
 SportsDashboard = None
+# ESPN's season.type of a playoff game (1 is the preseason, 2 the regular season).
+ESPN_PRESEASON, ESPN_POSTSEASON = 1, 3
 
 
 class NBAMixin:
@@ -72,6 +75,8 @@ class NBAMixin:
                         team = competitor.get("team") or {}
                         teams.append({"code": str(team.get("abbreviation") or ""), "name": str(team.get("displayName") or ""),
                                       "score": str(competitor.get("score") or ""), "winner": competitor.get("winner") is True})
+                if called_off({"type": event.get("statusType")}):
+                    continue
                 games.append({"id": str(event.get("id") or ""), "date": str(event.get("date") or ""),
                               "state": str((event.get("statusType") or {}).get("state") or event.get("status") or ""),
                               "teams": teams[:2]})
@@ -210,10 +215,9 @@ class NBAMixin:
         for event in (payload or {}).get("events") or []:
             competitions = event.get("competitions") or []
             competition = competitions[0] if competitions else {}
-            start_time = SportsDashboard._parse_start_time(
-                competition.get("date") or event.get("date"),
-                timezone_info,
-            )
+            if called_off(competition.get("status") or event.get("status")):
+                continue
+            start_time, time_tbd = SportsDashboard._espn_game_start(event, competition, timezone_info)
             if not start_time:
                 continue
             away, home = SportsDashboard._nba_competitors_by_side(competition.get("competitors") or [])
@@ -231,6 +235,7 @@ class NBAMixin:
                 {
                     "event_id": str(event.get("id") or competition.get("id") or "").strip(),
                     "start": start_time,
+                    "time_tbd": time_tbd,
                     "state": state,
                     "team_a": team_a,
                     "team_b": team_b,
@@ -275,13 +280,25 @@ class NBAMixin:
         return SportsDashboard._normalize_nba_series_wins(unique)
 
     @staticmethod
+    def _espn_game_start(event, competition, timezone_info):
+        """(start, time_tbd). A game without a set time carries midnight US Eastern of its day and
+        ``timeValid`` false: here it stands at that day's end, after the day's timed games."""
+        start = SportsDashboard._parse_start_time(competition.get("date") or event.get("date"), timezone_info)
+        if not start or competition.get("timeValid") is not False:
+            return start, False
+        day = start.astimezone(ZoneInfo("America/New_York")).date()
+        return datetime(day.year, day.month, day.day, 23, 59, tzinfo=timezone_info), True
+
+    @staticmethod
     def _basketball_scorebug_fields(event, competition, away, home, state):
         """Scorebug details from the ESPN scoreboard: clock, team colours,
         game leaders, the event headline and the playoff series line."""
         status = (competition or {}).get("status") or (event or {}).get("status") or {}
         status_type = status.get("type") or {}
         series = (competition or {}).get("series") if isinstance((competition or {}).get("series"), Mapping) else {}
+        season = (event or {}).get("season") if isinstance((event or {}).get("season"), Mapping) else {}
         return {
+            "postseason": SportsDashboard._lpl_int_value(season.get("type")) == ESPN_POSTSEASON,
             "clock": str(status.get("displayClock") or "").strip() if state == "inprogress" else "",
             "status_detail": str(status_type.get("shortDetail") or status_type.get("detail") or "").strip(),
             "team_a_color": SportsDashboard._football_team_color(away),
@@ -1581,7 +1598,8 @@ class NBAMixin:
         label, label_font = self._fit_text(draw, "\u4e0b\u5b63\u9996\u6218", 78, 10, bold=True, min_size=7)
         draw.text((x1 + 25, next_y1 + 5), label, font=label_font, fill=COLORS["muted"])
         if next_event:
-            primary = f"{next_event['start'].strftime('%m/%d')} {self._format_time(next_event['start'])}"
+            time_text = "TBD" if next_event.get("time_tbd") else self._format_time(next_event["start"])
+            primary = f"{next_event['start'].strftime('%m/%d')} {time_text}"
             secondary = f"{next_event.get('team_a', 'TBD')} vs {next_event.get('team_b', 'TBD')}"
         else:
             primary = "\u8d5b\u7a0b\u5f85\u516c\u5e03"
