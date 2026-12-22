@@ -583,12 +583,12 @@ def epic_frames_by_nearness(epic, now):
 
 def facing(lat, lon):
     """Which part of the globe the frame looks at, in Chinese."""
-    if -170 <= lon <= -100 or lon >= 150:
+    if lon <= -100 or lon >= 150:
         place = "太平洋"
     elif -100 < lon <= -30:
         place = "美洲"
     elif -30 < lon <= 60:
-        place = "非洲与欧洲" if lat >= -10 else "大西洋"
+        place = "非洲与欧洲" if lat >= -10 else "大西洋" if lon < 10 else "非洲"
     elif 60 < lon <= 100:
         place = "印度洋"
     else:

@@ -769,3 +769,26 @@ def test_bilibilis_site_ranking_stands_in_when_popular_fails_but_not_after_a_ref
     payload["bilibili"]["data"]["chart"] = "ranking"
     render_page((800, 480), payload, {"themeMode": "day"}, NOW, {})
     assert "全站排行 TOP 6" in texts
+
+
+def test_the_earth_card_names_the_antimeridian_and_southern_africa():
+    assert sources.facing(0, -175) == sources.facing(0, 175) == "太平洋上空"
+    assert sources.facing(-23, 37) == "非洲上空" and sources.facing(-23, -10) == "大西洋上空"
+    assert sources.facing(5, 37) == "非洲与欧洲上空" and sources.facing(20, -90) == "美洲上空"
+
+
+@pytest.mark.parametrize("name, key, field, own, stand_in", [
+    ("songs", "songs", "name", "apple_music", "itunes"), ("bilibili", "videos", "title", None, "ranking")])
+def test_a_stand_in_charts_ranks_are_never_compared_with_the_charts_own(tmp_path, monkeypatch, name, key, field, own,
+                                                                        stand_in):
+    monkeypatch.setenv("DAILY_POP_CACHE_DIR", str(tmp_path))
+    plugin, history = DailyPop({"id": "daily_pop"}), {}
+
+    def read(titles, chart):
+        data = {key: [{field: title} for title in titles], **({"chart": chart} if chart else {})}
+        plugin._roll_history(history, name, {"state": "live", "data": data, "fetched_at": NOW.isoformat()}, key)
+        return [row[field] for row in history[name].get("previous") or []]
+
+    assert read("ABC", own) == [] and read("BAC", own) == ["A", "B", "C"]
+    assert read("XYA", stand_in) == [] and read("YXA", stand_in) == ["X", "Y", "A"]
+    assert read("ABC", own) == []

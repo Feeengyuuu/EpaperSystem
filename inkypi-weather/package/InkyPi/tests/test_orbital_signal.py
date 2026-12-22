@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 import requests
@@ -1776,7 +1777,8 @@ def test_market_columns_fill_the_panel_without_the_console_strip(palette):
     draw = RecordingDraw()
     markets = plugin._fixture_payload(NOW)["markets"]
 
-    plugin._draw_markets(draw, (LAUNCH_SPLIT_X, 58, 800, 448), markets, palette, None)
+    pacific_now = NOW.astimezone(ZoneInfo("America/Los_Angeles"))
+    plugin._draw_markets(draw, (LAUNCH_SPLIT_X, 58, 800, 448), markets, palette, None, now=pacific_now)
 
     # The generated console strip is gone; the columns themselves reach down to the footer.
     assert not hasattr(module, "MARKET_ART_PATH")
@@ -1790,7 +1792,7 @@ def test_market_columns_fill_the_panel_without_the_console_strip(palette):
     # clear of the footer's rule.
     facts = [call for call in draw.text_calls if call["xy"][1] >= 58 + FACTS_TOP]
     assert [call["text"] for call in facts if call["text"] in {"VOL", "HEAT", "ENDS"}].count("VOL") == 3
-    first_end = datetime.fromisoformat(markets[0]["end_date"].replace("Z", "+00:00"))
+    first_end = datetime.fromisoformat(markets[0]["end_date"].replace("Z", "+00:00")).astimezone(pacific_now.tzinfo)
     assert {call["text"] for call in facts} >= {"VOL", "HEAT", "ENDS", "$4.6M", f"{first_end:%d %b}".upper()}
     assert all(call["fill"] == market_palette(palette)["ink"] for call in facts)
     assert 58 + 360 < max(call["bbox"][3] for call in facts) <= 446
@@ -2594,3 +2596,33 @@ def test_a_launch_known_only_to_the_day_is_dated_without_a_clock_time():
     assert "SUN 19 JUL" in texts and "JUL 2026" in texts
     # No gap is printed to or from a launch without an exact time.
     assert not any(text.startswith("+") for text in texts)
+
+
+@pytest.mark.parametrize("end, shown", [
+    ("2028-01-31T04:59:00Z", "JAN 2028"), ("2027-01-01T05:00:00Z", "31 DEC"), ("2026-12-25T18:00:00Z", "25 DEC")])
+def test_a_market_ends_on_the_pages_own_day_and_a_far_one_says_its_year(end, shown):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    market = {**plugin._fixture_payload(NOW)["markets"][0], "end_date": end, "final": False}
+    draw = RecordingDraw()
+
+    plugin._draw_markets(draw, (LAUNCH_SPLIT_X, 58, 800, 448), [market], DAY_PALETTE, None,
+                         now=datetime(2026, 12, 22, 8, 33, tzinfo=ZoneInfo("America/Los_Angeles")))
+
+    # The row's value is drawn before its label.
+    texts = [call["text"] for call in draw.text_calls]
+    assert texts[texts.index("ENDS") - 1] == shown
+
+
+@pytest.mark.parametrize("league, name", [("DOTA 2", "DOTA"), ("COUNTER-STRIKE", "CS2"), ("VALORANT", "VAL"),
+                                          ("LEAGUE OF LEGENDS", "LOL")])
+def test_esports_leagues_go_by_their_short_names_or_their_icon_alone(monkeypatch, league, name):
+    plugin = OrbitalSignal({"id": PLUGIN_ID})
+    monkeypatch.setattr(plugin, "_market_mark", lambda *_args: Image.new("RGBA", (14, 14), (0, 40, 90, 255)))
+    width = (800 - LAUNCH_SPLIT_X - 24) / 3 - 8
+    for change in (0.0, 0.041, -0.345, 0.125, -1.0):
+        draw = RecordingDraw()
+        plugin._draw_league_tag(draw, {"category": "SPORT", "league": league, "league_mark": "m", "change_24h": change},
+                                600, width, 246, DAY_PALETTE, None, draw.image)
+        *label, move = [call["text"] for call in draw.text_calls]
+        assert label in ([name], []) and move == f"{change * 100:+.1f}%"
+        assert label or change not in (0.0, 0.041)

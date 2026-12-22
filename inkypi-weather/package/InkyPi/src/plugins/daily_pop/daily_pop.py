@@ -106,13 +106,15 @@ class DailyPop(BasePlugin):
         return data if isinstance(data, dict) else {}
 
     def _roll_history(self, history, name, result, rows_key):
-        """When a feed was just fetched, its last reading becomes the previous one."""
+        """When a feed was just fetched, its last reading becomes the previous one, unless that was
+        another chart (a stand-in, or the feed back from one): their ranks do not compare."""
         entry = dict(history.get(name) or {})
         data = result.get("data") or {}
         if result.get("state") == LIVE and data.get(rows_key) and data.get(rows_key) != entry.get("current"):
-            entry = {"previous": entry.get("current"), "previous_at": entry.get("current_at"),
-                     "current": data.get(rows_key), "current_at": result.get("fetched_at")}
-            history[name] = entry
+            fresh = {"current": data.get(rows_key), "current_at": result.get("fetched_at"), "chart": data.get("chart")}
+            if entry.get("chart") == fresh["chart"]:
+                fresh.update(previous=entry.get("current"), previous_at=entry.get("current_at"))
+            history[name] = fresh
             return True
         return False
 
