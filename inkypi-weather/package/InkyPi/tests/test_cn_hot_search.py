@@ -1012,3 +1012,24 @@ def test_the_most_read_card_draws_each_articles_five_day_reads(monkeypatch):
                     {"_inkypi_theme": {"mode": mode}}, NOW, {})
     assert [values for _box, values in drawn] == [[74, 54, 54, 53, 50097]] * 2
     assert all(box[2] - box[0] == render.TREND[0] for box, _values in drawn)
+
+
+def test_a_refresh_logs_what_each_source_took(monkeypatch, tmp_path, caplog):
+    from plugins.cn_hot_search import cn_hot_search as module
+    from runtime.refresh_contracts import TaskContext
+    import time
+
+    monkeypatch.setenv("CN_HOT_SEARCH_CACHE_DIR", str(tmp_path))
+    rows = {"rows": [{"rank": 1, "title": "话题", "heat": 1, "image": None}]}
+    monkeypatch.setattr(sources, "FETCHERS", {platform: (lambda ctx: rows) for platform in sources.PLATFORMS})
+    monkeypatch.setattr(sources, "fetch_baidu_boards", lambda ctx: {"boards": {}})
+    monkeypatch.setattr(sources, "EXTRA_FETCHERS", {"thepaper": lambda ctx: rows})
+    plugin = module.CnHotSearch({"id": "cn_hot_search"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 30)
+
+    with caplog.at_level("INFO"):
+        plugin._payload({}, NOW, allow_network=True, context=context)
+        plugin._payload({}, NOW, allow_network=False, context=context)
+
+    line, = [record.message for record in caplog.records if record.message.startswith("Source summary")]
+    assert "plugin=cn_hot_search" in line and "group=baidu elapsed_ms=" in line and "group=thepaper" in line

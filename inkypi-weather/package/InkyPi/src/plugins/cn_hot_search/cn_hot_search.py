@@ -183,6 +183,7 @@ class CnHotSearch(BasePlugin):
                                           timeout_seconds=12),
                                    now, allow_network=allow_network, context=context, force=force)
             extras[name] = (result.get("data") or {}).get("rows") or []
+        book.log_summary(PLUGIN_ID, context)
         return {**results, "lists": lists, "topics": sources.cross_topics(lists), "history": history,
                 "boards": (boards.get("data") or {}).get("boards") or {}, "extras": extras,
                 "provenance": combined_provenance(results.values())}
