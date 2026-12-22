@@ -27,7 +27,7 @@ from plugins.context_cache import write_context
 from plugins.box_office_top_movies.china_source import ChinaFetchBudget
 from plugins.box_office_top_movies.trakt_source import NORTH_AMERICA_LABELS, TraktClientIdMissing
 from .north_america_media import (
-    complete_posters, film_identity, find_tmdb_film, localized_title_followup, matches_tmdb, reuse_posters,
+    complete_posters, film_identity, find_tmdb_film, keep_weekend_facts, localized_title_followup, matches_tmdb, reuse_posters,
 )
 from runtime.refresh_contracts import TaskCancelled
 from utils.http_client import get_http_session
@@ -129,6 +129,7 @@ class ChinaBoxOfficeTopMovies(BoxOfficeTopMovies):
         if (cache.get("version") == STATE_VERSION and cache.get("source_label") in NORTH_AMERICA_LABELS
                 and cache.get("cache_key") == self._cache_key(settings, None, items_count, device_config)):
             reuse_posters(self, movies, cache.get("movies") or [])
+            keep_weekend_facts(movies, cache.get("movies") or [])
         with ChinaFetchBudget() as budget:
             self._complete_movie_posters(movies, settings, device_config, budget)
         return movies, label

@@ -141,8 +141,19 @@ def test_the_page_stays_up_and_reports_stale_while_north_america_is_unavailable(
     image = plugin.generate_image({**SETTINGS, "_inkypi_theme": canonical_theme("day")}, DummyDeviceConfig())
 
     assert read_source_provenance(image) is SourceProvenance.STALE_CACHE
-    assert image.info["inkypi_skip_cache"] is True
+    # The mainland half is live: the picture is kept and shown, and only the report stays stale.
+    assert "inkypi_skip_cache" not in image.info
     assert image.info["inkypi_media_total"] == 5
+
+
+@pytest.mark.parametrize("china, kept", [(SourceProvenance.LIVE, True), (SourceProvenance.FRESH_CACHE, True),
+                                         (SourceProvenance.STALE_CACHE, False), (SourceProvenance.LOCAL_FALLBACK, False)])
+def test_an_old_north_america_chart_does_not_hold_back_a_live_mainland_half(page, china, kept):
+    plugin, _america, _calls = page(china=snapshot(china_movies(), "中国电影票房", china),
+                                    america_result=snapshot(america_movies(), "The Numbers", SourceProvenance.STALE_CACHE))
+    image = plugin.generate_image({**SETTINGS, "_inkypi_theme": canonical_theme("day")}, DummyDeviceConfig())
+    assert ("inkypi_skip_cache" not in image.info) is kept
+    assert read_source_provenance(image) in {SourceProvenance.STALE_CACHE, SourceProvenance.LOCAL_FALLBACK}
 
 
 def test_cancellation_while_loading_north_america_is_not_hidden(page):

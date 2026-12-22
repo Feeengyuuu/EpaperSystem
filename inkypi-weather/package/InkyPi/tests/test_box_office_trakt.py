@@ -200,6 +200,22 @@ def test_cancelling_the_refresh_stops_it_and_leaves_the_saved_chart(frame):
     assert not frame.trakt.requests and frame.market._cache_path().read_bytes() == before
 
 
+def test_a_refused_key_is_named_on_the_page_until_another_one_works(frame, monkeypatch):
+    frame.save_the_numbers()
+    frame.trakt.answer = lambda: reply(b"", status=403)
+    kept, device = frame.read(), EnvDeviceConfig(KEYED)
+    assert frame.market._trakt_key_problem(device) == "refused"
+    drawn = _drawn_texts(monkeypatch)
+    two_markets.render_two_markets(frame.page, (800, 480), snapshot(china_movies(), "中国电影票房"), kept, {},
+                                   america_key="refused")
+    assert any(str(text).endswith("旧数据 北美 The Numbers 周末 12/11–13 · Trakt Client ID 未通过") for _xy, text in drawn)
+    # Another key is not the refused one, and the same one is cleared as soon as Trakt accepts it.
+    assert frame.market._trakt_key_problem(EnvDeviceConfig({"TRAKT_CLIENT_ID": "other"})) == ""
+    assert frame.market._trakt_key_problem(EnvDeviceConfig({})) == "missing"
+    frame.trakt.send(this_week())
+    assert frame.read().source_label == "Trakt" and frame.market._trakt_key_problem(device) == ""
+
+
 # --- no key ----------------------------------------------------------------------------------
 
 def test_without_a_key_the_numbers_chart_stays_with_its_weekend_and_nobody_is_asked(frame, caplog):
@@ -233,10 +249,11 @@ def test_removing_the_key_keeps_the_last_trakt_chart(frame):
 def test_a_frame_with_neither_key_nor_chart_says_what_is_missing(frame, monkeypatch):
     assert frame.read({}) is None
     drawn = _drawn_texts(monkeypatch)
-    for needs_key, text in ((True, "北美票房需要 Trakt Client ID"), (False, "北美数据暂不可用，稍后自动重试")):
+    for problem, text in (("missing", "北美票房需要 Trakt Client ID"), ("refused", "Trakt 没有接受已保存的 Client ID"),
+                          ("", "北美数据暂不可用，稍后自动重试")):
         drawn.clear()
         two_markets.render_two_markets(frame.page, (800, 480), snapshot(china_movies(), "中国电影票房"), None,
-                                       {}, america_needs_key=needs_key)
+                                       {}, america_key=problem)
         assert text in [value for _xy, value in drawn]
 
 
@@ -298,6 +315,30 @@ def test_monday_keeps_last_weeks_date_until_the_chart_changes(frame):
     assert [entry["weekend"] for entry in kept] == ["2026-12-11", "2026-12-18"]
 
 
+@pytest.mark.parametrize("changed", [datetime(2026, 12, 20, 17, 0, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 21, 4, 0, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 21, 14, 0, tzinfo=timezone.utc)])
+def test_a_chart_that_changes_on_sunday_already_is_dated_by_its_own_weekend(frame, changed):
+    """Read every six hours, as the frame does, over the change and the one a week later."""
+    seen = {}
+    now = datetime(2026, 12, 15, 14, 30, tzinfo=timezone.utc)
+    while now < changed + timedelta(days=9):
+        frame.clock[0] = now
+        following = [{**row, "revenue": row["revenue"] // 2} for row in this_week()]
+        frame.trakt.send(last_week() if now < changed else this_week() if now < changed + WEEK else following)
+        chart = frame.read()
+        seen[now] = (two_markets.chart_weekend(chart), chart.movies[2].extra.get("weekly_change"))
+        now += timedelta(hours=6)
+    settled = {moment: value for moment, value in seen.items() if moment.astimezone(trakt_source.EASTERN).weekday() != 6}
+    assert set(value for moment, value in settled.items() if moment < changed) <= {("12/11–13", None)}
+    assert set(value for moment, value in settled.items() if changed <= moment < changed + timedelta(days=5)) == {
+        ("12/18–20", "-55%")}
+    assert set(value for moment, value in settled.items() if moment >= changed + WEEK) == {("12/25–27", "-50%")}
+    # On the Sunday itself the changed chart claims no weekend.
+    assert set(value for moment, value in seen.items() if moment not in settled) <= {
+        ("12/11–13", None), ("12/18–20", "-55%"), ("", None)}
+
+
 def test_a_late_update_keeps_the_earlier_date_all_week(frame):
     frame.clock[0] = TUESDAY - WEEK
     frame.trakt.send(last_week())
@@ -356,13 +397,42 @@ def test_absent_null_and_zero_fields_are_left_out(tmp_path):
     empty = item("Empty", 8, 0, "", year=0, runtime=0, rating=0, votes=0, genres=None, certification=None,
                  ids={"trakt": 9, "slug": None, "tmdb": None, "imdb": ""})
     unusable = [None, {"revenue": 5}, {"revenue": 5, "movie": {"title": "No ids"}}, {"revenue": 5, "movie": {"title": ""}}]
-    films = trakt_source.read_films([unusable[0], bare, *unusable[1:], empty])
-    assert [(film["rank"], film["title"], film["gross"]) for film in films] == [(2, "Bare", 1_000), (6, "Empty", None)]
+    films = trakt_source.read_films([bare, *unusable, empty])
+    assert [(film["rank"], film["title"], film["gross"]) for film in films] == [(1, "Bare", 1_000), (6, "Empty", None)]
     facts = trakt_source.chart_facts(films, trakt_source.WeekendHistory(tmp_path / "h.json", TUESDAY), TUESDAY)
     movies = [BoxOfficeMovie(**row) for row in facts]
     assert [(m.weekend_gross, m.weeks, m.release_year, m.tmdb_id) for m in movies] == [("$1,000", "", "", None), ("", "", "", None)]
     assert set(movies[1].extra) == {"source", "trakt_id", "chart_weekend"}
     assert two_markets.hero_details("america", movies[1]) == []
+
+
+def test_a_film_without_a_gross_leaves_no_row_and_the_others_keep_their_places(frame):
+    payload = this_week()
+    payload[2]["revenue"] = None
+    frame.trakt.send(payload)
+    chart = frame.read()
+    assert [movie.rank for movie in chart.movies] == [1, 2, 4, 5, 6] and all(movie.weekend_gross for movie in chart.movies)
+    assert not any("top10_share" in movie.extra for movie in chart.movies)
+    assert len(json.loads(frame.history.read_text(encoding="utf-8"))["weekends"][0]["films"]) == 10
+
+
+@pytest.mark.parametrize("leader", [{"revenue": None}, {"movie": {"title": "No ids"}}, {"movie": None}])
+def test_a_chart_without_its_leader_keeps_the_saved_one(frame, leader):
+    frame.save_the_numbers()
+    frame.trakt.send([{**this_week()[0], **leader}, *this_week()[1:]])
+    assert frame.read().source_label == "The Numbers"
+
+
+@pytest.mark.parametrize("country, released, days, new", [
+    ("jp", "2026-11-13", "", False), ("gb", "2026-10-30", "", False), (None, "2026-11-13", "", False),
+    ("jp", "2026-12-18", "3", True), ("us", "2026-11-13", "38", False)])
+def test_a_foreign_films_home_release_is_not_taken_for_its_us_run(frame, monkeypatch, country, released, days, new):
+    payload = this_week()
+    payload[1]["movie"].update(country=country, released=released)
+    america, texts = _america_page(frame, monkeypatch, [(TUESDAY, payload)])
+    assert america.movies[1].weeks == days and (america.movies[1].extra.get("previous_rank") == "new") is new
+    if not days:
+        assert f"首映 {int(released[5:7])}/{int(released[8:])}" in texts
 
 
 @pytest.mark.parametrize("released, days", [("2026-12-20", "1"), ("2026-12-18", "3"), ("2026-12-21", ""), ("1995-11-22", ""),
@@ -441,6 +511,31 @@ def test_trakts_first_chart_takes_over_the_posters_of_the_numbers_films_with_the
     assert not other.poster_path and not other.localized_title
 
 
+def test_trakts_first_chart_keeps_the_places_and_changes_the_numbers_gave_for_the_same_weekend(frame):
+    def numbers(title, tmdb, slug, weekend="2026-12-18", **extra):
+        return BoxOfficeMovie(rank=3, title=title, tmdb_id=tmdb, weeks="31", release_year="2026",
+                              chart_url=f"https://www.the-numbers.com/movie/{slug}-(2026)",
+                              extra={"chart_weekend": weekend, **extra}).to_dict()
+
+    def save(weekend):
+        frame.save_the_numbers()
+        frame.market._write_cache({**frame.market._read_cache(), "movies": [
+            numbers("The Hunger Games: Sunrise on the Reaping", 1300968, "Hunger-Games-The-Sunrise-on-the-Reaping", weekend,
+                    previous_rank=2, weekly_change="-55%"),
+            numbers("Focker In-Law", None, "Focker-In-Law", weekend, previous_rank=3, weekly_change="-45%"),
+            numbers("Dune: Part Three", 1, "Dune-Part-Three", weekend, previous_rank=7, weekly_change="+9%")]})
+
+    save("2026-12-11")
+    assert [movie.extra.get("weekly_change") for movie in frame.read().movies] == [None] * 5
+    frame.history.unlink()
+    save("2026-12-18")
+    for _reading in range(2):
+        chart = frame.read(forceRefresh=True)
+        assert chart.source_label == "Trakt"
+        assert [(movie.extra.get("previous_rank"), movie.extra.get("weekly_change")) for movie in chart.movies] == [
+            ("new", None), ("new", None), (2, "-55%"), (None, None), (3, "-45%")]
+
+
 # --- the page ----------------------------------------------------------------------------------
 
 def _america_page(frame, monkeypatch, weeks, mode="day"):
@@ -465,6 +560,25 @@ def test_the_column_shows_what_trakt_gives_and_leaves_no_dash_for_what_it_does_n
     assert [label for _icon, label, _value in hero] == ["上映", "上周", "占前十", "分级", "评分", "片长"]
     settled = two_markets.hero_details("america", america.movies[2])
     assert [label for _icon, label, _value in settled] == ["上映", "上周", "环比", "占前十", "分级", "评分"]
+
+
+def test_a_row_without_a_date_or_days_shows_the_films_release(frame, monkeypatch):
+    _chart, texts = _america_page(frame, monkeypatch, [(datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc), this_week())])
+    assert {"首映 12/18", "首映 11/20", "首映 12/11", "首映 11/25"} <= set(texts)
+    bare = film(extra={"source": "trakt", "rating": "7.1", "certification": "R"})
+    assert two_markets._trakt_row_fact(bare) == "评分 7.1"
+    bare.extra = {"source": "trakt"}
+    assert two_markets._trakt_row_fact(bare) == ""
+
+
+@pytest.mark.parametrize("before, shown", [(91_000_000 / 10.9, "环比 +990%"), (91_000_000 / 13.55, "环比 ×14"),
+                                           (91_000_000 / 142.58, "环比 ×143")])
+def test_a_huge_weekly_change_stays_clear_of_the_bar(frame, monkeypatch, before, shown):
+    older = [*last_week()[:9], item("Dune: Part Three", 1170608, round(before), "2026-12-01")]
+    _chart, texts = _america_page(frame, monkeypatch, [(TUESDAY - WEEK, older), (TUESDAY, this_week())])
+    assert shown in texts
+    page = two_markets._Page(frame.page, (800, 480), {})
+    assert page.draw.textlength(shown, font=page.font(10, bold=False)) <= 57
 
 
 def test_the_facts_fill_whole_rows_when_a_film_lacks_some():

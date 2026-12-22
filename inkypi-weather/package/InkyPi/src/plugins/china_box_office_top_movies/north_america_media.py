@@ -122,7 +122,7 @@ def matches_tmdb(movie, item):
     identity = film_identity(movie)
     if not identity or not identity[2] or str(item.get("release_date") or "")[:4] != identity[2]:
         return False
-    titles = slug_title_keys(identity[1]) if _from_the_numbers(movie) else {title_key(identity[1])} - {""}
+    titles = _title_keys(movie)
     return bool(titles & {
         title_key(item.get("title")), title_key(item.get("original_title")),
     })
@@ -315,6 +315,32 @@ def reuse_posters(plugin, movies, previous):
         for name in ("poster_source", "poster_market", "poster_language", LOCALIZED_TITLE_CHECK):
             if name in (old.extra or {}):
                 movie.extra[name] = old.extra[name]
+
+
+def _title_keys(movie):
+    identity = film_identity(movie)
+    if not identity:
+        return set()
+    return (slug_title_keys(identity[1]) if _from_the_numbers(movie) else {title_key(identity[1])}) - {""}
+
+
+def keep_weekend_facts(movies, previous):
+    """Carry last week's place, the change on it and the days in release from the saved chart of the
+    same weekend to a film whose new chart does not say them: the first chart from Trakt after one
+    saved from The Numbers, and later readings of it."""
+    saved = [BoxOfficeMovie.from_dict(row) for row in previous if isinstance(row, dict)]
+    for movie in movies:
+        weekend = (movie.extra or {}).get("chart_weekend")
+        same = [old for old in saved if weekend and (old.extra or {}).get("chart_weekend") == weekend and (
+            old.tmdb_id == movie.tmdb_id if old.tmdb_id and movie.tmdb_id else _title_keys(old) & _title_keys(movie))]
+        if len(same) != 1:
+            continue
+        old = same[0]
+        if not isinstance(movie.extra.get("previous_rank"), int) and old.extra.get("previous_rank"):
+            movie.extra["previous_rank"] = old.extra["previous_rank"]
+        if not movie.extra.get("weekly_change") and old.extra.get("weekly_change"):
+            movie.extra["weekly_change"] = old.extra["weekly_change"]
+        movie.weeks = movie.weeks or old.weeks
 
 
 def _official_fallback(plugin, movie, budget):

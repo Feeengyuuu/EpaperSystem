@@ -76,6 +76,10 @@ class TraktClientIdMissing(TraktError):
                          "the saved chart stays")
 
 
+class TraktClientIdRefused(TraktError):
+    """Trakt does not accept the stored Client ID; asking again with the same one cannot help."""
+
+
 class TraktRateLimited(TraktError):
     def __init__(self, wait):
         super().__init__("Trakt asked to wait before the next request")
@@ -86,7 +90,7 @@ def fetch_chart(client_id, now):
     """The chart as Trakt sends it (a list). One request, bounded in time and size; the key goes in
     its header only, and a redirect is not followed so it reaches no other host."""
     if not re.fullmatch(r"[\x21-\x7e]{1,200}", str(client_id or "")):
-        raise TraktError(f"the stored {CLIENT_ID_KEY} is not a Client ID")
+        raise TraktClientIdRefused(f"the stored {CLIENT_ID_KEY} is not a Client ID")
     parent = task_context_or_default(FETCH_SECONDS)
     context = TaskContext(parent.cancel_event, min(parent.deadline_monotonic, parent.clock() + FETCH_SECONDS),
                           parent.clock)
@@ -110,7 +114,7 @@ def fetch_chart(client_id, now):
         if error.status == 429:
             raise TraktRateLimited(retry_wait(retry_after[-1] if retry_after else None, now)) from error
         if error.status in (401, 403):
-            raise TraktError(f"Trakt refused the stored {CLIENT_ID_KEY} (HTTP {error.status})") from error
+            raise TraktClientIdRefused(f"Trakt refused the stored {CLIENT_ID_KEY} (HTTP {error.status})") from error
         raise TraktError(f"Trakt answered HTTP {error.status}") from error
 
 
@@ -141,7 +145,7 @@ def _released(value):
 
 def read_films(payload):
     """The chart's films as plain facts, in its order. A row without a title or without any id is
-    left out and the others keep their places."""
+    left out and the others keep their places; without a leader and its gross there is no chart."""
     films, seen = [], set()
     for rank, row in enumerate(payload if isinstance(payload, list) else [], start=1):
         movie = row.get("movie") if isinstance(row, dict) else None
@@ -160,6 +164,7 @@ def read_films(payload):
         certification = str(movie.get("certification") or "").strip().upper()
         films.append({
             "rank": rank, "title": title, "gross": _whole(row.get("revenue")), "trakt": trakt, "tmdb": tmdb,
+            "country": str(movie.get("country") or "").strip().lower(),
             "slug": slug if re.fullmatch(r"[a-z0-9-]{1,200}", slug) else "",
             "year": _whole(movie.get("year"), 1880, 2200), "released": _released(movie.get("released")),
             "runtime": _whole(movie.get("runtime"), 30, 400),
@@ -167,8 +172,8 @@ def read_films(payload):
             "certification": certification if certification in CERTIFICATIONS else "",
             "rating": f"{rating:.1f}" if rated else "",
         })
-    if not any(film["gross"] for film in films):
-        raise TraktError("Trakt's answer held no weekend grosses")
+    if not films or films[0]["rank"] != 1 or not films[0]["gross"]:
+        raise TraktError("Trakt's answer held no leading film with its weekend gross")
     return films
 
 
@@ -199,14 +204,16 @@ def _same_chart(films, kept):
 def chart_weekend(films, history, now):
     """The Friday of the weekend this chart is for, or None when that cannot be told.
 
-    Trakt replaces the chart during Monday. A chart that is still the kept one is for the kept
-    weekend. A different chart is for the last finished weekend, except on a Monday without the
-    weekend before it at hand: it may then still be last week's."""
+    Trakt replaces the chart around Monday morning, at an hour it does not name. A chart that is
+    still the kept one is for the kept weekend. A different chart is for the last finished weekend,
+    except on a Sunday (it may already be for the weekend that is ending) and on a Monday without
+    the weekend before it at hand (it may still be last week's)."""
     latest = last_finished_weekend(now)
     kept, kept_films = history.newest()
-    if kept is not None and kept < latest and _same_chart(films, kept_films):
+    if kept is not None and _same_chart(films, kept_films):
         return kept
-    if now.astimezone(EASTERN).weekday() == 0 and (kept is None or kept < latest - WEEK):
+    weekday = now.astimezone(EASTERN).weekday()
+    if weekday == 6 or weekday == 0 and (kept is None or kept < latest - WEEK):
         return None
     return latest
 
@@ -271,6 +278,11 @@ class WeekendHistory:
             logger.warning("The weekend chart could not be kept for next week (%s)", type(error).__name__)
 
 
+def _opened_with(film, friday):
+    """Whether the film's release falls on this weekend's own opening."""
+    return film["released"] is not None and -OPENING_LEAD_DAYS <= (film["released"] - friday).days <= 2
+
+
 def _movement(film, friday, history):
     """Last week's rank and the change on last week's gross, from the chart of the weekend just
     before; "new" for a film whose own release date falls on this weekend."""
@@ -280,10 +292,7 @@ def _movement(film, friday, history):
         if film["gross"] and _whole(before.get("gross")):
             movement["weekly_change"] = f"{round((film['gross'] / before['gross'] - 1) * 100):+,d}%"
         return movement
-    released = film["released"]
-    if released and -OPENING_LEAD_DAYS <= (released - friday).days <= 2:
-        return {"previous_rank": "new"}
-    return {}
+    return {"previous_rank": "new"} if _opened_with(film, friday) else {}
 
 
 def chart_facts(films, history, now):
@@ -309,7 +318,9 @@ def chart_facts(films, history, now):
         if friday is not None:
             extra["chart_weekend"] = friday.isoformat()
             extra.update(_movement(film, friday, history))
-            if film["released"]:
+            # ``released`` is the date in the film's own country: a foreign film's run in the U.S. is
+            # known only when it opened there on the same weekend.
+            if film["released"] and (film["country"] == "us" or _opened_with(film, friday)):
                 run = (friday + timedelta(days=3) - film["released"]).days
                 days = str(run) if 1 <= run <= LONGEST_RUN_DAYS else ""
         rows.append({

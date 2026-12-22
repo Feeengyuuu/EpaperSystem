@@ -209,6 +209,8 @@ class _TableParser(HTMLParser):
 class BoxOfficeTopMovies(BasePlugin):
     # The device configuration of the chart being loaded: where its source finds the stored keys.
     _device_config_for_source = None
+    # The Client ID Trakt last refused, in memory only, so the page can say so while it is stored.
+    _refused_client_id = ""
 
     def _supports_movie_media_repair(self, settings):
         return str((settings or {}).get("sourceMode") or "").strip().lower() == "official_china"
@@ -373,11 +375,21 @@ class BoxOfficeTopMovies(BasePlugin):
         if not available:
             return self._no_chart_image(dimensions)
         image = two_markets.render_two_markets(self, dimensions, china, america, settings,
-                                               america_needs_key=not self._trakt_client_id(device_config))
+                                               america_key=north_america._trakt_key_problem(device_config))
         provenance = two_markets.combined_provenance(china, america)
         ready = sum(market.media_ready for market in available)
         total = sum(len(market.movies) for market in available)
-        return self._finish_image(image, provenance, ready, total)
+        image = self._finish_image(image, provenance, ready, total)
+        if china is not None and china.provenance in {SourceProvenance.LIVE, SourceProvenance.FRESH_CACHE}:
+            # The page still reports the older North America chart and is refreshed sooner for it,
+            # but the picture is kept: the mainland half is live and must not wait for the other.
+            image.info.pop("inkypi_skip_cache", None)
+        return image
+
+    def _trakt_key_problem(self, device_config):
+        """"missing" or "refused" when the stored Trakt Client ID is why there is no new chart, else ""."""
+        client_id = self._trakt_client_id(device_config)
+        return "missing" if not client_id else "refused" if client_id == self._refused_client_id else ""
 
     @staticmethod
     def _companion_snapshot(market, settings, device_config, dimensions):
@@ -962,8 +974,14 @@ class BoxOfficeTopMovies(BasePlugin):
         except trakt_source.TraktRateLimited as error:
             history.wait(error.wait)
             raise
+        except trakt_source.TraktClientIdRefused:
+            self._refused_client_id = client_id
+            raise
+        self._refused_client_id = ""
         films = trakt_source.read_films(payload)
-        return [BoxOfficeMovie(**facts) for facts in trakt_source.chart_facts(films, history, now)]
+        # A film without a gross stays in the kept weekend but has nothing to show on the page.
+        return [BoxOfficeMovie(**facts) for facts in trakt_source.chart_facts(films, history, now)
+                if facts["weekend_gross"]]
 
     def _fetch_text(self, url):
         response = (ACTIVE_BUDGET.get() or get_http_session()).get(url, timeout=20, headers=REQUEST_HEADERS)

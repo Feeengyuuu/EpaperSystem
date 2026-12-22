@@ -45,8 +45,9 @@ SOURCE_LOGOS = {"中国电影票房": ("zgdypw", 13, "中国电影票房"), "猫
                 "猫眼": ("maoyan", 15, ""), "Trakt": ("trakt", 11, ""),
                 "The Numbers": ("the_numbers", 11, ""), "TMDb": ("tmdb", 10, "")}
 SOURCE_LOGO_GAP = "  "
-# Trakt asks for clear space around its logo as wide as its "T" is tall; the space beside it adds the rest.
-SOURCE_LOGO_MARGIN = {"trakt": 6}
+# Trakt asks for clear space around its logo as wide as its "T" is tall: kept at its sides, the
+# footer being too low for it above and below.
+SOURCE_LOGO_MARGIN = {"trakt": 9}
 
 # Worst first: the page is as fresh as its staler column.
 _PROVENANCE_ORDER = (
@@ -384,9 +385,9 @@ class _Page:
                                   {"outline": self.colors["rule"], "paper": self.colors["text"]})
 
 
-def render_two_markets(plugin, dimensions, china, america, settings, *, america_needs_key=False):
+def render_two_markets(plugin, dimensions, china, america, settings, *, america_key=""):
     page = _Page(plugin, dimensions, settings)
-    page.america_needs_key = america_needs_key
+    page.america_key = america_key
     _draw_header(page, china, america)
     _draw_column(page, 8, 394, "china", china)
     _draw_column(page, 406, 792, "america", america)
@@ -411,7 +412,7 @@ def _draw_header(page, china, america):
         used += page.text((54 + used + 8, 2), "双城榜", 28, colors["china"]["accent"]) + 8
         title_end = 54 + used
     paste_icon(page.canvas, "camera", page.x(770), page.y(6), page.y(30), colors["camera"], max_width=page.x(26))
-    page.text_right(762, 13, _header_meta(page.plugin, china, america), 11, colors["text"])
+    page.text_right(762, 13, _header_meta(page.plugin, china, america, page.america_key), 11, colors["text"])
     page.draw.line((page.x(title_end + 16), page.y(34), page.x(762), page.y(34)), fill=colors["rule"], width=1)
 
 
@@ -423,7 +424,7 @@ def _china_time(plugin, china):
     return (source_time or china.generated_at).astimezone(SHANGHAI)
 
 
-def _header_meta(plugin, china, america):
+def _header_meta(plugin, china, america, america_key=""):
     parts = []
     if china is not None:
         china_when = f"北京时间 {_china_time(plugin, china):%m/%d %H:%M}"
@@ -433,6 +434,8 @@ def _header_meta(plugin, china, america):
         weekend = chart_weekend(america)
         when = f"周末 {weekend}" if weekend else f"{america.generated_at:%m/%d}"
         parts.append(f"{'旧数据 ' if america.stale else ''}北美 {america.source_label} {when}")
+        if america_key == "refused":
+            parts.append("Trakt Client ID 未通过")
     return " · ".join(parts)
 
 
@@ -444,9 +447,12 @@ def _draw_column(page, left, right, market, snapshot):
     _draw_banner(page, left, right, market, snapshot)
     box = (page.x(left) + 2, page.y(81), page.x(right) - 2, page.y(456) - 2)
     paint_doodles(page.canvas, box, DOODLES[market], roles["accent"], radius=page.x(6), offset=box[:2])
-    if (snapshot is None or not snapshot.movies) and market == "america" and page.america_needs_key:
-        page.text((left + 24, 230), "北美票房需要 Trakt Client ID", 14, colors["text"])
-        page.text((left + 24, 254), "在设置网页的 API Keys 里填入后显示", 12, colors["text"], bold=False)
+    if (snapshot is None or not snapshot.movies) and market == "america" and page.america_key:
+        missing = page.america_key == "missing"
+        page.text((left + 24, 230), "北美票房需要 Trakt Client ID" if missing else "Trakt 没有接受已保存的 Client ID",
+                  14, colors["text"])
+        page.text((left + 24, 254), "在设置网页的 API Keys 里填入后显示" if missing else "请在设置网页的 API Keys 里检查",
+                  12, colors["text"], bold=False)
         return
     if snapshot is None or not snapshot.movies:
         name = "内地" if market == "china" else "北美"
@@ -663,12 +669,28 @@ def _draw_row(page, left, right, market, movie, top, scale, *, first):
     total = movie.total_gross if market == "china" else compact_money(movie.total_gross)
     seat = rate_text((movie.extra or {}).get("seat_rate")) if market == "china" else ""
     change = weekly_change(movie) if market == "america" else ""
-    below = f"上座 {seat}" if seat else f"环比 {change}" if change else ""
-    beside = f"累计 {total}" if total else f"上映 {movie.weeks}天" if is_trakt_film(movie) and movie.weeks else ""
+    below = f"上座 {seat}" if seat else _row_change(page, change, right - 10 - (metric_x + 84)) if change else ""
+    beside = f"累计 {total}" if total else _trakt_row_fact(movie) if is_trakt_film(movie) else ""
     if beside:
         page.text_right(right - 10, top + (8 if below else 17), beside, 10, colors["text"], bold=False)
     if below:
         page.text_right(right - 10, top + (25 if beside else 17), below, 10, colors["text"], bold=False)
+
+
+def _row_change(page, change, room):
+    """The weekly change beside a row's bar; one too wide for it is told as a multiple of last week."""
+    text = f"环比 {change}"
+    if page.draw.textlength(text, font=page.font(10, bold=False)) / page.sx <= room - 3:
+        return text
+    return f"环比 ×{1 + float(change.strip('+%').replace(',', '')) / 100:,.0f}"
+
+
+def _trakt_row_fact(movie):
+    """The one fact beside a Trakt row's bar: its days in release, else what is known of the film."""
+    if movie.weeks:
+        return f"上映 {movie.weeks}天"
+    facts = {label: value for _icon, label, value in trakt_facts(movie)}
+    return next((f"{label} {facts[label]}" for label in ("首映", "评分", "分级") if facts.get(label)), "")
 
 
 def _draw_footer(page, china, america):
