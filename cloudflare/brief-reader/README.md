@@ -88,6 +88,70 @@ storage bounded. Replay nonces are retained only beyond the valid signature
 window and indexed by timestamp so routine cleanup does not scan the full
 ledger on every publication request.
 
+## Panel heartbeat and alerts
+
+An e-paper panel keeps its last picture without power, so a dead frame looks
+normal. The Worker therefore watches how long ago the panel took a page.
+
+- **Signal.** Every display commit (about every 5 minutes) wakes the watcher,
+  which runs the sidecar. After the publication attempt the sidecar reads the
+  display manifest's commit time (`Last-Modified` of a loopback
+  `HEAD /api/current_image`) and sends a signed `PUT /api/v1/heartbeat` with
+  `{"schemaVersion":1,"panelCommittedAt":"...Z","portalCurrent":true}`. It is
+  sent for an unchanged playlist and after a refused publication as well
+  (`portalCurrent` is then `false`). A commit happens only after the panel
+  accepted the page, or when the panel already shows exactly those pixels.
+- **Older publisher.** Without a heartbeat in the last 10 minutes an accepted
+  edition counts as progress. That is less exact: an unchanged playlist
+  publishes nothing, so update the sidecar as well.
+- **Alert.** A cron trigger runs every 5 minutes. With no progress for 20
+  minutes it sends one message, and one more after the panel is back. A cron
+  run therefore reports an outage 20-25 minutes after the last page. State is
+  kept in the Durable Object, so restarts and deployments do not repeat a
+  message. A refused or timed-out send is tried at most 5 times, 5 minutes
+  apart (a timeout after the service already accepted the message can deliver
+  it twice). The texts are short Chinese sentences with a duration only, never
+  page names or contents.
+- **Reader.** The dock shows "最后更新 N 分钟前", and after 20 minutes a notice
+  over the picture says that it is old. The time is the older of the panel's
+  last page and the last confirmed publication.
+
+### Setting up a channel (owner)
+
+Alerts are off until a channel is set; without one the Worker logs that once
+and sends nothing. Set either channel or both. Values are Worker secrets: type
+them at the prompt, never on the command line, in a file or in a chat.
+
+Telegram:
+
+1. In Telegram open `@BotFather`, send `/newbot` and keep the token it gives.
+2. Open the new bot's chat and send it any message (a bot cannot write first).
+3. Find your numeric chat id: open
+   `https://api.telegram.org/bot<token>/getUpdates` in a private browser window
+   and read `message.chat.id`.
+4. From this folder:
+
+   ```powershell
+   npx wrangler secret put TELEGRAM_BOT_TOKEN
+   npx wrangler secret put TELEGRAM_CHAT_ID
+   ```
+
+ntfy (phone app, no account):
+
+1. Install the ntfy app and subscribe to a long random topic name. Anyone who
+   knows the name can read and write that topic.
+2. From this folder run `npx wrangler secret put NTFY_TOPIC_URL` and enter
+   `https://ntfy.sh/<topic>`. Only `ntfy.sh` is accepted. Anonymous ntfy.sh use
+   is rate limited per IP address and Workers share theirs, so prefer Telegram
+   if messages go missing.
+
+Then publish the Worker (`npx wrangler deploy`) **before** switching the
+device's `current` publisher release. An older Worker answers a heartbeat with
+404, which the new sidecar only notes on stderr. `npx wrangler secret list`
+shows which names are set; `npx wrangler secret delete <NAME>` turns a channel
+off. To test the whole path, stop `inkypi.service` for 25 minutes and start it
+again: one alert and one recovery message should arrive.
+
 ## Validation
 
 ```powershell
@@ -107,8 +171,8 @@ bundle and reads its signing key from `EPAPER_PUBLISH_KEY`. The key is not a
 CLI argument and must never be committed or logged.
 
 `sync_device_portal.py` is the Raspberry Pi sidecar. It accepts only the
-loopback `/playlist` page and same-origin `/plugin_instance_image/...` GET
-routes, validates a complete active playlist, reserves a monotonic generation,
+loopback `/playlist` page, same-origin `/plugin_instance_image/...` GET routes
+and a `HEAD /api/current_image` for the heartbeat, validates a complete active playlist, reserves a monotonic generation,
 and publishes only after all PNG files pass the full 800×480 validation.
 
 ## Installed device layout
