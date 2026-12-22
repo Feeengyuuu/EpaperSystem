@@ -536,6 +536,42 @@ def test_openweather_astronomy_and_visible_metrics_are_identical(
     }
 
 
+@pytest.mark.parametrize("provider", ["OpenWeatherMap", "OpenMeteo"])
+def test_the_shared_context_names_the_coming_days_sunrise_and_sunset(monkeypatch, provider):
+    from plugins.weather.isolated_refresh import _context_handoff
+
+    plugin = _plugin()
+    if provider == "OpenMeteo":
+        payload = _openmeteo_payload()
+        payload["daily"]["sunrise"] += [f"2026-07-{day}T04:36" for day in range(13, 19)]
+        payload["daily"]["sunset"] += [f"2026-07-{day}T18:57" for day in range(13, 19)]
+        _install_openmeteo(plugin, payload)
+        noon, expected = datetime(2026, 7, 12, 3, 0, tzinfo=timezone.utc), "2026-07-13T04:36:00+09:00"
+    else:
+        payload = _openweather_payload()
+        first = payload["daily"][0]
+        # A polar day in between has neither.
+        payload["daily"] += [
+            {**first, **{key: first[key] + 86400 * offset for key in ("dt", "sunrise", "sunset")}}
+            if offset != 2 else {key: value for key, value in first.items() if key not in ("sunrise", "sunset")}
+            for offset in range(1, 7)]
+        _install_openweather(plugin, payload)
+        noon, expected = datetime(2026, 7, 12, 19, 0, tzinfo=timezone.utc), "2026-07-13T05:56:00-07:00"
+    _fixed_now(plugin, noon)
+    _capture_render(plugin)
+    published = {}
+    monkeypatch.setattr(
+        weather_module, "write_context", lambda _plugin_id, context, **_kwargs: published.update(context) or True)
+
+    plugin.generate_image(_settings(provider), FakeDeviceConfig())
+
+    days = published["astronomy_next"]
+    assert days[0]["sunrise"] == expected and days[0]["date"] == "2026-07-13"
+    assert len(days) == (3 if provider == "OpenMeteo" else 2)
+    # The isolated worker's hand-off lets them through.
+    assert _context_handoff(published) == published
+
+
 def test_openweather_stale_cache_keeps_original_age_and_omits_astronomy(
     monkeypatch,
     tmp_path,
