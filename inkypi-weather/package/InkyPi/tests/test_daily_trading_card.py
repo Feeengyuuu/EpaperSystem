@@ -192,3 +192,48 @@ def test_live_data_and_matching_face_cached_without_redraw_requests(tmp_path, mo
         assert read_source_provenance(cached) == "fresh_cache"
         assert cached.getpixel((120, 240)) == (0, 255, 0)
     assert not calls
+
+@pytest.mark.parametrize("night", [False, True])
+def test_card_rules_in_chinese_keep_original_face_costs_damage_and_weakness(monkeypatch, night):
+    from plugins.daily_trading_card import render as page
+
+    row = {**sample(), "retreat": 2, "weaknesses": [{"type": "Water", "value": "×2"}],
+           "attacks": [{"name": "Brave Wing", "effect": "If this Pokémon has any damage counters on it...",
+                        "cost": ["Fire"], "damage": "60+"},
+                       {"name": "Explosive Vortex", "effect": "Discard 3 Energy from this Pokémon.",
+                        "cost": ["Fire"] * 4, "damage": 330}]}
+    marks, texts = [], []
+    text, energy = page.PageCanvas.text, page._energy
+
+    def record(canvas, xy, value, *args, **kwargs):
+        texts.append(str(value))
+        return text(canvas, xy, value, *args, **kwargs)
+
+    def symbol(canvas, x, y, kind):
+        marks.append(kind)
+        return energy(canvas, x, y, kind)
+
+    monkeypatch.setattr(page.PageCanvas, "text", record)
+    monkeypatch.setattr(page, "_energy", symbol)
+    with Image.new("RGB", (300, 420), "lime") as face, render(row, face, None, night) as img:
+        assert img.getpixel((150, 250)) == (0, 255, 0)
+    assert {"无畏之翼", "爆焰旋涡", "60+", "330"} <= set(texts)
+    assert marks.count("Fire") == 6 and marks.count("Water") == 1
+    assert "伤害指示物" in "".join(texts) and "100点伤害" in "".join(texts) and "3个能量" in "".join(texts)
+    assert "Brave Wing" not in texts and "Discard" not in "".join(texts)
+    assert row["attacks"][0]["name"] == "Brave Wing"
+
+
+def test_printed_card_lookup_is_complete_and_keeps_unknown_moves_intact():
+    from plugins.daily_trading_card.rules_zh import _REPRINTS, _RULES, localized_move
+
+    expected = {f"sv03.5-{n:03}" for n in (*range(1, 152), *feed.FEATURED)} | {f"swsh7-{n}" for n in feed.SKIES}
+    assert set(_RULES) | set(_REPRINTS) == expected
+    assert set(_REPRINTS.values()) <= set(_RULES)
+    for printing in expected:
+        for move, (cn, note) in _RULES[_REPRINTS.get(printing, printing)].items():
+            assert cn and any("一" <= char <= "鿿" for char in cn)
+            assert localized_move(printing, {"name": move}) == (cn, note)
+    unknown = {"name": "Brave Wing", "effect": "A different printing."}
+    assert localized_move("other-199", unknown) == ("Brave Wing", unknown["effect"])
+    assert localized_move("sv03.5-199", {"name": "New", "effect": "Other"}) == ("New", "Other")

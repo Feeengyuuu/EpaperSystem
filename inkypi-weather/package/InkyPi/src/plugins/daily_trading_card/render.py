@@ -9,16 +9,17 @@ from utils.page_canvas import PageCanvas
 from utils.local_wordmark import load_source_logo
 from utils.safe_image import safe_image_view
 
+from .energy import draw_energy as _energy
+from .rules_zh import localized_move
+
 ASSETS = Path(__file__).parent / "assets"
 
 DAY = {"paper": "#fff9e8", "ink": "#152237", "rule": "#9d926d", "red": "#bc2129", "bar": "#172940",
        "panel": "#fffef7", "hint": "#385164", "dots": "#f6dba6", "gold": "#ffcc38", "ribbon": "#f4dfac"}
 NIGHT = {"paper": "#0e151d", "ink": "#fff9df", "rule": "#647487", "red": "#ff7968", "bar": "#213e55",
          "panel": "#172839", "hint": "#c9dce8", "dots": "#3a3936", "gold": "#ffd740", "ribbon": "#3d3432"}
-TYPES = {"Fire": ("火", "#ed4621"), "Grass": ("草", "#14863b"), "Water": ("水", "#1272ce"),
-         "Psychic": ("超", "#9c43bd"), "Fighting": ("斗", "#af5424"), "Colorless": ("无", "#617081"),
-         "Metal": ("钢", "#657e91"), "Darkness": ("恶", "#214554"), "Lightning": ("雷", "#b07408"),
-         "Dragon": ("龙", "#987022"), "Fairy": ("妖", "#c84085")}
+TYPES = {"Fire": "火", "Grass": "草", "Water": "水", "Psychic": "超", "Fighting": "斗",
+         "Colorless": "无色", "Metal": "钢", "Darkness": "恶", "Lightning": "雷", "Dragon": "龙", "Fairy": "妖"}
 RARITY = {"Common": "普通", "Uncommon": "非普通", "Rare": "稀有", "Double rare": "双稀有",
           "Illustration rare": "插画稀有", "Special illustration rare": "特别插画稀有",
           "Ultra rare": "超级稀有", "Hyper rare": "极稀有", "Secret Rare": "隐藏稀有", "Ultra Rare": "超级稀有"}
@@ -40,12 +41,6 @@ def ball(draw, x, y, r):
     draw.line((x-r, y, x+r, y), fill=dark, width=3)
     mid = max(3, r // 3)
     draw.ellipse((x-mid, y-mid, x+mid, y+mid), fill="white", outline=dark, width=2)
-
-
-def _energy(c, x, y, kind):
-    label, color = TYPES.get(kind, ("?", "#637487"))
-    c.draw.ellipse((x-9, y-9, x+9, y+9), fill=color)
-    c.text((x, y-1), label, 12, "white", anchor="mm")
 
 
 def _prices(card):
@@ -103,39 +98,56 @@ def _market(c, card, night):
     return stamp
 
 
-def _attacks(c, card):
-    rows = (card.get("abilities") or []) + (card.get("attacks") or [])
-    rows = rows[:3]
-    # Pool the available lines. Damage-only moves leave their space to long ability text.
-    budget = (132 - 28 * len(rows)) // 16
-    effects = [row.get("effect") or "" for row in rows]
-    if len(rows) == 1 and not effects[0]:
-        effects[0] = card.get("description") or card.get("rarity") or ""
-    needs = [len(c.wrap(text, 13, 440, budget)) for text in effects]
-    allocated = [0] * len(rows)
+def _attack_layout(c, effects):
+    """Use the largest common type size that keeps every rule on the page."""
+    for size in (16, 15, 14, 13, 12):
+        step = size + 3
+        budget = (132 - 28 * len(effects)) // step
+        lines = [c.wrap(text, size, 442, budget + 1) for text in effects]
+        if sum(map(len, lines)) <= budget:
+            return size, step, lines
+    # An unfamiliar card can have more text than this panel permits.
+    allocated = [0] * len(effects)
     for _ in range(budget):
-        active = [i for i, n in enumerate(needs) if allocated[i] < n]
-        if not active:
+        choices = [i for i, row in enumerate(lines) if len(row) > allocated[i]]
+        if not choices:
             break
-        allocated[min(active, key=allocated.__getitem__)] += 1
-    spare = (132 - sum(allocated)*16) / len(rows)
+        allocated[min(choices, key=allocated.__getitem__)] += 1
+    return size, step, [c.wrap(text, size, 442, n) for text, n in zip(effects, allocated)]
+
+
+def _attacks(c, card):
+    abilities = card.get("abilities") or []
+    rows = (abilities + (card.get("attacks") or []))[:3]
+    if not rows:
+        return
+    titles, effects = [], []
+    for row in rows:
+        title, note = localized_move(card.get("id"), row)
+        if not note and str(row.get("damage")).isdigit():
+            note = f"给对手的战斗宝可梦造成{row['damage']}点伤害。"
+        titles.append(title)
+        effects.append(note)
+    size, step, lines = _attack_layout(c, effects)
+    spare = (132 - sum(map(len, lines)) * step) / len(rows)
     y = 208
     for index, row in enumerate(rows):
         if index:
             c.rule((335, y, 782, y))
-        special = row.get("type") or row in (card.get("abilities") or [])
+        special = index < len(abilities)
+        offset = int((spare - 28) / 3) if lines[index] else int((spare - 28) / 2)
+        middle = y + 14 + offset
         cost = (row.get("cost") or [])[:6]
         if special:
-            c.pill((335, y+4), "特性", 12, fill="red", color="paper", height=20)
+            c.pill((335, middle - 10), "特性", 12, fill="red", color="paper", height=20)
         for i, kind in enumerate(cost):
-            _energy(c, 345 + 21*i, y+15, kind)
-        x = 383 if special else 336 + 21*len(cost)
-        c.text((x, y+14), row.get("name"), 16, width=704-x, anchor="lm")
-        c.text((780, y+14), row.get("damage"), 19, "red", anchor="rm", width=72)
-        lines = c.wrap(effects[index], 13, 440, allocated[index])
-        for j, text in enumerate(lines):
-            c.text((336, y+37+j*16), text, 13, "hint", anchor="lm")
-        y += 16*allocated[index] + int(spare)
+            _energy(c, 345 + 21*i, middle, kind)
+        x = 383 if special else 338 + 21*len(cost)
+        c.text((x, middle), titles[index], 18, width=704-x, anchor="lm")
+        c.text((780, middle), row.get("damage"), 20, "red", anchor="rm", width=72)
+        for j, text in enumerate(lines[index]):
+            c.text((336, middle + 13 + step // 2 + j * step), text, size, "hint", anchor="lm")
+        y += step * len(lines[index]) + int(spare)
 
 
 def _credit(c, name, avatar):
@@ -186,14 +198,17 @@ def render(card, face, sprite, night=False, dimensions=(800, 480), *, avatar=Non
     c.text((338, 75), cn, 27, width=243, anchor="lm")
     c.text((338, 112), f"#{card['dexId'][0]:04}    {card['name']}", 17, "hint", width=250, anchor="lm")
     if sprite is not None and (bounds := sprite.getbbox()):
-        tiny = ImageOps.contain(sprite.crop(bounds), (89, 77), Image.Resampling.NEAREST)
+        tiny = ImageOps.contain(sprite.crop(bounds), (78, 77), Image.Resampling.NEAREST)
         c.image.paste(tiny, (638-tiny.width//2, 92-tiny.height//2), tiny)
     else:
         ball(draw, 637, 92, 32)
     c.text((778, 73), f"HP {card.get('hp') or '—'}", 20, "red", anchor="rm")
     kind = (card.get("types") or [""])[0]
-    _energy(c, 695, 111, kind)
-    c.text((777, 110), STAGE.get(card.get("stage"), card.get("stage")), 15, anchor="rm", width=69)
+    stage = STAGE.get(card.get("stage"), card.get("stage")) or ""
+    type_line = "·".join(filter(None, (TYPES.get(kind), stage)))
+    type_size = next((s for s in (14, 13) if c.width(type_line, s) <= 76), 12)
+    line_width = c.text((778, 110), type_line, type_size, anchor="rm", width=76)
+    _energy(c, 764 - line_width, 111, kind)
     intro = species.get("note") or card.get("description") or card.get("rarity")
     if species.get("genus"):
         intro = species["genus"] + "  ·  " + str(intro)
@@ -203,10 +218,18 @@ def render(card, face, sprite, night=False, dimensions=(800, 480), *, avatar=Non
     weak = (card.get("weaknesses") or [{}])[0]
     c.text((336, 194), "招式档案", 14, "gold", anchor="lm")
     if weak:
-        c.text((473, 194), "弱点", 13, "white", anchor="lm")
-        _energy(c, 516, 195, weak.get("type"))
-        c.text((532, 194), weak.get("value"), 14, "white", anchor="lm")
-    c.text((586, 194), f"撤退  {card.get('retreat', '—')}", 13, "white", anchor="lm")
+        c.text((440, 194), "弱点", 13, "white", anchor="lm")
+        kind = weak.get("type")
+        _energy(c, 483, 195, kind)
+        label = f"{TYPES.get(kind, '')} {weak.get('value', '')}"
+        c.text((498, 194), label, 14, "white", anchor="lm", width=60)
+    c.text((567, 194), "撤退", 13, "white", anchor="lm")
+    retreat = card.get("retreat")
+    if retreat:
+        _energy(c, 609, 195, "Colorless")
+        c.text((624, 194), f"×{retreat}", 14, "white", anchor="lm")
+    else:
+        c.text((602, 194), "免费" if retreat == 0 else "—", 13, "white", anchor="lm")
     if skies:
         with safe_image_view(ASSETS / "swsh7-symbol.webp") as symbol:
             # This mark has opaque white around its ink in addition to an alpha channel.
