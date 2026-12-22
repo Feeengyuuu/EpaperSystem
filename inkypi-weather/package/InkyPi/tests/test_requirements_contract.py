@@ -166,4 +166,7 @@ def test_gitleaks_exceptions_are_exact_historical_fingerprints():
         "82275ae8273b6d96ff6ca5c2e0e8e5c370ee0b84:inkypi-weather/package/InkyPi/src/plugins/vehicle_status/vehicle_status.py:generic-api-key:132",
         # A MotoGP rider's public profile id in a standings fixture (added 2026-11-19).
         "ff09ce8e939a8b85dc6c1575dbf4544719e50eb2:inkypi-weather/package/InkyPi/tests/test_sports_extra_feeds.py:generic-api-key:210",
+        # Two more of the same kind (added 2026-12-21).
+        "7f9456b2a6b573c7c1d07c8b54365bd474c43007:inkypi-weather/package/InkyPi/tests/test_sports_extra_feeds.py:generic-api-key:300",
+        "7f9456b2a6b573c7c1d07c8b54365bd474c43007:inkypi-weather/package/InkyPi/tests/test_sports_extra_feeds.py:generic-api-key:305",
     }
