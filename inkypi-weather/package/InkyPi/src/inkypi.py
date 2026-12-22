@@ -88,17 +88,32 @@ def _interrupt_waitress_for_restart() -> None:
 def _monitor_restart_request(refresh_task, stop_event: threading.Event) -> None:
     from runtime import worker_liveness
     from runtime.overrun_recovery import guard_for_refresh_task, stage_worker_overrun
+    from runtime.service_watchdog import ServiceWatchdog
 
     overrun_guard = guard_for_refresh_task(refresh_task)
     liveness_guard = worker_liveness.guard_for_refresh_task(refresh_task)
-    while not stop_event.wait(RESTART_REQUEST_POLL_SECONDS):
+    watchdog = ServiceWatchdog.from_environment()
+    check_failed = False
+    while True:
+        watchdog.beat()
+        if stop_event.wait(RESTART_REQUEST_POLL_SECONDS):
+            watchdog.disarm()
+            return
         request = getattr(refresh_task, "restart_request", None)
-        if not request:
-            request = stage_worker_overrun(overrun_guard, refresh_task)
-        if not request:
-            request = worker_liveness.stage_unavailable_worker(liveness_guard, refresh_task)
+        try:
+            if not request:
+                request = stage_worker_overrun(overrun_guard, refresh_task)
+            if not request:
+                request = worker_liveness.stage_unavailable_worker(liveness_guard, refresh_task)
+            check_failed = False
+        except Exception:
+            # A broken check must not end the monitor, and with it the watchdog's beats.
+            if not check_failed:
+                logger.exception("Refresh worker check failed")
+            check_failed = True
         if not request:
             continue
+        # From here on nothing beats: a shutdown that hangs is ended by systemd.
         logger.error(
             "Runtime restart request reached the process supervisor. | "
             "reason: %s | available_mb: %s | swap_percent: %s",

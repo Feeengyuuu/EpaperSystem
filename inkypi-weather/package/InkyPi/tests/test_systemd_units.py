@@ -58,6 +58,19 @@ def test_main_unit_restarts_after_clean_external_termination():
     assert unit["Service"]["Restart"] == "always"
 
 
+def test_main_unit_lets_the_service_arm_its_own_watchdog():
+    unit = _parse_unit(INSTALL_ROOT / "inkypi.service")
+    launcher = (INSTALL_ROOT / "inkypi").read_text(encoding="utf-8")
+
+    assert unit["Service"]["NotifyAccess"] == "main"
+    # A release that never answers may be started under this unit by a rollback, so the unit
+    # itself must not start a countdown, nor wait for a readiness message.
+    assert "WatchdogSec" not in unit["Service"]
+    assert unit["Service"].get("Type", "simple") == "simple"
+    # systemd accepts messages only from the main process, so the launcher must become Python.
+    assert 'exec "$VENV_PATH/bin/python" -u' in launcher
+
+
 def test_main_unit_grants_one_full_cpu_to_bounded_heavy_refreshes():
     unit = _parse_unit(INSTALL_ROOT / "inkypi.service")
 
