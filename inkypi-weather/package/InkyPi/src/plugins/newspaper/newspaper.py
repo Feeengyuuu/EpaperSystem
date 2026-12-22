@@ -702,6 +702,7 @@ class Newspaper(BasePlugin):
                     transaction=transaction,
                 )
                 placeholder.info["inkypi_source_provenance"] = "local_fallback"
+                placeholder.info["inkypi_skip_cache"] = True
                 return attach_source_provenance(
                     placeholder,
                     SourceProvenance.LOCAL_FALLBACK,
