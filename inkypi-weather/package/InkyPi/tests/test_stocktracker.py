@@ -2300,3 +2300,96 @@ def test_a_holding_in_its_first_days_does_not_shorten_the_curve_to_its_own_days(
 
     # Before its first day ANT stands at that day's close; from then on at its own closes.
     assert plugin._portfolio_values(stock_data) == [445.5, 455.5, 465.5, 486.0, 505.0]
+
+
+def _robinhood_rows(timestamp):
+    """(symbol row, SPY row) of an account whose newest quote was made at ``timestamp``."""
+    rows = [_stock("NVDA", [180.0, 182.0], 10), _stock("SPY", [680.0, 684.0], 5)]
+    for row in rows:
+        row.update(data_provider="robinhood_mcp", quote_time=timestamp)
+    return rows
+
+
+def test_a_filing_survives_the_source_cache_and_reaches_the_redrawn_page(tmp_path, monkeypatch):
+    plugin = StockTracker({"id": "stocktracker"})
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kwargs: tmp_path)
+    rows = _robinhood_rows("2026-12-18T21:09:00Z")
+    rows[0]["sec_filing"] = {"form": "8-K", "label": "8-K", "date": "2026-12-18", "owner": None}
+
+    plugin._write_source_cache("key", rows, [], datetime(2026, 12, 18, 13, 10))
+    cached = plugin._read_source_cache("key")["stock_data"]
+
+    assert cached[0]["sec_filing"] == rows[0]["sec_filing"]
+    metrics = [plugin._holding_metrics(row, 5000.0) for row in cached]
+    assert [event[3] for event in plugin._holding_events(metrics, _date(2026, 12, 22))] == ["NVDA"]
+
+
+def test_fridays_extended_quote_adds_no_saturday_to_the_curve(monkeypatch):
+    plugin = StockTracker({"id": "stocktracker"})
+    days = ["2026-12-16", "2026-12-17", "2026-12-18"]
+
+    class FakeClient:
+        def __init__(self, token_path=None):
+            pass
+
+        def fetch_snapshot(self, account_hash, period="1mo"):
+            return {
+                "positions": [{"symbol": "NVDA", "quantity": 2.0}],
+                # 16:59 in California on Friday, already Saturday in UTC.
+                "quotes": {"NVDA": {"price": 182.0, "previous_close": 180.0, "timestamp": "2026-12-19T00:59:58Z",
+                                    "extended_hours": True}},
+                "histories": {"NVDA": [(f"{day}T00:00:00Z", 180.0 + index) for index, day in enumerate(days)]},
+                "portfolio_meta": {"account_value": 364.0, "cash_balance": 0.0, "currency": "USD"},
+            }
+
+    monkeypatch.setattr(stocktracker_module, "RobinhoodMCPClient", FakeClient)
+    rows, _meta = plugin._fetch_robinhood_mcp_data({"robinhood_account_hash": "ab12", "period": "1mo"})
+
+    dates = plugin._curve_dates(rows, [])
+    assert [day.isoformat() for day in dates] == [*days, "2026-12-18"]
+    moves = stocktracker_module.trend_chart.daily_changes(dates, plugin._portfolio_values(rows))
+    assert [day.isoformat() for day, *_rest in moves] == ["2026-12-17", "2026-12-18"]
+
+
+@pytest.mark.parametrize("quoted, updated, now, shown, hidden", [
+    # The evening of the session, though it is past midnight in New York.
+    ("2026-12-21T21:09:00Z", datetime(2026, 12, 21, 13, 10), datetime(2026, 12, 21, 21, 17),
+     {"AS OF 13:10", "TODAY"}, {"LAST SESSION"}),
+    # Before the next day's refresh, and a refresh on a day without a session.
+    ("2026-12-21T21:09:00Z", datetime(2026, 12, 21, 13, 10), datetime(2026, 12, 22, 5, 19),
+     {"AS OF 12/21 13:10", "LAST SESSION"}, {"TODAY", "BEST TODAY"}),
+    ("2026-12-24T18:00:00Z", datetime(2026, 12, 25, 13, 10), datetime(2026, 12, 25, 14, 0),
+     {"AS OF 13:10", "LAST SESSION"}, {"TODAY", "BEST TODAY"}),
+])
+def test_the_page_dates_its_quotes(monkeypatch, quoted, updated, now, shown, hidden):
+    plugin = StockTracker({"id": "stocktracker"})
+    words = []
+    original = ImageDraw.ImageDraw.text
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text",
+                        lambda self, xy, text, *args, **kwargs: (words.append(text),
+                                                                 original(self, xy, text, *args, **kwargs))[1])
+
+    plugin._create_dashboard(_robinhood_rows(quoted), (800, 480), updated_at=updated, now=now)
+
+    assert shown <= set(words) and not hidden & set(words)
+
+
+@pytest.mark.parametrize("age, expected", [
+    (timedelta(hours=25), SourceProvenance.FRESH_CACHE),
+    (timedelta(days=7), SourceProvenance.STALE_CACHE),
+])
+def test_a_redraw_from_a_snapshot_that_missed_its_refresh_is_stale(tmp_path, monkeypatch, age, expected):
+    from plugins.base_plugin.render_provenance import read_source_provenance
+
+    plugin = StockTracker({"id": "stocktracker"})
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kwargs: tmp_path)
+    settings = {"data_provider": "robinhood_mcp", "robinhood_account_hash": "ab12", "_theme_render_only": True,
+                "_inkypi_theme": {"mode": "day"}}
+    key = plugin._source_cache_key("1mo", [("ROBINHOOD-MCP-ab12", 0.0)],
+                                   plugin._portfolio_meta_from_settings(settings), "robinhood_mcp")
+    plugin._write_source_cache(key, _robinhood_rows("2026-12-15T21:05:00Z"), [], datetime.now() - age,
+                               {"account_value": 5240.0})
+
+    image = plugin.generate_image(settings, FakeDeviceConfig())
+
+    assert read_source_provenance(image) is expected
