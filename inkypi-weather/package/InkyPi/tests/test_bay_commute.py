@@ -1342,3 +1342,27 @@ def test_reading_a_long_kept_source_counts_as_using_its_file(plugin, monkeypatch
     # A file that fails validation is not kept alive by being looked at.
     path.write_text("{}", encoding="utf-8")
     assert plugin._read_cache("tides", identity) is None and used == [path]
+
+
+def test_the_elevator_notice_by_station_codes_names_every_station():
+    def notice(text):
+        return {"root": {"bsa": [{"description": {"#cdata-section": text}}]}}
+
+    assert sources.parse_bart_elevators(notice(
+        "There are 3 elevators out of service at this time: 16TH: Station; MCAR: Station - Richmond/Bay Point; "
+        "SFO: Platform. Thank you.")) == {"out": 3, "stations": ["16TH", "MCAR", "SFO"]}
+
+
+def test_a_closures_next_night_waits_behind_every_other_closure():
+    ramp = {"typeOfClosure": "Full", "facility": "On Ramp", "beginLocationName": "Route 82", "isCode1097": "false"}
+    rows = [csv_row(index="tonight", **ramp),
+            csv_row(index="tomorrow", closureStartDate="2026-09-30", closureEndDate="2026-10-01", **ramp),
+            csv_row("I-680", index="sunol", isCode1097="false"),
+            csv_row(index="other", beginLocationName="42nd Ave", closureStartDate="2026-10-01",
+                    closureEndDate="2026-10-02", isCode1097="false")]
+    items = sources.parse_roads_csv(csv_text(rows), sources.DEFAULT_ROUTES, NOW)["items"]
+
+    assert [row["id"] for row in sources.select_roads(items, NOW)] == ["tonight", "sunol", "other"]
+    # With nothing else to show, the next night has its card.
+    assert [row["id"] for row in sources.select_roads(
+        [row for row in items if row["id"] != "other"], NOW)] == ["tonight", "sunol", "tomorrow"]

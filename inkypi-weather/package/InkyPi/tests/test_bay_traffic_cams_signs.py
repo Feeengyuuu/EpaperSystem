@@ -319,3 +319,16 @@ def test_a_notice_on_several_signs_says_how_many(monkeypatch):
 
     assert {"W58O RICHMOND BR", "CLOSURE", "SAT 11PM-SUN 8AM", "封闭预告"} <= set(drawn)
     assert any("3 处" in text for text in drawn)
+
+
+def test_a_message_from_before_today_says_its_day(monkeypatch):
+    message = {"posted": "2026-11-10T16:39:34-08:00", "camera": None, "more": 0}
+    assert render.board_notes(message, now=NOW) == ["昨天 16:39 发布", "昨天 16:39"]
+    assert render.board_notes({**message, "posted": "2026-11-08T16:39:34-08:00"}, now=NOW)[0] == "11/08 16:39 发布"
+    assert render.board_notes({**message, "posted": "2026-11-11T09:05:00-08:00"}, now=NOW)[0] == "09:05 发布"
+    # Both pages hand the board their clock.
+    shown = sources.pick_message(sources.normalize_signs(FEED, sources.FREMONT), [_camera(0)])
+    for style in ("wall", "modern"):
+        drawn = _record(monkeypatch)
+        render_page((800, 480), _wall({**shown, "posted": message["posted"]}), {**DAY, "frameStyle": style}, NOW)
+        assert any(text.startswith("昨天 16:39") for text in drawn)

@@ -227,7 +227,7 @@ def _head(canvas, payload, now, shown):
     tied, near = message.get("camera"), len(payload["cameras"])
     if isinstance(tied, int) and tied >= near:
         message = {**message, "camera": tied - near + 1 + len(SIDE)}
-    return _message_board(canvas, message, x, left - date - 12, len(COLUMNS) * len(ROWS))
+    return _message_board(canvas, message, x, left - date - 12, len(COLUMNS) * len(ROWS), now)
 
 
 def _hour_ago(canvas, frame, box, hours, now):
