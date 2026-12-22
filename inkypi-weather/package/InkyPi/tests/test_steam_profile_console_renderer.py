@@ -3,6 +3,7 @@
 import colorsys
 from collections import Counter
 from copy import deepcopy
+from datetime import datetime
 from types import SimpleNamespace
 
 from PIL import Image, ImageChops
@@ -19,6 +20,7 @@ from plugins.steam_profile_dashboard.console_renderer import (
     FRIEND_COLUMN,
     GAME_COLUMN,
     GREEN,
+    HOURS_ART,
     HOURS_COLUMN,
     MEDALS,
     STEAM_ONLINE,
@@ -144,9 +146,11 @@ def test_each_shown_games_media_is_asked_for_once_and_before_any_friends_portrai
     # The focus game's icon stands by its title and in the list; every other game's once.
     assert icons == Counter({"108600": 2, "3751260": 1, "1867240": 1, "292030": 1, "1454400": 1,
                              "730": 1, "431960": 1, "1172470": 1, "2868840": 1, "570": 1})
-    # The focus game lends its art twice, once small for the page's colours.
+    # Every listed game lends its row its art; the focus game also its own picture, and a small one
+    # for the page's colours.
     art = Counter(appid for kind, appid, _ in plugin.asset_calls if kind == "background")
-    assert art == Counter({"108600": 2, "1172470": 1, "2868840": 1, "570": 1})
+    assert art == Counter({"108600": 3, "3751260": 1, "1867240": 1, "292030": 1, "1454400": 1, "730": 1,
+                           "431960": 1, "1172470": 1, "2868840": 1, "570": 1})
     avatars = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind == "avatar"]
     games = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind != "avatar"]
     assert len(avatars) == 7
@@ -461,7 +465,7 @@ def test_the_art_fills_its_box_to_a_clean_edge(plugin, data, drawn, monkeypatch)
 
 
 def _rows(plugin, data):
-    return console_renderer._hour_rows(plugin, data, console_renderer._recent_games(plugin, data))
+    return console_renderer.hour_rows(plugin, data, console_renderer._recent_games(plugin, data))
 
 
 def test_recent_and_most_played_games_are_one_list_by_total_hours(plugin, data):
@@ -484,7 +488,8 @@ def test_a_row_has_its_own_games_hours_never_the_accounts(plugin, data, drawn):
     data["profile"].update(gameid="777777", gameextrainfo="New Release")
     rows = _rows(plugin, data)
     # Without public hours it stands last, whatever it is.
-    assert rows[-1] == {"appid": "777777", "name": "New Release", "fortnight": None, "total": None, "playing": True}
+    assert rows[-1] == {"appid": "777777", "name": "New Release", "fortnight": None, "total": None, "last": None,
+                        "playing": True}
     render_console(plugin, data, (800, 480))
     assert "—" in words(drawn, HOURS_COLUMN) and "近2周 —" in words(drawn, HOURS_COLUMN)
     assert "47h" not in words(drawn, HOURS_COLUMN) and "1492h" not in words(drawn, HOURS_COLUMN)
@@ -508,6 +513,52 @@ def test_fewer_games_stand_larger_and_the_list_keeps_inside_the_page(plugin, dat
     ranks = [line.value for line in drawn if line.box[2] < HOURS_COLUMN[0] + 22 and line.box[0] >= HOURS_COLUMN[0]
              and line.value.isdigit() and line.box[1] > 215]
     assert ranks == [str(index + 1) for index in range(count)]
+
+
+def _list_facts(data):
+    data["updated_at"] = "2026-12-22 14:10"
+    data["list_facts"] = {
+        "1454400": {"achievements": {"total": 622, "unlocked": 512}, "players": 9376},
+        "730": {"achievements": {"total": 1, "unlocked": 1}, "players": 1063953},
+        "431960": {"achievements": None, "players": 94693}, "108600": {"achievements": {"total": 48, "unlocked": 17}, "players": 0}}
+    stamps = {"1454400": datetime(2024, 3, 9, 20), "431960": datetime(2026, 12, 11, 20), "730": datetime(1970, 1, 2)}
+    for game in data["owned_games"]:
+        if str(game["appid"]) in stamps:
+            game["rtime_last_played"] = int(stamps[str(game["appid"])].timestamp()) if game["appid"] != 730 else 86400
+
+
+def test_four_games_stand_on_their_art_with_what_is_known_of_each(plugin, data, drawn):
+    _list_facts(data)
+    data["recent_games"] = data["recent_games"][:1]
+    data["profile"] = {"personaname": "AshenOne", "personastate": 1}
+    image = render_console(plugin, data, (800, 480))
+    said = words(drawn, HOURS_COLUMN)
+    # Not played these two weeks: the day it last was, with its year unless that is this one.
+    assert "上次 2024/03/09" in said and "上次 12/11" in said
+    # Steam's 1970 stands for "before it kept count".
+    assert not any("1970" in line for line in said) and "近2周 —" in said
+    assert {"512/622", "1/1", "17/48", "9376人在玩", "106万人在玩", "9.5万人在玩"} <= set(said)
+    # No achievements and no players are no zeros.
+    assert not any(line.startswith("0") for line in said if line != "0h")
+    # The art reaches each row's very edges, at the page's own rounding: nothing fades into the page.
+    left, right = HOURS_ART
+    for index in range(4):
+        y = 218 + index * 66 + 1
+        page, first, last = (image.getpixel((x, y)) for x in (left - 2, left, right - 1))
+        assert first == last != page
+
+
+def test_seven_games_keep_one_line_of_facts_each(plugin, data, drawn):
+    _list_facts(data)
+    render_console(plugin, data, (800, 480))
+    said = words(drawn, HOURS_COLUMN)
+    assert {"上次 2024/03", "512/622", "近2周 21h"} <= set(said)
+
+
+def test_games_saved_before_the_list_knew_more_still_draw(plugin, data, drawn):
+    data["list_facts"] = {"730": None, "1454400": {"achievements": "x", "players": "many"}}
+    render_console(plugin, data, (800, 480))
+    assert "近2周 —" in words(drawn, HOURS_COLUMN)
 
 
 def test_the_row_of_the_game_being_played_says_so(plugin, data, drawn):
@@ -644,11 +695,11 @@ def test_style_version_moves_on_while_previous_cache_stays_compatible():
         STEAM_DASHBOARD_STYLE_VERSION,
     )
 
-    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-profile-banner-v54"
+    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-listed-game-art-v55"
     # The device redraws from what the released version saved until its next refresh.
     assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:3] == (
-        "midnight-console-hero-foot-v53", "midnight-console-game-progress-v52",
-        "midnight-console-full-cover-friends-v51")
+        "midnight-console-profile-banner-v54", "midnight-console-hero-foot-v53",
+        "midnight-console-game-progress-v52")
     assert STEAM_DASHBOARD_STYLE_VERSION not in STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES
 
 
