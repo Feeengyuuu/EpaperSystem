@@ -13,6 +13,12 @@ from types import MappingProxyType
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
+from runtime.display_staleness import (
+    RotationExpectation,
+    display_overdue_seconds,
+    panel_component,
+)
+
 
 logger = logging.getLogger(__name__)
 
@@ -212,6 +218,19 @@ class ReadinessEvaluator:
                     if display_state in {"unknown", "display_unknown"}
                     else "display_not_ready"
                 )
+
+        overdue = display_overdue_seconds(display, now)
+        if overdue is not None and lifecycle_state == "running":
+            # Pages may be held back for a while by their sources; a panel that also refuses
+            # writes, or twice the allowance, means the picture is frozen.
+            frozen = (
+                display.get("consecutive_write_failures", 0) > 0
+                or overdue > display["stale_after_seconds"]
+            )
+            if frozen and not runtime.get("dev_mode"):
+                fatal.append("display_stale")
+            else:
+                degraded.append("display_stale")
 
         heartbeat = self._optional_float(scheduler.get("heartbeat_monotonic"))
         tick_seconds = self._positive_float(
@@ -458,6 +477,7 @@ class HealthCollector:
         )
         self._readiness_check_failed = False
         self._queue_full_since = None
+        self._rotation_expectation = RotationExpectation()
         self._stop_event = threading.Event()
         self._thread = None
         self._thread_lock = threading.Lock()
@@ -469,7 +489,7 @@ class HealthCollector:
             "runtime": {"dev_mode": self.dev_mode},
             "lifecycle": self._lifecycle_component(),
             "config": self._config_component(),
-            "display": self._display_component(),
+            "display": self._display_component(now),
             "queue": self._queue_component(now),
             "scheduler": self._scheduler_component(),
             "parallel_runtime": self._parallel_runtime_component(),
@@ -569,13 +589,15 @@ class HealthCollector:
                 "error_code": type(error).__name__,
             }
 
-    def _display_component(self):
+    def _display_component(self, now):
         try:
             snapshot = self.refresh_task.runtime_state.snapshot()
             return {
                 "state": snapshot.display_state,
                 "commit_id": snapshot.display_commit_id,
                 "updated_at": snapshot.updated_at,
+                **panel_component(self.refresh_task, now),
+                **self._rotation_expectation.sample(self.refresh_task, now),
             }
         except Exception as error:
             return {

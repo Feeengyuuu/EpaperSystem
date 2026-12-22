@@ -67,6 +67,7 @@ KNOWN_HEALTH_REASON_CODES = frozenset({
     "disk_low",
     "disk_status_unavailable",
     "display_not_ready",
+    "display_stale",
     "display_unknown",
     "lifecycle_not_running",
     "queue_full",

@@ -24,6 +24,8 @@ from runtime.cache_lifecycle import (
     LifecycleAllowance,
     LifecycleBudget,
 )
+from runtime.display_staleness import PanelWriteLog
+from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from utils.atomic_file import atomic_write_bytes, atomic_write_image, atomic_write_json
 from utils.image_utils import compute_image_hash
 from utils.safe_image import safe_open_image
@@ -196,6 +198,7 @@ class DisplayTransaction:
             None if revision_marker_path is None else Path(revision_marker_path)
         )
         self.runtime_state = runtime_state_store
+        self.panel_writes = PanelWriteLog()
         self._lock = threading.RLock()
         self.display_dir.mkdir(parents=True, exist_ok=True)
         self.objects_dir.mkdir(parents=True, exist_ok=True)
@@ -228,6 +231,23 @@ class DisplayTransaction:
             force_hardware_write=force_hardware_write,
         )
 
+    def _write_panel(self, image_path, image_settings, task_context) -> None:
+        try:
+            self.manager.write_hardware_path(
+                image_path,
+                image_settings=image_settings,
+                task_context=task_context,
+            )
+        except TaskDeadlineExceeded as error:
+            self.panel_writes.failed(error)
+            raise
+        except TaskCancelled:
+            raise
+        except Exception as error:
+            self.panel_writes.failed(error)
+            raise
+        self.panel_writes.wrote()
+
     def commit(self, prepared: PreparedDisplay, *, task_context) -> DisplayCommit:
         if not isinstance(prepared, PreparedDisplay):
             raise TypeError("prepared must be a PreparedDisplay")
@@ -236,17 +256,16 @@ class DisplayTransaction:
             self._validate_prepared(prepared)
             previous = self.current()
             # After a failed or uncertain write the manifest no longer proves what is on the panel.
-            panel_unknown = self.runtime_state.snapshot().display_state == "display_unknown"
+            panel_unknown = (
+                self.panel_writes.status().consecutive_failures > 0
+                or self.runtime_state.snapshot().display_state == "display_unknown"
+            )
             hardware_needed = prepared.force_hardware_write or previous is None or panel_unknown or (
                 previous.pixel_hash != prepared.pixel_hash
                 or previous.hardware_fingerprint != prepared.hardware_fingerprint
             )
             if hardware_needed:
-                self.manager.write_hardware_path(
-                    prepared.image_path,
-                    image_settings=prepared.image_settings,
-                    task_context=task_context,
-                )
+                self._write_panel(prepared.image_path, prepared.image_settings, task_context)
 
             commit = DisplayCommit(
                 commit_id=prepared.commit_id,
@@ -270,6 +289,7 @@ class DisplayTransaction:
                 )
                 raise DisplayCommitUnknownError(prepared.commit_id) from error
 
+            self.panel_writes.committed()
             self.runtime_state.set_display_state(
                 "committed",
                 prepared.commit_id,
@@ -476,17 +496,16 @@ class DisplayTransaction:
                 self.runtime_state.set_display_state("not_ready", None, instance_uuid=None)
                 return None
 
+            if current.hardware_written:
+                self.panel_writes.seed(current.committed_at)
             state = self.runtime_state.snapshot()
             needs_hardware = (
                 state.display_state in {"unknown", "display_unknown", "not_ready"}
                 or self._has_newer_orphan(current.image_path)
             )
             if needs_hardware:
-                self.manager.write_hardware_path(
-                    current.image_path,
-                    image_settings=current.image_settings,
-                    task_context=task_context,
-                )
+                self._write_panel(current.image_path, current.image_settings, task_context)
+            self.panel_writes.committed()
             self.runtime_state.set_display_state(
                 "committed",
                 current.commit_id,

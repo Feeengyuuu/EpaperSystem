@@ -16,6 +16,7 @@
         refresh_failed: '请求失败', invalid_data: '数据无效', no_cache: '没有缓存', cache_expired: '缓存过期',
         ready: '运行正常', degraded: '运行中，有降级项', not_ready: '暂未就绪', starting: '启动中',
         committed: '写屏已提交', display_unknown: '写屏状态未知',
+        display_stale: '屏幕长时间没有更新',
         source_stale: '来源缓存已过期', deadline: '任务超时', resource_pressure: '资源不足，等待重试',
         worker_cleanup: '子任务回收异常', provider_failure: '最近取数未成功', retry_wait: '已延期，等待重试',
         isolated_worker_cleanup_failed: '子任务回收异常触发恢复', memory_pressure: '持续内存压力触发恢复',
@@ -60,7 +61,11 @@
         node('release').textContent = body.release_id || '版本未知';
         node('uptime').textContent = `本进程已运行 ${duration(body.uptime_seconds)}`;
         node('display-state').textContent = label(display.state);
-        node('commit-id').textContent = `提交：${display.commit_id || '暂无记录'}`;
+        const written = display.last_hardware_write_age_seconds;
+        const failures = display.consecutive_write_failures || 0;
+        node('commit-id').textContent = `提交：${display.commit_id || '暂无记录'}`
+            + (written == null ? '' : ` · 上次写屏：${duration(written)}前`)
+            + (failures ? ` · 连续写屏失败 ${failures} 次` : '');
         node('resource-state').textContent = `资源档位：${scheduler.resource_tier || '未知'}`;
         node('queue-state').textContent = `队列 ${queue.depth ?? '?'} / ${queue.capacity ?? '?'} · 执行中：${scheduler.active_intent || '无'}`;
         node('resource-detail').textContent = `可用内存 ${sample.available_mb == null ? '未知' : Math.round(sample.available_mb) + ' MiB'} · swap ${sample.swap_percent == null ? '未知' : sample.swap_percent + '%'}`;
