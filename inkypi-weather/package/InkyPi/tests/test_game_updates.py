@@ -213,3 +213,37 @@ def test_engagement_cannot_overrule_a_newer_patch_for_the_same_game():
     assert game_updates.select([old, new])[0] == new
     assert game_updates.select([dict(old, game="B"), new])[0]["game"] == "B"
     assert game_updates.select([dict(old, game="B", at=1699800000), new])[0] == new
+
+
+def test_few_recent_games_are_topped_up_from_the_popular_ones(monkeypatch):
+    popular = list(game_updates.POPULAR)
+    for recent, expected, origin in (
+            ({}, popular, "热门游戏"),
+            ({"620": "Portal 2", "570": "Dota 2"}, ["620", "570", "730", "2767030", "2358720", "1091500"], "游玩+热门"),
+            (dict.fromkeys("1234", "x"), list("1234"), "最近游玩")):
+        monkeypatch.setattr(game_updates, "profile_games", lambda *args, value=recent: dict(value))
+        games, label = game_updates.choose_games(device(), (800, 480))
+        assert list(games) == expected and label == origin
+
+
+def test_redraws_keep_the_games_of_the_last_refresh(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAME_UPDATES_CACHE_DIR", str(tmp_path))
+    recent = {"730": "CS2", "570": "Dota 2", "440": "TF2", "550": "L4D2"}
+    monkeypatch.setattr(game_updates, "profile_games", lambda *args: dict(recent))
+    monkeypatch.setattr(sources, "fetch", lambda app, name, ctx: {
+        "game": app, "name": name, "rows": sources.events({"events": [event(app=int(app))]}, app)})
+    monkeypatch.setattr(game_updates, "load_thumbnails", lambda *a, **k: {})
+    shown = []
+    render = game_updates.render_page
+    monkeypatch.setattr(game_updates, "render_page", lambda size, posts, images, night, now, origin, total: shown.append(
+        ({post["game"] for post in posts}, origin, total)) or render(size, posts, images, night, now, origin, total))
+    plugin = game_updates.GameUpdates(INFO)
+    settings = {"_inkypi_theme": {"mode": "day"}}
+    plugin.generate_image(settings, device()).close()
+    # Another game is played before the page's turn; its announcements were never read.
+    recent.clear()
+    recent.update({str(app): "New" for app in range(1000, 1004)})
+    plugin.generate_image({**settings, "_cached_render_only": True}, device()).close()
+    assert shown == [({"730", "570", "440", "550"}, "最近游玩", 4)] * 2
+    plugin.generate_image(settings, device()).close()
+    assert shown[-1][0] == {"1000", "1001", "1002", "1003"}

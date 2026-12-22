@@ -1,6 +1,6 @@
 """One page of official Steam posts, without account requests or display-time network I/O."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import partial
 import logging
 import re
@@ -24,6 +24,8 @@ POPULAR = {"730": "反恐精英 2", "570": "Dota 2", "2767030": "漫威争锋", 
            "1091500": "赛博朋克 2077", "1938090": "使命召唤"}
 MAX_GAMES = 6
 MAX_POSTS = 7
+# Fewer recently played games than this leave places for the popular ones.
+MIN_GAMES = 4
 TASK_SECONDS = 48
 FEED_BUDGET = CacheBudget(14 * 86400, 32, 2 * 1024 * 1024)
 
@@ -74,6 +76,37 @@ def profile_games(device, dimensions):
     except (ImportError, OSError, TypeError, ValueError, AttributeError, KeyError, RuntimeError) as exc:
         logger.info("Steam profile snapshot unavailable (%s)", type(exc).__name__)
         return {}
+
+
+def _valid_choice(data):
+    games = data.get("games")
+    return (isinstance(games, dict) and 0 < len(games) <= MAX_GAMES and isinstance(data.get("origin"), str)
+            and all(_valid_id(app) and (name is None or isinstance(name, str)) for app, name in games.items()))
+
+
+# The games the last refresh read announcements for: a redraw in between shows the same ones,
+# whatever the Steam profile page has learnt since.
+CHOICE = Source("chosen_games", {"list": "automatic"}, None, 0, 0, validate=_valid_choice)
+
+
+def choose_games(device, dimensions):
+    """The recently played games, topped up with popular ones, and the header's words for them."""
+    recent = profile_games(device, dimensions)
+    if not recent:
+        return dict(POPULAR), "热门游戏"
+    if len(recent) >= MIN_GAMES:
+        return recent, "最近游玩"
+    popular = [(app, name) for app, name in POPULAR.items() if app not in recent]
+    return {**recent, **dict(popular[:MAX_GAMES - len(recent)])}, "游玩+热门"
+
+
+def _keep_choice(book, games, origin, now):
+    try:
+        book.write(CHOICE, {"schema": book.schema, "identity": dict(CHOICE.identity),
+                            "fetched_at": now.astimezone(timezone.utc).isoformat(),
+                            "data": {"games": games, "origin": origin}})
+    except OSError as error:
+        logger.warning("Game list not saved (%s)", type(error).__name__)
 
 
 def select(rows):
@@ -136,16 +169,15 @@ class GameUpdates(BasePlugin):
         context.raise_if_cancelled()
         dimensions = self.get_dimensions(device_config)
         ids = app_ids(settings.get("gameAppIds"))
-        if ids:
-            games, origin = {app: POPULAR.get(app) for app in ids}, "我的关注"
-        else:
-            games = profile_games(device_config, dimensions)
-            origin = "最近游玩" if games else "热门游戏"
-            games = games or POPULAR
-
         now = datetime.now(sources.PACIFIC)
         cache = self.cache_dir(env_var="GAME_UPDATES_CACHE_DIR", leaf="cache", create=False, strip=True)
         book = SourceBook(cache / "feeds", FEED_BUDGET, schema=1, max_bytes=64 * 1024, reserve_seconds=6)
+        if ids:
+            games, origin = {app: POPULAR.get(app) for app in ids}, "我的关注"
+        elif offline and (kept := book.read(CHOICE)):
+            games, origin = kept["data"]["games"], kept["data"]["origin"]
+        else:
+            games, origin = choose_games(device_config, dimensions)
         results, rows = [], []
         for app, name in games.items():
             spec = Source("steam_news", {"app": app}, partial(sources.fetch, app, name),
@@ -160,6 +192,8 @@ class GameUpdates(BasePlugin):
         book.log_summary("game_updates", context)
         if not rows:
             raise RuntimeError("没有可用的 Steam 游戏公告，保留上次显示。")
+        if not ids and not offline:
+            _keep_choice(book, games, origin, now)
         posts = select(rows)
         images = _images(posts, cache / "covers", context, offline)
         try:
