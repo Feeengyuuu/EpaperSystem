@@ -78,10 +78,12 @@ def recovery_events(data_dir):
 
 
 def record_supervised_recovery(device_config, reason):
+    """Add one recovery to the persisted ledger; False when a later process will not see it."""
+
     paths = getattr(device_config, "runtime_paths", None)
     data_dir = getattr(paths, "data_dir", None)
     if data_dir is None:
-        return
+        return False
     try:
         events = recovery_events(data_dir)
         events.append({"at": datetime.now(timezone.utc).isoformat(),
@@ -90,6 +92,8 @@ def record_supervised_recovery(device_config, reason):
         atomic_write_json(Path(data_dir) / HISTORY_NAME, {"version": 1, "events": events[-32:]})
     except Exception as error:
         logger.warning("Could not persist supervised recovery history. | error_code: %s", type(error).__name__)
+        return False
+    return True
 
 
 class RuntimeStatusObserver:

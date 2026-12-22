@@ -4,7 +4,9 @@
 worker thread that never started or died, or for one stuck in scheduler selection or cache
 maintenance, where no command is active. Both freeze the frame while the web UI keeps
 answering, so they stage the same supervised replacement, bounded by the same minimum
-interval from the persisted recovery ledger.
+interval from the persisted recovery ledger. The ledger is written first: on a card that
+has become read-only every new process would find the same fault and no trace of the last
+restart, so an unrecorded replacement is not made at all.
 """
 
 from __future__ import annotations
@@ -15,13 +17,15 @@ from typing import Any
 
 from runtime.overrun_recovery import OverrunPolicy, WorkerRecoveryCooldown
 from runtime.refresh_contracts import LifecycleState
+from runtime.runtime_status import record_supervised_recovery
 
 logger = logging.getLogger(__name__)
 
 WORKER_UNAVAILABLE_REASON = "refresh_worker_unavailable"
 CHECK_INTERVAL_SECONDS = 5.0
-# Long enough that a restart loop with an unwritable ledger still leaves the web UI usable.
 MISSING_WORKER_GRACE_SECONDS = 300.0
+# How long an unwritable ledger holds the replacement back before it is tried again.
+UNRECORDED_RETRY_SECONDS = 600.0
 # The longest healthy silence is the 900 s retry ceiling; a recovery write adds up to 210 s.
 STALLED_WORKER_GRACE_SECONDS = 1800.0
 
@@ -56,6 +60,11 @@ class WorkerLivenessGuard:
                 )
             return None
         return {"reason": WORKER_UNAVAILABLE_REASON, "detail": detail, "seconds": round(seconds, 1)}
+
+    def hold(self, seconds: float) -> None:
+        """Look again only after ``seconds``."""
+
+        self._next_check = self._clock() + seconds
 
     def _fault(self, refresh_task, now):
         # STARTING after the monitor runs means start() itself failed; later states mean
@@ -103,8 +112,16 @@ def stage_unavailable_worker(guard: WorkerLivenessGuard | None, refresh_task: An
     request = None if guard is None else guard.evaluate(refresh_task)
     if request is None:
         return None
+    if not record_supervised_recovery(getattr(refresh_task, "device_config", None), request["reason"]):
+        guard.hold(UNRECORDED_RETRY_SECONDS)
+        logger.error(
+            "Refresh worker is unavailable, but a restart that cannot be recorded could repeat "
+            "without end; not restarting. | detail: %s | seconds: %.1f",
+            request["detail"], request["seconds"],
+        )
+        return None
     logger.error(
         "Refresh worker is unavailable; requesting supervised process replacement. | "
         "detail: %s | seconds: %.1f", request["detail"], request["seconds"],
     )
-    return refresh_task.stage_restart_request(request)
+    return refresh_task.stage_restart_request({**request, "recorded": True})
