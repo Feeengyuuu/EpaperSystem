@@ -623,6 +623,32 @@ def test_no_text_runs_past_its_part_or_the_page(monkeypatch, mode):
     assert poem[2] < date_left
 
 
+@pytest.mark.parametrize("missing", [(), ("us_tv",), ("showing",), ("showing", "us_tv")])
+def test_a_songs_lines_stay_apart_when_a_douban_list_is_missing(monkeypatch, missing):
+    payload = _full_payload()
+    payload["showing"] = {"data": sources.normalize_douban(SHOWING)}
+    payload.update({key: {"data": {}} for key in missing})
+    for track in payload["music"][19723756]["data"]["tracks"]:
+        track.update(album="相机", seconds=209)
+    lines, original = [], render.PageCanvas.text
+
+    def text(self, xy, value, size=14, *args, width=None, bold=True, anchor="la", **kwargs):
+        if value:
+            lines.append((self.draw.textbbox(xy, self.fit(value, size, width, bold), font=self.font(size, bold),
+                                             anchor=anchor), value))
+        return original(self, xy, value, size, *args, width=width, bold=bold, anchor=anchor, **kwargs)
+
+    monkeypatch.setattr(render.PageCanvas, "text", text)
+    render.render_page((800, 480), payload, {}, NOW, _images())
+
+    foot = [(box, value) for box, value in lines if box[1] >= render.MEDIA[1]]
+    assert [value for _box, value in foot].count("《相机》 · 3:29") == 3
+    for index, (first, value) in enumerate(foot):
+        for second, other in foot[index + 1:]:
+            assert (first[2] <= second[0] or second[2] <= first[0] or first[3] <= second[1] or second[3] <= first[1]), (
+                value, other)
+
+
 STORY_COLOURS = {"dw": (200, 60, 20), "nyt": (20, 160, 90), "sspai": (60, 60, 220)}
 
 

@@ -576,7 +576,8 @@ def _music_panel(canvas, night, box, chart, images, zone, now=None):
     else:
         _panel_head(canvas, night, box, "netease_music", 18, f"网易云{chart['name']}", updated)
     art_top = top + ART_TOP
-    side = min(bottom - art_top - 32, round((right - left) / MEDIA_ROWS) - ART_GAP)
+    # Three lines stand under a cover: its title, its artist and, on the panel's foot, its note.
+    side = min(bottom - art_top - 45, round((right - left) / MEDIA_ROWS) - ART_GAP)
     for index, ((slot_left, slot_right), track) in enumerate(zip(_slots(box), chart["tracks"][:MEDIA_ROWS])):
         centre = (slot_left + slot_right) / 2
         cover = (centre - side / 2, art_top, centre + side / 2, art_top + side)
