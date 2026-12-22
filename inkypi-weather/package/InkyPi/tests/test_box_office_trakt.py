@@ -425,7 +425,8 @@ def test_a_chart_without_its_leader_keeps_the_saved_one(frame, leader):
 
 @pytest.mark.parametrize("country, released, days, new", [
     ("jp", "2026-11-13", "", False), ("gb", "2026-10-30", "", False), (None, "2026-11-13", "", False),
-    ("jp", "2026-12-18", "3", True), ("us", "2026-11-13", "38", False)])
+    ("jp", "2026-12-18", "3", True), ("us", "2026-11-13", "38", False),
+    ("fr", "2026-12-16", "3", True), ("us", "2026-12-16", "5", True)])
 def test_a_foreign_films_home_release_is_not_taken_for_its_us_run(frame, monkeypatch, country, released, days, new):
     payload = this_week()
     payload[1]["movie"].update(country=country, released=released)

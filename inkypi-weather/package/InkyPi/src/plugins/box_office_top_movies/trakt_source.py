@@ -319,9 +319,12 @@ def chart_facts(films, history, now):
             extra["chart_weekend"] = friday.isoformat()
             extra.update(_movement(film, friday, history))
             # ``released`` is the date in the film's own country: a foreign film's run in the U.S. is
-            # known only when it opened there on the same weekend.
-            if film["released"] and (film["country"] == "us" or _opened_with(film, friday)):
-                run = (friday + timedelta(days=3) - film["released"]).days
+            # known only when it opened there on the same weekend, and then counts from its Friday.
+            opened = film["released"]
+            if opened and film["country"] != "us":
+                opened = max(opened, friday) if _opened_with(film, friday) else None
+            if opened:
+                run = (friday + timedelta(days=3) - opened).days
                 days = str(run) if 1 <= run <= LONGEST_RUN_DAYS else ""
         rows.append({
             "rank": film["rank"], "title": film["title"], "weeks": days, "tmdb_id": film["tmdb"],
