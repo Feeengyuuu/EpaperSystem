@@ -9478,6 +9478,12 @@ def _region_at(plugin, drawn_at, now, provenance):
     return drawn.getpixel((20, 20)), state
 
 
+@pytest.mark.parametrize("state", ["PANDASCORE STALE LIMIT", "PANDASCORE STALE NO KEY", "PANDASCORE STALE PARTIAL AUTH"])
+def test_a_panel_of_kept_data_is_no_placeholder_whatever_blocks_its_source(state):
+    assert SportsDashboard._sports_source_state_provenance(state) is SourceProvenance.STALE_CACHE
+    assert SportsDashboard._sports_source_state_provenance(state.replace("STALE ", "")) is SourceProvenance.LOCAL_FALLBACK
+
+
 def test_a_region_drawn_from_kept_data_is_not_covered_by_its_old_picture(monkeypatch, tmp_path):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
     now = datetime(2026, 12, 22, 20, 0, tzinfo=ZoneInfo("America/Los_Angeles"))

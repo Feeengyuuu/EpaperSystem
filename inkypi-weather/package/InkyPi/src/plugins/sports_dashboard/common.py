@@ -3479,6 +3479,9 @@ class SportsDashboardCommonMixin:
         if isinstance(source_state, SourceProvenance):
             return source_state
         state = str(source_state or "").strip().upper()
+        # Kept data is what is drawn, whatever keeps it from being read anew ("PANDASCORE STALE LIMIT").
+        if "STALE" in state:
+            return SourceProvenance.STALE_CACHE
         if any(
             marker in state
             for marker in (
@@ -3495,8 +3498,6 @@ class SportsDashboardCommonMixin:
             )
         ):
             return SourceProvenance.LOCAL_FALLBACK
-        if "STALE" in state:
-            return SourceProvenance.STALE_CACHE
         if "CACHE" in state:
             return SourceProvenance.FRESH_CACHE
         if "LIVE" in state or state in {"API", "SCREENSHOT"}:

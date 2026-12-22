@@ -36,6 +36,8 @@ SHOWN = 3
 UNKNOWN_NAMES = {"", "tbd", "tba", "bye", "qualifier", "to be determined"}
 LATE_ROUNDS = {"Quarterfinal", "Semifinal", "Final"}
 RECENT_WINDOW = timedelta(hours=12)
+# How long after its start a match in a kept reading may still be in play.
+LIVE_WINDOW = timedelta(hours=6)
 ROUNDS_ZH = {"Round 1": "第一轮", "Round 2": "第二轮", "Round 3": "第三轮", "Round 4": "第四轮", "Round of 16": "16强",
              "Quarterfinal": "1/4决赛", "Semifinal": "半决赛", "Final": "决赛", "Round Robin": "小组赛",
              "Group Stage": "小组赛"}
@@ -216,8 +218,9 @@ def _scheduled_start(match):
     return _date(match.get("date"))
 
 
-def _playable(match, now):
-    """Apply the same rules before the cache limit and when reading an older draw."""
+def _playable(match, now, fresh=True):
+    """Apply the same rules before the cache limit and when reading an older draw. A kept reading
+    (not ``fresh``) never says that a match ended."""
     players = match.get("players") or []
     if len(players) != 2 or any(str(p.get("name") or "").strip().casefold() in UNKNOWN_NAMES for p in players):
         return False
@@ -233,7 +236,7 @@ def _playable(match, now):
             return False
         # A walkover can have a winner without any set scores.
         return any(p.get("winner") or p.get("sets") for p in players)
-    return match.get("state") == "in"
+    return match.get("state") == "in" and (fresh or not start or now < start + LIVE_WINDOW)
 
 
 def _ordered(matches):
@@ -311,7 +314,7 @@ def card_columns(card):
     return card.get("columns") or [dict(tours[tour], tour=tour) for tour in TOURS if tour in tours]
 
 
-def build_card(tours, now):
+def build_card(tours, now, *, fresh=True):
     """{"sport": "TENNIS", "status", "tours": {tour: {"tournament", "shown"}}, "columns": [...]} or
     None: "tours" is each tour's main tournament, "columns" what the panel draws (_columns)."""
     now = now.astimezone(timezone.utc)
@@ -319,7 +322,7 @@ def build_card(tours, now):
     for tour in TOURS:
         events = []
         for event in ((tours or {}).get(tour) or {}).get("tournaments") or []:
-            matches = [match for match in event["matches"] if _playable(match, now)]
+            matches = [match for match in event["matches"] if _playable(match, now, fresh)]
             if matches:
                 events.append(dict(event, matches=matches, name_zh=tournament_zh(event.get("name")) or event.get("name_zh")))
         if events:
@@ -387,7 +390,7 @@ def load_card(plugin, settings, now):
         return data
 
     data, state = extra_feeds.load(plugin, settings, "tennis", VERSION, fetch, TTL_SECONDS, now, label="ESPN TENNIS")
-    return build_card(data, now), state
+    return build_card(data, now, fresh=not state.endswith("STALE")), state
 
 
 def prepare_display(plugin, settings, card, now):

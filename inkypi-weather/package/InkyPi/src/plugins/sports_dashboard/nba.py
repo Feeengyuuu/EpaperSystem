@@ -15,6 +15,11 @@ class NBAMixin:
             events = self._nba_take_parsed_events(payload, timezone_info)
             if events is None:
                 events = self._parse_nba_espn_events(payload, timezone_info)
+            if source_state == "ESPN STALE":
+                # A kept reading never says that a game ended: past its window it is no longer in play.
+                now = datetime.now(timezone.utc)
+                events = [event for event in events
+                          if not self._is_nba_live_event(event) or now < event["start"] + NBA_INFERRED_LIVE_WINDOW]
             return events, source_state
         except TaskCancelled:
             raise
