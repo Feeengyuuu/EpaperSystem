@@ -27,6 +27,7 @@ from plugins.sports_dashboard.football_espn import FOOTBALL_EVENT_LIMIT
 from plugins.sports_dashboard import arena
 from plugins.sports_dashboard.logo_pixels import clear_flat_ground, fit_large_logo, fit_region, logo_pixels
 from plugins.sports_dashboard.ncaa_localization import NCAA_ADDITIONAL_SCHOOLS
+from plugins.sports_dashboard.region_steps import region_steps, step_finished
 from plugins.sports_dashboard.render_fonts import render_font, render_font_scope
 from plugins.sports_dashboard.score_fonts import fit_score, score_font, stat_font
 from plugins.sports_dashboard.source_credits import draw_source_credit
@@ -2947,6 +2948,7 @@ class SportsDashboardCommonMixin:
         provenance = self._sports_source_state_provenance(source_state)
         return panel.convert("RGB"), provenance, source_state
 
+    @region_steps("football")
     def _render_selected_football_panel(
         self,
         settings,
@@ -2967,17 +2969,21 @@ class SportsDashboardCommonMixin:
                 timezone_info,
                 now,
             )
+            step_finished("worldcup")
         panel_kind = self._select_football_panel_kind(mode, now, worldcup_summary)
         # Respect a pinned CSL/World Cup and the automatic World Cup window. On
         # another sport's turn, don't also fetch two unused football schedules.
         if panel_kind == "club":
             result = arena.try_panel(self, settings, dimensions, now)
+            step_finished("arena:none" if result is None else "arena:drawn")
             if result is not None:
                 return result
         if mode == "auto" and panel_kind != "worldcup":
             csl_summary = self._load_csl_route_summary(settings, device_config, timezone_info, now)
+            step_finished("csl")
             club_summary = self._load_club_route_summary(settings, device_config, timezone_info, now)
             panel_kind = self._select_football_panel_kind(mode, now, worldcup_summary, csl_summary, club_summary)
+            step_finished(f"chosen:{panel_kind}")
         if panel_kind != "club":
             self._record_region_choice("football", now, ["CSL" if panel_kind == "csl" else "WORLDCUP"], settings)
         if panel_kind == "csl":
@@ -2990,6 +2996,7 @@ class SportsDashboardCommonMixin:
                 now,
                 csl_summary,
             )
+            step_finished("drawn:csl")
             return panel, provenance, source, None
         if panel_kind == "club":
             panel, provenance, source = self._render_club_football_slot(
@@ -3000,6 +3007,7 @@ class SportsDashboardCommonMixin:
                 now,
                 club_summary,
             )
+            step_finished("drawn:club")
             return panel, provenance, source, None
         return self._render_worldcup_slot(
             settings,

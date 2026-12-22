@@ -8,6 +8,7 @@ from runtime.refresh_contracts import TaskCancelled, TaskDeadlineExceeded
 from .common import *
 from .common import _normalize_country_alias, _safe_exception_text
 from .football_espn import fetch_scoreboard
+from .region_steps import step_finished
 from . import club_table, event_ranking
 from .club_football_localization import (
     CLUB_FOOTBALL_TEAM_LOCALIZATIONS,
@@ -1848,6 +1849,7 @@ class ClubFootballMixin:
             football_payload = {}
             espn_fetched_at = None
             football_fetched_at = None
+            espn_state = football_state = "none"
             try:
                 espn_payload, espn_state, espn_fetched_at = (
                     self._load_club_espn_league_payload(
@@ -1940,6 +1942,8 @@ class ClubFootballMixin:
                 football_events, espn_events
             )
             by_league[league_code] = merged_events
+            # The states say which of the league's sources were asked over the network.
+            step_finished(f"club:{league_code}/{espn_state}/{football_state}".replace(" ", "-"))
             usable_event_count += len(merged_events)
 
         if (
