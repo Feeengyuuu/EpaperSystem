@@ -82,10 +82,6 @@
 			<label for="primaryColor" class="form-label">Primary Color:</label>
 			<input type="color" id="primaryColor" name="primaryColor" class="color-picker" value="#e61a1a" />
 		</div>
-		<div class="form-group">
-			<label for="highlightColor" class="form-label">Highlight Color:</label>
-			<input type="color" id="highlightColor" name="highlightColor" class="color-picker" value="#a30d0d" />
-		</div>
 </div>
 
 <fieldset class="form-group" style="border:1px solid var(--border-color); padding:12px;">
@@ -264,7 +260,6 @@
 				: pluginSettings.refreshOnDisplay !== 'false' && pluginSettings.refreshOnDisplay !== false;
 			refreshOnDisplay.value = refreshOnDisplayEnabled ? 'true' : 'false';
 			document.querySelector('[name=primaryColor]').value = pluginSettings.primaryColor || '#e61a1a';
-			document.querySelector('[name=highlightColor]').value = pluginSettings.highlightColor || '#a30d0d';
 			const weatherPanelEnabled = pluginSettings.weatherPanelBackground !== 'false' && pluginSettings.weatherPanelBackground !== false;
 			document.getElementById('weatherPanelBackground').checked = weatherPanelEnabled;
 			document.getElementById('weatherPanelBackground').value = weatherPanelEnabled ? 'true' : 'false';

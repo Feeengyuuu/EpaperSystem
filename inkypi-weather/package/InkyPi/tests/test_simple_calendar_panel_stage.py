@@ -36,7 +36,7 @@ def scene(host="clockwork_robot", pose=None, costume="appointment", lines=("ä¸Šå
 
 def render(plugin, selected_date, panel_scene=None, background=FREE_BACKGROUND):
     return plugin._render_calendar(
-        (800, 480), selected_date, (46, 46, 46), (163, 13, 13), LOCALE_DATA["en"], "en", "left",
+        (800, 480), selected_date, (46, 46, 46), LOCALE_DATA["en"], "en", "left",
         [], str(background), True, None, None, panel_scene,
     )
 
@@ -190,8 +190,8 @@ def test_generate_image_casts_the_scene_for_the_shown_moment(monkeypatch):
     captured = {}
 
     def capture(*args):
-        captured["background"] = args[8]
-        captured["scene"] = args[12]
+        captured["background"] = args[7]
+        captured["scene"] = args[11]
         return Image.new("RGB", (800, 480), "white")
 
     monkeypatch.setattr(plugin, "_render_calendar", capture)

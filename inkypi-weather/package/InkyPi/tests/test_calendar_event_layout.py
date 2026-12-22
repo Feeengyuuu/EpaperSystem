@@ -38,7 +38,7 @@ def test_september_agenda_shows_six_separate_events_without_label_overlap(monkey
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
     plugin = SimpleCalendar({"id": "simple_calendar"})
     result = plugin._render_calendar(
-        (800, 480), date(2026, 9, 8), (30, 80, 110), (180, 20, 20),
+        (800, 480), date(2026, 9, 8), (30, 80, 110),
         LOCALE_DATA["en"], "en", layout_position=layout, holiday_events=events(),
     )
     titles = [(t, b, f) for t, b, f in records if any(t.endswith(e["title"]) for e in events())]
@@ -68,7 +68,7 @@ def test_six_week_agenda_stays_inside_the_screen(monkeypatch, dimensions):
     august = [{**e, "date": date(2026, 8, e["date"].day)} for e in events()]
     plugin = SimpleCalendar({"id": "simple_calendar"})
     result = plugin._render_calendar(
-        dimensions, date(2026, 8, 1), (30, 80, 110), (180, 20, 20),
+        dimensions, date(2026, 8, 1), (30, 80, 110),
         LOCALE_DATA["en"], "en", holiday_events=august,
     )
     assert boxes
@@ -112,7 +112,7 @@ def test_dense_agenda_has_opaque_paper_and_room_for_short_sources(monkeypatch, n
     rows.extend({"date": selected.replace(day=d), "label": "ME", "title": f"Event {d}"} for d in range(22, 31))
     rows.extend({"date": date(2027, 1, 1), "label": label, "title": title}
                 for label, title in [("CN", "元旦"), ("US", "New Year's Day")])
-    with plugin._render_calendar((800, 480), selected, (30, 80, 110), (180, 20, 20),
+    with plugin._render_calendar((800, 480), selected, (30, 80, 110),
                                  LOCALE_DATA["en"], "en", holiday_events=rows, theme_palette=theme) as image:
         boxes = {text: box for text, box, _ in records if box[1] > 300}
         titles = [boxes[plugin._event_display_title(row)] for row in rows]
@@ -136,7 +136,7 @@ def test_last_week_marker_clears_agenda_rule(size):
     rows = [{"date": date(2026, 12, d), "label": "ME", "title": f"Event {d}", "color": marker}
             for d in range(23, 32)]
     plugin = SimpleCalendar({"id": "simple_calendar"})
-    with plugin._render_calendar(size, date(2026, 12, 20), (30, 80, 110), (180, 20, 20),
+    with plugin._render_calendar(size, date(2026, 12, 20), (30, 80, 110),
                                  LOCALE_DATA["en"], "en", holiday_events=rows) as image:
         # December 31 falls on Thursday, in the fifth column of the last week.
         xs = range(int(size[0] * 0.75), int(size[0] * 0.82))
@@ -151,7 +151,7 @@ def test_long_agenda_title_preserves_start_time_and_end_date(monkeypatch):
     rows = [{"date": selected, "label": "STEAM", "time": "08:15", "title": "冬季特别活动和年末限时优惠 至1/4"}]
     rows.extend({"date": selected.replace(day=d), "label": "ME", "title": f"Event {d}"} for d in range(23, 30))
     plugin = SimpleCalendar({"id": "simple_calendar"})
-    with plugin._render_calendar((800, 480), selected, (30, 80, 110), (180, 20, 20),
+    with plugin._render_calendar((800, 480), selected, (30, 80, 110),
                                  LOCALE_DATA["en"], "en", holiday_events=rows):
         title, box = next((t, b) for t, b, _ in records if b[1] > 300 and t.startswith("08:15"))
         source = next(b for t, b, _ in records if b[1] > 300 and t == "STEAM")
@@ -169,7 +169,7 @@ def test_a_long_agenda_runs_on_into_a_second_column(monkeypatch, layout):
     ]
     plugin = SimpleCalendar({"id": "simple_calendar"})
     result = plugin._render_calendar(
-        (800, 480), date(2026, 9, 8), (30, 80, 110), (180, 20, 20),
+        (800, 480), date(2026, 9, 8), (30, 80, 110),
         LOCALE_DATA["en"], "en", layout_position=layout, holiday_events=events() + later,
     )
     titles = []
@@ -191,7 +191,7 @@ def test_an_agenda_that_fits_one_column_spans_the_band(monkeypatch):
     later = {"date": date(2026, 9, 28), "label": "ME", "title": "体检"}
     plugin = SimpleCalendar({"id": "simple_calendar"})
     result = plugin._render_calendar(
-        (800, 480), date(2026, 9, 8), (30, 80, 110), (180, 20, 20),
+        (800, 480), date(2026, 9, 8), (30, 80, 110),
         LOCALE_DATA["en"], "en", holiday_events=near + [later],
     )
     drawn = [text for text, _, _ in records]
@@ -211,7 +211,7 @@ def test_next_month_follows_this_month_under_its_heading(monkeypatch, selected, 
         {"date": following.replace(day=4), "label": "ME", "title": "Future D"},
     ]
     plugin = SimpleCalendar({"id": "simple_calendar"})
-    result = plugin._render_calendar((800, 480), selected, (30, 80, 110), (180, 20, 20),
+    result = plugin._render_calendar((800, 480), selected, (30, 80, 110),
                                     LOCALE_DATA["en"], "en", holiday_events=current + list(reversed(future)))
     words = [text for text, _, _ in records]
     order = ["Item 0", "Item 6", "NEXT MONTH", "Future A", "Future B", "Future C", "Future D"]
@@ -230,7 +230,7 @@ def test_a_heading_never_ends_a_column(monkeypatch):
     current = [{"date": date(2026, 9, 10 + index), "label": "ME", "title": f"Item {index}"} for index in range(6)]
     future = [{"date": date(2026, 10, 1 + index), "label": "ME", "title": f"Future {index}"} for index in range(3)]
     plugin = SimpleCalendar({"id": "simple_calendar"})
-    result = plugin._render_calendar((800, 480), date(2026, 9, 9), (30, 80, 110), (180, 20, 20),
+    result = plugin._render_calendar((800, 480), date(2026, 9, 9), (30, 80, 110),
                                     LOCALE_DATA["en"], "en", holiday_events=current + future)
     boxes = {text: box for text, box, _ in records if text.startswith(("Item ", "Future ", "NEXT MONTH"))}
     # Six events fill the first column but its last row; the heading opens the second, over its events.
@@ -248,7 +248,7 @@ def test_next_month_can_be_shown_after_all_current_events_have_elapsed(monkeypat
         return original(draw, xy, value, *args, **kwargs)
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", text)
     plugin = SimpleCalendar({"id": "simple_calendar"})
-    result = plugin._render_calendar((800, 480), date(2026, 9, 30), (30, 80, 110), (180, 20, 20),
+    result = plugin._render_calendar((800, 480), date(2026, 9, 30), (30, 80, 110),
         LOCALE_DATA["en"], "en", holiday_events=[{"date": date(2026, 10, 1), "label": "ME", "title": "Next appointment"}])
     assert "NEXT MONTH" in drawn and any(word.startswith("Next app") for word in drawn)
     assert "NEXT" not in drawn

@@ -1713,7 +1713,6 @@ def test_calendar_render_uses_original_ui_font_resolver(monkeypatch):
         (800, 480),
         date(2026, 7, 11),
         (230, 26, 26),
-        (163, 13, 13),
         LOCALE_DATA["en"],
         "en",
     )

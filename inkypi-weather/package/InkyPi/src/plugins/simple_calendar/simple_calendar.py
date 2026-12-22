@@ -27,7 +27,7 @@ from plugins.base_plugin.render_provenance import (
     attach_source_provenance,
 )
 from plugins.context_cache import read_contexts
-from plugins.simple_calendar import cn_holidays, panel_scene
+from plugins.simple_calendar import cn_holidays, marker_pen, panel_scene
 from plugins.simple_calendar.panel_stage import PanelStageMixin
 from plugins.simple_calendar.game_events import GameEventProvider, enabled as game_events_enabled
 from plugins.simple_calendar.apple_events import AppleEventProvider
@@ -227,8 +227,8 @@ _LETTER_W, _LETTER_H = 5, 7
 
 
 # The month's wall-calendar page (calendar_page/): inset, room above for the binder rings,
-# hard shadow, ring size and spacing; four red-marker crosses strike off the days gone by and
-# a drop of blood lands on today (calendar_page/marks.source.json).
+# hard shadow, ring size and spacing. A red marker strikes off the days gone by and
+# rings today (marker_pen.py).
 CALENDAR_PAGE_DIR = Path(__file__).with_name("calendar_page")
 CALENDAR_PAGE_INSET = 3
 CALENDAR_PAGE_TOP = 8
@@ -239,7 +239,6 @@ CALENDAR_PAGE_CONTENT_TOP = 0
 CALENDAR_RING_HEIGHT = 24
 CALENDAR_RING_PITCH = 42
 CALENDAR_RING_MARGIN = 22
-CALENDAR_CROSS_VARIANTS = 4
 # The month table: a dot every CALENDAR_GRID_DOT_STEP px between its cells, stopping this far short
 # of the table's edges (px).
 CALENDAR_GRID_DOT_STEP, CALENDAR_GRID_INSET = 3, 6
@@ -254,19 +253,6 @@ CALENDAR_AGENDA_BAND = 132
 CALENDAR_AGENDA_FADE = 8
 # The agenda runs at most this many rows down a column (two columns side by side).
 CALENDAR_AGENDA_ROWS = 7
-# A cross is scribbled over a past day like a hand with a red marker would: about as wide as
-# the day's cell, at a slant and off-centre that change with the date (so its strokes run out
-# of the cell), and the struck-off number shows through it.
-CALENDAR_CROSS_SPAN = (1.035, 0.9)
-CALENDAR_CROSS_TILT = 10
-CALENDAR_CROSS_SHIFT = 0.08
-CALENDAR_CROSS_OPACITY = 0.88
-# Today's blood drop: its splat's radius as a share of the art (marks.source.json), drawn this
-# much larger than the old today circle; the falling drop and drips reach past the cell.
-CALENDAR_BLOOD_SPLAT = 0.2585
-CALENDAR_BLOOD_SCALE = 1.16
-# A dark outline keeps today's number crisp on any part of the drop.
-CALENDAR_BLOOD_INK = (60, 0, 6)
 
 
 @lru_cache(maxsize=4)
@@ -385,10 +371,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
 
         theme_palette = self._theme_palette_for_render(settings.get("_inkypi_theme"))
         primary_color = self._parse_color(settings.get("primaryColor"), (230, 26, 26))
-        highlight_color = self._parse_color(settings.get("highlightColor"), (163, 13, 13))
         if theme_palette:
             primary_color = theme_palette["accent"]
-            highlight_color = theme_palette["accent"]
         layout_position = settings.get("layoutPosition", "left").lower()
         theme_render_only = self._setting_enabled(settings.get("_theme_render_only"))
         display_render = self._setting_enabled(
@@ -460,7 +444,6 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             dimensions,
             selected_date,
             primary_color,
-            highlight_color,
             locale_data,
             language,
             layout_position,
@@ -484,7 +467,6 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         dimensions,
         selected_date,
         primary_color,
-        highlight_color,
         locale_data,
         language,
         layout_position="left",
@@ -513,7 +495,6 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         surface = (255, 255, 255)
         panel_bg = (248, 248, 247)
         divider = (220, 220, 220)
-        selected_text = (255, 255, 255)
         text_color = (0, 0, 0)
         muted_text = (132, 132, 132)
         if theme_palette:
@@ -523,11 +504,6 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             divider = theme_palette["rule"]
             text_color = theme_palette["ink"]
             muted_text = theme_palette["muted"]
-            selected_text = self._highest_contrast_color(
-                highlight_color,
-                theme_palette["background"],
-                theme_palette["ink"],
-            )
 
         img = Image.new("RGB", (W, H), surface)
         draw = ImageDraw.Draw(img)
@@ -702,6 +678,7 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         year_font = self._get_calendar_ui_font(year_font_size)
         header_font = self._get_calendar_ui_font(header_font_size)
         day_font = self._get_calendar_ui_font(day_font_size)
+        today_font = self._get_calendar_ui_font(day_font_size, bold=True)
 
         top_pad = int(cal_h * 0.045)
         month_y = c_top + top_pad
@@ -772,16 +749,18 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         self._draw_month_grid(draw, (grid_left, grid_top_y - int(header_font_size * 0.40), grid_right_edge,
                                      grid_top_y + row_h * num_weeks), grid_top_y, col_w, row_h, num_weeks, text_color)
 
-        # Today's blood drop goes down first: its splashes and drips sit under every other day's
-        # number and cross, and today's number is printed on top of it.
-        bled = False
+        # Today's ring goes down first: where it runs into the next cells it passes under their
+        # numbers and crosses. It is tall enough to take in today's event dots too.
+        dots_drop = today_circle_r * 0.62 + 8
         for week_idx, week in enumerate(cal_grid):
             if selected_date.day in week:
-                bled = self._bleed_on_day(
+                self._ring_day(
                     img,
+                    selected_date,
                     (grid_left + col_w * week.index(selected_date.day) + col_w / 2,
                      grid_top_y + row_h * week_idx + row_h / 2),
-                    today_circle_r,
+                    (col_w, row_h),
+                    dots_drop,
                 )
         for week_idx, week in enumerate(cal_grid):
             row_cy = grid_top_y + row_h * week_idx + row_h / 2
@@ -791,17 +770,9 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 col_cx = grid_left + col_w * dow + col_w / 2
 
                 if day == selected_date.day:
-                    # Today: a drop of blood has just landed on it (the old circle if the art is missing).
-                    if not bled:
-                        draw.ellipse(
-                            [col_cx - today_circle_r, row_cy - today_circle_r,
-                             col_cx + today_circle_r, row_cy + today_circle_r],
-                            fill=highlight_color,
-                        )
                     draw.text(
                         (col_cx, row_cy), str(day),
-                        fill=selected_text, font=day_font, anchor="mm",
-                        stroke_width=2 if bled else 0, stroke_fill=CALENDAR_BLOOD_INK,
+                        fill=text_color, font=today_font, anchor="mm",
                     )
                 elif day < selected_date.day:
                     # A day already lived: its number fades and a red marker cross strikes it off.
@@ -820,10 +791,8 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                         draw,
                         holiday_events_by_day[day],
                         col_cx,
-                        row_cy + today_circle_r * 0.62 + 8,
+                        row_cy + dots_drop,
                         min(col_w, row_h),
-                        selected=day == selected_date.day,
-                        selected_color=selected_text,
                     )
                     # China's 休 (a day off) or 班 (a make-up workday) at the number's top right.
                     day_off = self._day_off_kind(holiday_events_by_day[day])
@@ -921,35 +890,19 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
                 draw.point((x, y), fill=ink)
 
     @staticmethod
-    def _bleed_on_day(img, centre, radius):
-        """Paste the blood drop with its splat centred on today, sized off the today circle's
-        radius; False when the art is missing."""
-        drop = _calendar_page_art("blood_today.png")
-        if drop is None:
-            return False
-        side = max(16, round(radius * CALENDAR_BLOOD_SCALE / CALENDAR_BLOOD_SPLAT))
-        drop = drop.resize((side, side), Image.LANCZOS)
-        img.paste(drop, (round(centre[0] - side / 2), round(centre[1] - side / 2)), drop)
-        return True
+    def _ring_day(img, day, centre, cell, dots_drop):
+        """Ring today by hand in red marker: round its number and, ``dots_drop`` below the
+        number's middle, its event dots."""
+        radii = (cell[0] * 0.46, dots_drop + 4)
+        mark = marker_pen.draw_ring(day, radii, cell)
+        img.paste(mark, (round(centre[0] - mark.width / 2), round(centre[1] + 2 - mark.height / 2)), mark)
 
     @staticmethod
     def _cross_off_day(img, day, centre, cell):
-        """Scribble one of the marker crosses over a past day, overshooting its ``cell`` (width,
-        height); the cross, slant and offset are the same for that date every time."""
-        seed = day.toordinal()
-        variant = 1 + (seed * 7 + day.day) % CALENDAR_CROSS_VARIANTS
-        mark = _calendar_page_art(f"cross_{variant}.png")
-        if mark is None:
-            return
-        width = max(8, round(cell[0] * CALENDAR_CROSS_SPAN[0]))
-        height = max(8, round(cell[1] * CALENDAR_CROSS_SPAN[1]))
-        tilt = (seed * 37) % (2 * CALENDAR_CROSS_TILT + 1) - CALENDAR_CROSS_TILT
-        mark = mark.resize((width, height), Image.LANCZOS).rotate(tilt, resample=Image.BICUBIC, expand=True)
-        shift_x = ((seed * 13) % 9 - 4) / 4 * cell[0] * CALENDAR_CROSS_SHIFT
-        shift_y = ((seed * 29) % 9 - 4) / 4 * cell[1] * CALENDAR_CROSS_SHIFT
-        alpha = mark.getchannel("A").point(lambda value: round(value * CALENDAR_CROSS_OPACITY))
-        img.paste(mark, (round(centre[0] + shift_x - mark.width / 2), round(centre[1] + shift_y - mark.height / 2)),
-                  alpha)
+        """Strike a past day off with its own hand-drawn marker cross, about as large as its
+        ``cell`` (width, height); a date's cross is the same every time."""
+        mark = marker_pen.draw_cross(day, cell)
+        img.paste(mark, (round(centre[0] - mark.width / 2), round(centre[1] - mark.height / 2)), mark)
 
     def _draw_focus_panel_background(self, img, left, top, right, bottom, panel_bg, weather_panel_background_path):
         panel_w = right - left
@@ -2803,15 +2756,13 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
         x,
         y,
         cell_size,
-        selected=False,
-        selected_color=(255, 255, 255),
     ):
         radius = max(int(cell_size * 0.055), 3)
         gap = radius * 3
         shown = events[:3]
         start_x = x - gap * (len(shown) - 1) / 2
         for index, event in enumerate(shown):
-            color = selected_color if selected else event.get("color", (80, 80, 80))
+            color = event.get("color", (80, 80, 80))
             cx = start_x + gap * index
             draw.ellipse([cx - radius, y - radius, cx + radius, y + radius], fill=color)
 
@@ -3180,13 +3131,6 @@ class SimpleCalendar(PanelStageMixin, BasePlugin):
             return ImageColor.getrgb(str(value))
         except Exception:
             return fallback
-
-    @classmethod
-    def _highest_contrast_color(cls, background, first, second):
-        return max(
-            (first, second),
-            key=lambda candidate: cls._contrast_ratio(background, candidate),
-        )
 
     _contrast_ratio = staticmethod(contrast_ratio)
 
