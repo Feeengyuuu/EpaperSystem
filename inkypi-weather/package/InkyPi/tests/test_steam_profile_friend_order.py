@@ -3,7 +3,7 @@
 from PIL import Image
 import pytest
 
-from plugins.steam_profile_dashboard.console_renderer import FRIEND_LIST, _Console, render_console
+from plugins.steam_profile_dashboard.console_renderer import _Console, render_console
 from plugins.steam_profile_dashboard.steam_profile_dashboard import SteamProfileDashboard
 
 OFFLINE, ONLINE, BUSY, AWAY, SNOOZE, TRADE, PLAY = range(7)
@@ -19,7 +19,7 @@ def friend(name, state, game=None, **extra):
 @pytest.fixture
 def plugin(monkeypatch):
     plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
-    monkeypatch.setattr(plugin, "_game_background", lambda *_args: None, raising=False)
+    monkeypatch.setattr(plugin, "_game_background", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(plugin, "_game_square_icon", lambda *_args: None)
     monkeypatch.setattr(plugin, "_avatar_image",
                         lambda _url, size, **_kwargs: Image.new("RGB", (size, size)))
@@ -32,20 +32,19 @@ def panel_names(plugin, monkeypatch, friends):
     names = []
     original = _Console.text
 
-    def record(self, box, value, *args, **kwargs):
+    def record(self, xy, value, *args, **kwargs):
         # Capture actual friend names; geometry may adapt to population.
-        left, top, _right, bottom = box
-        if (FRIEND_LIST[0] <= left < FRIEND_LIST[2] and FRIEND_LIST[1] <= top < FRIEND_LIST[3]
-                and str(value) in {plugin._friend_display_id(friend) for friend in friends}):
+        if str(value) in {plugin._friend_display_id(friend) for friend in friends}:
             names.append(str(value))
-        return original(self, box, value, *args, **kwargs)
+        return original(self, xy, value, *args, **kwargs)
 
     monkeypatch.setattr(_Console, "text", record)
     data = {"profile": {"personaname": "Owner"}, "friends": friends, "friend_count": len(friends),
             "online_friend_count": sum(1 for item in friends if item["personastate"]),
             "recent_games": [], "owned_games": [], "badges": {}}
     render_console(plugin, data, (800, 480))
-    return names
+    # A one-character name is also the initial in its missing portrait.
+    return list(dict.fromkeys(names))
 
 
 def test_sorted_friends_put_games_then_online_then_other_presence(plugin):

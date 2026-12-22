@@ -9,9 +9,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from plugins.steam_profile_dashboard import steam_profile_dashboard as steam_profile_module
 from plugins.steam_profile_dashboard.steam_profile_dashboard import (
-    STEAM_SECTION_WORDMARK_IMAGES,
-    STEAM_SECTION_WORDMARK_SIZES,
-    STEAM_SECTION_WORDMARK_Y_OFFSET,
     SteamProfileDashboard,
 )
 from plugins.base_plugin.render_provenance import (  # noqa: E402
@@ -200,67 +197,6 @@ def test_force_refresh_aliases_bypass_fresh_steam_dashboard_cache(
     assert read_source_provenance(stale) is SourceProvenance.STALE_CACHE
     assert stale.info["inkypi_skip_cache"] is True
     assert len(context_calls) == 2
-
-
-def test_section_wordmark_assets_are_transparent_and_sized():
-    plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
-
-    for key, image_name in STEAM_SECTION_WORDMARK_IMAGES.items():
-        path = Path(plugin.get_plugin_dir(image_name))
-        assert path.exists()
-        with Image.open(path) as source:
-            asset = source.convert("RGBA")
-        assert asset.size == STEAM_SECTION_WORDMARK_SIZES[key]
-        assert asset.getchannel("A").getbbox() is not None
-        corners = [
-            asset.getpixel((0, 0)),
-            asset.getpixel((asset.width - 1, 0)),
-            asset.getpixel((0, asset.height - 1)),
-            asset.getpixel((asset.width - 1, asset.height - 1)),
-        ]
-        assert all(pixel[3] == 0 for pixel in corners)
-
-
-def test_section_wordmark_images_are_recolored_for_dark_panel_readability():
-    plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
-
-    for key in STEAM_SECTION_WORDMARK_IMAGES:
-        wordmark = plugin._section_wordmark_image(key)
-        assert wordmark is not None
-        assert wordmark.size == STEAM_SECTION_WORDMARK_SIZES[key]
-
-        alpha = wordmark.getchannel("A")
-        dark_panel = Image.new("RGBA", wordmark.size, (0, 0, 0, 255))
-        dark_panel.alpha_composite(wordmark)
-        luminance_values = []
-        accent_pixels = 0
-        for py in range(wordmark.height):
-            for px in range(wordmark.width):
-                if alpha.getpixel((px, py)) < 128:
-                    continue
-                r, g, b, _a = dark_panel.getpixel((px, py))
-                luminance_values.append((r * 299 + g * 587 + b * 114) // 1000)
-                if g >= 120 and b >= 100 and g > r:
-                    accent_pixels += 1
-
-        assert luminance_values
-        assert sum(luminance_values) / len(luminance_values) >= 135
-        assert accent_pixels >= 400
-
-
-def test_section_wordmark_draws_with_configured_offset():
-    plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
-    image = Image.new("RGBA", (260, 80), (255, 255, 255, 0))
-    baseline = image.copy()
-
-    box = plugin._draw_section_wordmark(image, "recent_live", 20, 24)
-
-    expected_w, expected_h = STEAM_SECTION_WORDMARK_SIZES["recent_live"]
-    expected_y = 24 + STEAM_SECTION_WORDMARK_Y_OFFSET
-    assert box == (20, expected_y, 20 + expected_w, expected_y + expected_h)
-    diff = ImageChops.difference(image, baseline)
-    assert diff.crop(box).getbbox() is not None
-    assert diff.crop((0, 0, 19, image.height)).getbbox() is None
 
 
 def test_dashboard_renders_an_empty_profile():

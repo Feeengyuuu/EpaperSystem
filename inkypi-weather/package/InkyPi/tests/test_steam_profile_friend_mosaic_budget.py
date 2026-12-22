@@ -58,6 +58,15 @@ def records(count):
              f"https://avatars.steamstatic.com/sample-{index}.jpg") for index in range(count)]
 
 
+def page_labels(monkeypatch):
+    """The words the page writes, as they are written."""
+    labels = []
+    original = _Console.text
+    monkeypatch.setattr(_Console, "text", lambda self, xy, value, *args, **kwargs: (
+        labels.append(str(value)), original(self, xy, value, *args, **kwargs))[1])
+    return labels
+
+
 def seed(plugin, url):
     path = Path(plugin._avatar_cache_path(url))
     Image.new("RGB", (64, 64), (75, 125, 175)).save(path)
@@ -80,14 +89,17 @@ def test_slow_missing_avatars_share_eight_seconds_and_later_cached_avatar_still_
     assert len(subject.clients) == 1 and subject.clients[0].closed
 
 
-def test_missing_portraits_after_budget_are_counted_without_placeholder_faces(subject, monkeypatch):
+def test_friends_whose_portraits_missed_the_budget_keep_their_places(subject, monkeypatch):
     rows = records(9)
     seed(subject.plugin, rows[-1][1])
-    console = _Console(subject.plugin, {})
-    labels = []
-    monkeypatch.setattr(console, "text", lambda _box, text, *_args, **_kwargs: labels.append(text))
-    console._friend_tile(None, 710, 140, {}, [friend for friend, _url in rows])
-    assert labels == ["+8"]
+    for index, (friend, _url) in enumerate(rows):
+        friend.update(steamid=str(index), personaname=f"Friend {index}")
+    labels = page_labels(monkeypatch)
+    _Console(subject.plugin, {"friends": [friend for friend, _url in rows], "online_friend_count": 9,
+                              "friend_count": 57}).friends()
+    # Every name is there, an initial stands in for each of the eight missing portraits.
+    assert all(f"Friend {index}" in labels for index in range(9))
+    assert labels.count("F") == 8 and not any(text.startswith("+") for text in labels)
     assert len(subject.calls) == 4 and subject.clock.now == 108
 
 
@@ -177,7 +189,7 @@ def test_entire_friend_panel_shares_one_budget_after_game_art_and_counts_real_mi
     seed(subject.plugin, rows[-1][1])
     events, loads, acquired = [], [], []
 
-    def game_art(_data, _appid, size):
+    def game_art(_data, _appid, size, zoom=1.0):
         events.append("game")
         image = Image.new("RGB", size if isinstance(size, tuple) else (size, size))
         acquired.append(image)
@@ -201,16 +213,15 @@ def test_entire_friend_panel_shares_one_budget_after_game_art_and_counts_real_mi
     monkeypatch.setattr(console_renderer, "load_mosaic_avatars", avatars)
     monkeypatch.setattr(subject.plugin, "_avatar_image", lambda *_args, **_kwargs: pytest.fail("Legacy avatar fetch"))
     console = _Console(subject.plugin, {"friends": friends, "online_friend_count": 13, "friend_count": 57})
-    labels = []
-    monkeypatch.setattr(console, "text", lambda _box, text, *_args, **_kwargs: labels.append(text))
+    labels = page_labels(monkeypatch)
     console.friends()
 
     assert subject.clock.now == 108 and len(subject.calls) == 4
     assert events == ["game"] * 4 + ["avatar"] * 4
     assert len(loads) == 1 and loads[0] == (rows, 46)
-    # Two playing rows and a six-person crowd (a portrait where one was obtained, a ringed
-    # place otherwise); only the five online friends beyond the listed eight remain a number.
-    assert "+5" in labels and not any(text.endswith("more…") for text in labels)
+    # Two rows in a game and six others (a portrait where one was obtained, an initial
+    # otherwise); only the five online friends beyond the listed eight remain a number.
+    assert "+5" in labels
     assert all(client.closed for client in subject.clients)
     for image in acquired:
         with pytest.raises(ValueError, match="closed"):
@@ -224,13 +235,12 @@ def test_friend_panel_without_portrait_urls_never_requests_legacy_media(subject,
     monkeypatch.setattr(console_renderer, "load_mosaic_avatars",
                         lambda *_args, **_kwargs: pytest.fail("No portrait URLs should not start an optional batch"))
     console = _Console(subject.plugin, {"friends": friends, "online_friend_count": 8, "friend_count": 57})
-    labels = []
-    monkeypatch.setattr(console, "text", lambda _box, text, *_args, **_kwargs: labels.append(text))
+    labels = page_labels(monkeypatch)
     console.friends()
 
-    # Missing portrait media must not hide identities that fit in the adaptive grid.
+    # Missing portrait media must not hide who is online.
     assert all(labels.count(friend["personaname"]) == 1 for friend in friends)
-    assert not any("more" in label for label in labels)
+    assert not any(label.startswith("+") for label in labels)
     assert subject.clock.now == 100 and subject.clients == [] and subject.calls == []
 
 

@@ -6,7 +6,7 @@ GetPlayerAchievements needs the owner's key and is exercised with fixtures only.
 from datetime import datetime
 from types import SimpleNamespace
 
-from PIL import Image, ImageDraw
+from PIL import Image
 import pytest
 
 from plugins.steam_profile_dashboard import console_renderer, steam_profile_dashboard as module
@@ -111,8 +111,8 @@ def _data(progress):
 
 @pytest.fixture
 def drawn(plugin, monkeypatch):
-    monkeypatch.setattr(plugin, "_game_background", lambda _data, _appid, size: Image.new("RGB", size, (40, 60, 80)),
-                        raising=False)
+    monkeypatch.setattr(plugin, "_game_background",
+                        lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (40, 60, 80)))
     monkeypatch.setattr(plugin, "_game_square_icon", lambda _data, _appid, size: Image.new("RGB", (size, size)))
     monkeypatch.setattr(plugin, "_avatar_image", lambda _url, size, **_kwargs: Image.new("RGB", (size, size)))
     monkeypatch.setattr(plugin, "_profile_avatar_image", lambda _url, size: Image.new("RGB", (size, size)),
@@ -120,18 +120,13 @@ def drawn(plugin, monkeypatch):
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: None)
     monkeypatch.setattr(console_renderer, "load_mosaic_avatars", lambda owner, records, size: [])
     texts = []
-    original_text, original_draw = _Console.text, ImageDraw.ImageDraw.text
+    original = _Console.text
 
-    def record(self, box, value, *args, **kwargs):
+    def record(self, xy, value, *args, **kwargs):
         texts.append(str(value))
-        return original_text(self, box, value, *args, **kwargs)
-
-    def record_draw(self, xy, text, *args, **kwargs):
-        texts.append(str(text))
-        return original_draw(self, xy, text, *args, **kwargs)
+        return original(self, xy, value, *args, **kwargs)
 
     monkeypatch.setattr(_Console, "text", record)
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record_draw)
     return texts
 
 
@@ -139,15 +134,12 @@ def test_hero_shows_the_latest_update_progress_bar_and_rarest_unlock(plugin, dra
     progress = {"appid": "1245620", "news": {"date": 1793224089, "title": "Patch", "patch": True},
                 "achievements": {"total": 42, "unlocked": 25, "rarest": {"name": "群星的世纪", "percent": 16.5}}}
 
-    image = render_console(plugin, _data(progress), (800, 480))
+    render_console(plugin, _data(progress), (800, 480))
 
     day = datetime.fromtimestamp(1793224089).strftime("%m/%d")
     assert f"游戏中 · {day} 更新" in drawn
     assert {"成就", "25/42", "60%", "最稀有", "群星的世纪", "16.5% 玩家"} <= set(drawn)
     assert not any("AppID" in text for text in drawn if text.startswith("游戏中"))
-    # Everything stays inside the hero panel.
-    hero = image.crop((195, 43, 583, 205))
-    assert hero.getbbox() is not None
 
 
 def test_progress_for_another_game_is_not_shown_and_appid_stays(plugin, drawn):

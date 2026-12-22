@@ -3,8 +3,10 @@
     python tools/build_steam_rank_borders.py <sheet.png>
 
 The sheet is one GPT Image 2.5 (Sunburst) generation on a transparent background: ten
-tier borders in two rows of five, iron to challenger, each round an empty centre. Every
-border is cropped to its visible pixels, scaled to at most 256 px and written to the
+tier borders in two rows of five, iron to challenger, each round an empty centre. The
+borders do not keep to a grid of cells, so each is taken whole as one connected piece of
+the sheet, without its neighbours' wing tips or the generator's faint haze. Every border is
+cropped to its visible pixels, scaled to at most 256 px and written to the
 plugin's assets/rank/<tier>.png; borders.json records where each empty centre lies so the
 renderer can print the level number inside it.
 """
@@ -16,16 +18,59 @@ import sys
 from collections import deque
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops, ImageFilter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = REPO_ROOT / "inkypi-weather" / "package" / "InkyPi" / "src" / "plugins" / "steam_profile_dashboard"
 OUT = PLUGIN / "assets" / "rank"
 TIERS = ("iron", "bronze", "silver", "gold", "platinum",
          "emerald", "diamond", "master", "grandmaster", "challenger")
-COLUMNS, ROWS = 5, 2
+ROWS = 2
 VISIBLE_ALPHA = 24
+SOLID_ALPHA = 96
 MAX_SIDE = 256
+
+
+def border_pieces(sheet):
+    """The sheet's ten largest connected solid pieces, in tier order: (piece, its box) each.
+
+    A piece keeps the soft pixels beside its solid ones, so its edge stays smooth.
+    """
+    alpha = sheet.getchannel("A")
+    width, height = alpha.size
+    values = alpha.tobytes()
+    seen = bytearray(width * height)
+    pieces = []
+    for start in range(width * height):
+        if seen[start] or values[start] < SOLID_ALPHA:
+            continue
+        seen[start] = 1
+        queue, piece = deque([start]), []
+        while queue:
+            at = queue.popleft()
+            piece.append(at)
+            column = at % width
+            for near, inside in ((at - 1, column > 0), (at + 1, column < width - 1),
+                                 (at - width, at >= width), (at + width, at < width * (height - 1))):
+                if inside and not seen[near] and values[near] >= SOLID_ALPHA:
+                    seen[near] = 1
+                    queue.append(near)
+        pieces.append(piece)
+    borders = []
+    for piece in sorted(pieces, key=len, reverse=True)[:len(TIERS)]:
+        solid = bytearray(width * height)
+        for at in piece:
+            solid[at] = 255
+        mask = Image.frombytes("L", (width, height), bytes(solid)).filter(ImageFilter.MaxFilter(3))
+        kept = ImageChops.darker(alpha, mask)
+        box = kept.getbbox()
+        clean = sheet.crop(box)
+        clean.putalpha(kept.crop(box))
+        borders.append((clean, box))
+    if len(borders) < len(TIERS):
+        raise SystemExit(f"only {len(borders)} separate borders on the sheet")
+    return sorted(borders, key=lambda border: (
+        int((border[1][1] + border[1][3]) / 2 // (height / ROWS)), border[1][0]))
 
 
 def enclosed_hole(alpha):
@@ -61,15 +106,9 @@ def enclosed_hole(alpha):
 
 def main(sheet_path):
     sheet = Image.open(sheet_path).convert("RGBA")
-    cell_w, cell_h = sheet.width / COLUMNS, sheet.height / ROWS
     OUT.mkdir(parents=True, exist_ok=True)
     manifest = {}
-    for index, key in enumerate(TIERS):
-        column, row = index % COLUMNS, index // COLUMNS
-        cell = sheet.crop((round(column * cell_w), round(row * cell_h),
-                           round((column + 1) * cell_w), round((row + 1) * cell_h)))
-        visible = cell.getchannel("A").point(lambda value: 255 if value >= VISIBLE_ALPHA else 0)
-        border = cell.crop(visible.getbbox())
+    for key, (border, _box) in zip(TIERS, border_pieces(sheet)):
         border.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
         hole = enclosed_hole(border.getchannel("A"))
         if hole is None:

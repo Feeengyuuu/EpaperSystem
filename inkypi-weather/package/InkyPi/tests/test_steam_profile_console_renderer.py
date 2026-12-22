@@ -1,30 +1,34 @@
-"""Acceptance checks for the data-driven console, without network access."""
+"""Acceptance checks for the data-driven profile page, without network access."""
 
 import colorsys
 from collections import Counter
 from copy import deepcopy
+from types import SimpleNamespace
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops
 import pytest
 
 from plugins.steam_profile_dashboard import avatar_frame, console_renderer
-from plugins.steam_profile_dashboard.avatar_frame import (
-    AVATAR_BOX,
-    AVATAR_SIZE,
-    FRAME_ORIGIN,
-    OVERLAY_SIZE,
-    load_avatar_frame,
-)
+from plugins.steam_profile_dashboard.avatar_frame import AVATAR_SIZE, load_avatar_frame
 from plugins.steam_profile_dashboard.console_renderer import (
     _Console,
-    CANVAS,
-    CYAN,
-    FRIEND_LIST,
+    AVATAR_ORIGIN,
+    AVATAR_TILE,
+    AWAY,
+    DEFAULT_PALETTE,
+    FRIEND_COLUMN,
+    GAME_COLUMN,
     GREEN,
-    PANEL,
+    HOURS_COLUMN,
+    MEDALS,
+    STEAM_ONLINE,
+    WHITE,
     render_console,
 )
 from plugins.steam_profile_dashboard.steam_profile_dashboard import SteamProfileDashboard
+
+ICON = (200, 80, 40)
+FACE = (105, 120, 90)
 
 
 @pytest.fixture
@@ -62,302 +66,95 @@ def plugin(monkeypatch):
     plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
     plugin.asset_calls = []
 
-    def background(_data, appid, size):
+    def background(_data, appid, size, zoom=1.0):
         plugin.asset_calls.append(("background", str(appid), size))
         return Image.new("RGB", size, (130, 110, 70))
 
     def icon(_data, appid, size):
         plugin.asset_calls.append(("icon", str(appid), size))
-        return Image.new("RGB", (size, size), (200, 80, 40))
+        return Image.new("RGB", (size, size), ICON)
 
     def avatar(_url, size, **_kwargs):
         plugin.asset_calls.append(("avatar", "", size))
-        return Image.new("RGB", (size, size), (105, 120, 90))
+        return Image.new("RGB", (size, size), FACE)
 
-    def framed():
-        # A fixed frame whose opening clears the left margin keeps layout checks exact.
-        return load_avatar_frame("12")
-
-    monkeypatch.setattr(plugin, "_game_background", background, raising=False)
-    monkeypatch.setattr(plugin, "_next_avatar_frame", framed)
+    monkeypatch.setattr(plugin, "_game_background", background)
+    monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: load_avatar_frame("12"))
     monkeypatch.setattr(plugin, "_game_square_icon", icon)
     monkeypatch.setattr(plugin, "_avatar_image", avatar)
-    monkeypatch.setattr(plugin, "_profile_avatar_image", avatar, raising=False)
+    monkeypatch.setattr(plugin, "_profile_avatar_image", avatar)
     monkeypatch.setattr(console_renderer, "load_mosaic_avatars", lambda owner, records, size: [
-        (friend, owner._avatar_image(url, size, decorative_outline=False)) for friend, url in records
+        (friend, owner._avatar_image(url, size)) for friend, url in records
     ])
     return plugin
 
 
-def _first_avatar_call(plugin):
-    return next(call for call in plugin.asset_calls if call[0] == "avatar")
-
-
 @pytest.fixture
-def displayed(monkeypatch):
+def drawn(monkeypatch):
+    """Every line of type on the page: its words, ink box, size and colour."""
     records = []
     original = _Console.text
 
-    def record(self, box, value, *args, **kwargs):
-        records.append((box, str(value)))
-        return original(self, box, value, *args, **kwargs)
+    def record(self, xy, value, size=13, bold=False, fill=WHITE, anchor="lm", outline=0):
+        if str(value).strip():
+            box = self.draw.textbbox(xy, str(value), font=self.font(size, bold), anchor=anchor)
+            records.append(SimpleNamespace(value=str(value), box=box, size=size, fill=fill, outline=outline))
+        return original(self, xy, value, size, bold, fill, anchor, outline)
 
     monkeypatch.setattr(_Console, "text", record)
     return records
 
 
-def test_game_art_and_icons_are_preserved_over_a_solid_page_canvas(plugin, data, monkeypatch):
-    # The navy console's flat canvas; a game's hue washes the gaps instead (tested below).
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+def words(drawn, column=None):
+    return [line.value for line in drawn
+            if column is None or (column[0] <= line.box[0] < column[1] + 4 and line.box[1] > 186)]
+
+
+def crowd(data, playing, online, listed=None):
+    data["friends"] = [{"steamid": str(index), "personaname": f"Friend {index:02}",
+                        "personastate": 1 if index % 3 else 2, "avatarfull": f"cached-avatar-{index}"}
+                       for index in range(online if listed is None else listed)]
+    data["online_friend_count"] = online
+    for friend in data["friends"][:playing]:
+        friend.update(gameid="730", gameextrainfo="Counter-Strike 2")
+    return data["friends"]
+
+
+def _has(image, colour):
+    """Whether the colour shows, give or take the smoothing of a shape's edges."""
+    return sum(count for count, shown in image.getcolors(1 << 16)
+               if max(abs(a - b) for a, b in zip(shown, colour)) <= 12) > 20
+
+
+def hue(colour):
+    return colorsys.rgb_to_hsv(*(channel / 255 for channel in colour))[0]
+
+
+# --- the whole page --------------------------------------------------------------------------
+
+
+def test_each_shown_games_media_is_asked_for_once_and_before_any_friends_portrait(plugin, data):
     data["owned_games"].append({"appid": 99999, "name": "Not on screen", "playtime_forever": 1})
+    for index, appid in enumerate(("1172470", "2868840", "570")):
+        data["friends"][index].update(gameid=appid, gameextrainfo=f"Game {appid}")
     image = render_console(plugin, data, (800, 480))
-    assert image.mode == "RGB"
-    assert image.size == (800, 480)
-    backgrounds = Counter(appid for kind, appid, _ in plugin.asset_calls if kind == "background")
+
+    assert image.mode == "RGB" and image.size == (800, 480)
     icons = Counter(appid for kind, appid, _ in plugin.asset_calls if kind == "icon")
-    expected = Counter({"108600": 2, "3751260": 1, "1867240": 1, "292030": 1,
-                        "1454400": 1, "730": 1, "431960": 1})
-    # The game being played lends its art once more, small, for the page's colours.
-    assert backgrounds == expected + Counter({"108600": 1})
-    assert icons == expected
-    # The live friend's total belongs in the heading; the profile photo and the six online
-    # friends with available portraits are the only avatars fetched.
-    assert sum(kind == "avatar" for kind, _, _ in plugin.asset_calls) == 7
-    avatar_positions = [index for index, (kind, _, _) in enumerate(plugin.asset_calls)
-                        if kind == "avatar"]
-    game_positions = [index for index, (kind, _, _) in enumerate(plugin.asset_calls)
-                      if kind in {"background", "icon"}]
-    # Slow friend avatars cannot consume the shared game-icon network deadline.
-    assert max(game_positions) < avatar_positions[1]
-    # The requested flat colour belongs to the page underneath the game cards.
-    # The game artwork itself remains present, with the existing navy shading.
-    # The rank border starts at x=6; the canvas around it stays black.
-    # Frame 12, kept from before the whole-frame canvas, crosses the rail divider
-    # above the persona name and stops four pixels short of the hero panel.
-    for box in ((183, 174, 193, 480), (190, 0, 193, 480), (791, 0, 800, 480), (0, 178, 6, 480),
-                (0, 178, 12, 234), (0, 334, 12, 480)):
-        crop = image.crop(box)
-        assert ImageChops.difference(crop, Image.new("RGB", crop.size, CANVAS)).getbbox() is None
-    # Above it, the left margin and the divider gap hold the avatar frame and nothing else.
-    frame = load_avatar_frame("12").image
-    expected = Image.new("RGB", (800, 480), CANVAS)
-    expected.paste(frame, FRAME_ORIGIN, frame)
-    for box in ((0, 0, 12, 178), (183, 0, 190, 174)):
-        assert ImageChops.difference(image.crop(box), expected.crop(box)).getbbox() is None
-    assert image.getpixel((200, 50)) != PANEL
-    assert image.getpixel((235, 250)) != PANEL
-    assert image.getpixel((259, 450)) != PANEL
+    # The focus game's icon stands by its title and in the list; every other game's once.
+    assert icons == Counter({"108600": 2, "3751260": 1, "1867240": 1, "292030": 1, "1454400": 1,
+                             "730": 1, "431960": 1, "1172470": 1, "2868840": 1, "570": 1})
+    # The focus game lends its art twice, once small for the page's colours.
+    art = Counter(appid for kind, appid, _ in plugin.asset_calls if kind == "background")
+    assert art == Counter({"108600": 2, "1172470": 1, "2868840": 1, "570": 1})
+    avatars = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind == "avatar"]
+    games = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind != "avatar"]
+    assert len(avatars) == 7
+    # Slow friend avatars cannot consume the shared game-art network deadline.
+    assert max(games) < avatars[1]
 
 
-def test_game_rows_use_per_game_hours_and_global_stats_remain_account_totals(plugin, data, displayed):
-    render_console(plugin, data, (800, 480))
-    first_row = [text for box, text in displayed if 244 <= box[1] < 273]
-    assert "1h" in first_row
-    assert "3h" in first_row
-    rail = [text for box, text in displayed if box[0] < 181]
-    assert "47h" in rail
-    assert "1492h" in rail
-    assert any(text == "6/57" for _, text in displayed)
-
-
-def test_playing_row_badge_trails_off_between_the_name_and_hours(plugin, data, displayed):
-    data["profile"].update(gameid="108600", gameextrainfo="Project Zomboid")
-    render_console(plugin, data, (800, 480))
-    badge = [box for box, text in displayed if text == "正在游玩..." and 244 <= box[1] < 273]
-    assert badge
-    assert all(box[0] > 509 and box[2] < 599 for box in badge)
-
-
-def test_persona_name_sits_on_a_painted_stroke_in_the_game_hue(plugin, data, displayed, monkeypatch):
-    # The navy console: the default cyan accent sets the paint's hue.
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-    image = render_console(plugin, data, (800, 480))
-    x, y, right, bottom = console_renderer.NAME_STROKE_BOX
-    name = [box for box, text in displayed if text == "AshenOne"]
-    assert name and all(x < box[0] and box[2] < right and y < box[1] and box[3] <= bottom for box in name)
-    # The paint is the strip's dominant vivid colour; the dark name sits on it.
-    vivid = [colorsys.rgb_to_hsv(*(channel / 255 for channel in image.getpixel((px, py))))
-             for px in range(x, right, 2) for py in range(y, bottom, 2)]
-    vivid = [hsv for hsv in vivid if hsv[1] >= 0.5 and hsv[2] >= 0.6]
-    assert len(vivid) > 200
-    hue = Counter(round(h, 2) for h, _s, _v in vivid).most_common(1)[0][0]
-    assert abs(hue - _hue(CYAN)) < 0.05
-
-
-def test_the_game_picks_the_stroke_shape(plugin, data, monkeypatch):
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-    box = console_renderer.NAME_STROKE_BOX
-    first = render_console(plugin, dict(data, profile=dict(data["profile"], gameid="108600")), (800, 480))
-    other = render_console(plugin, dict(data, profile=dict(data["profile"], gameid="108601")), (800, 480))
-    assert ImageChops.difference(first.crop(box), other.crop(box)).getbbox() is not None
-
-
-def test_unknown_current_game_hours_are_not_filled_with_account_totals(plugin, data, displayed):
-    data["profile"].update(gameid="777777", gameextrainfo="New Release")
-    render_console(plugin, data, (800, 480))
-    first_row = [text for box, text in displayed if 244 <= box[1] < 273 and box[0] > 590]
-    assert first_row == ["—", "—"]
-    assert ("background", "777777", (388, 162)) in plugin.asset_calls
-    assert any(kind == "icon" and appid == "777777" for kind, appid, _ in plugin.asset_calls)
-
-
-def test_same_game_has_consistent_rounded_hours_in_recent_and_top_cards(plugin, data, displayed):
-    data["profile"].update(gameid="108600", gameextrainfo="Project Zomboid")
-    data["recent_games"][0]["playtime_forever"] = 39035
-    data["owned_games"][-1]["playtime_forever"] = 39035
-    render_console(plugin, data, (800, 480))
-    assert any(text == "651h" and box[0] == 701 and 244 <= box[1] < 273
-               for box, text in displayed)
-    assert any(text == "651h" and box[1] >= 400 for box, text in displayed)
-
-
-@pytest.mark.parametrize("name", ["Project Zomboid", "未来新游戏中文标题与世界探索之旅全新完整版"])
-def test_recent_visible_glyphs_and_hours_share_icon_vertical_center(plugin, data, name):
-    data["recent_games"][0]["name"] = name
-    image = render_console(plugin, data, (800, 480))
-    row_top, row_bottom = 244, 272
-    for left, right in ((243, 537), (599, 678), (701, 780)):
-        crop = image.crop((left, row_top, right, row_bottom))
-        bounds = _text_bounds(crop)
-        assert bounds is not None
-        ink_center = row_top + (bounds[1] + bounds[3] - 1) / 2
-        icon_center = 246 + (24 - 1) / 2
-        assert abs(ink_center - icon_center) <= 1
-
-
-@pytest.mark.parametrize("name", ["Project Zomboid", "The Blood of Dawnwalker 黎明行者之血"])
-def test_hero_icon_centers_on_the_visible_title_and_status_group(plugin, data, name, displayed):
-    data["profile"]["gameextrainfo"] = name
-    data["recent_games"][0]["name"] = name
-    image = render_console(plugin, data, (800, 480))
-    title_box = next(box for box, text in displayed if text == name and box[0] == 281)
-    status_box = next(box for box, text in displayed if text == "游戏中 · AppID 108600")
-    assert title_box[3] < status_box[1]
-    assert title_box[0] > 209 + 56
-    crop = image.crop((281, 43, 571, 205))
-    bounds = _text_bounds(crop)
-    assert bounds is not None
-    glyph_group_center = 43 + (bounds[1] + bounds[3] - 1) / 2
-    icon_top, icon_bottom = _hero_icon_rows(image)
-    assert icon_bottom - icon_top == 56
-    assert abs(glyph_group_center - (icon_top + icon_bottom - 1) / 2) <= 1
-    # The group stands on the card's foot, below the middle where game art carries its logo.
-    assert max(icon_bottom, 43 + bounds[3]) == 205 - console_renderer.HERO_FOOT_PAD
-
-
-def _hero_icon_rows(image):
-    """The first and one-past-last row of the fixture's flat hero icon."""
-    rows = [y for y in range(43, 205) if image.getpixel((209 + 28, y)) == (200, 80, 40)]
-    return rows[0], rows[-1] + 1
-
-
-def test_top_game_title_and_hours_group_centers_on_each_independent_icon(plugin, data):
-    image = render_console(plugin, data, (800, 480))
-    for x in (199, 396, 593):
-        crop = image.crop((x + 63, 400, x + 187, 459))
-        bounds = _text_bounds(crop)
-        assert bounds is not None
-        text_group_center = 400 + (bounds[1] + bounds[3] - 1) / 2
-        icon_center = 412 + (33 - 1) / 2
-        assert abs(text_group_center - icon_center) <= 1
-
-
-def _text_bounds(crop):
-    # The fixture's artwork stays below this level after shading.  This mask
-    # measures the real white/cyan glyph pixels independently of restored art.
-    channels = crop.split()
-    bright = ImageChops.lighter(ImageChops.lighter(channels[0], channels[1]), channels[2])
-    return bright.point(lambda value: 255 if value > 190 else 0).getbbox()
-
-
-def test_long_names_are_contained_and_do_not_replace_hour_columns(plugin, data, displayed, monkeypatch):
-    data["profile"]["personaname"] = "VeryLongSteamAccountName" * 8
-    data["profile"]["gameextrainfo"] = "这是一个很长的未来新游戏名称 " * 9
-    data["recent_games"][0]["name"] = data["profile"]["gameextrainfo"]
-    data["friends"][0]["personaname"] = "好友备注名字非常非常非常长" * 6
-    glyphs = []
-    original = ImageDraw.ImageDraw.text
-
-    def record(self, xy, text, *args, **kwargs):
-        result = original(self, xy, text, *args, **kwargs)
-        if kwargs.get("anchor") == "lt":
-            bounds = self.textbbox(xy, text, font=kwargs.get("font"),
-                                   anchor=kwargs.get("anchor"), stroke_width=0)
-            glyphs.append((bounds, self._image.size, text))
-        return result
-
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
-    image = render_console(plugin, data, (800, 480))
-    assert image.size == (800, 480)
-    assert glyphs
-    # Every actual glyph is constrained to its text tile, including two-line CJK
-    # game titles.  A small negative bearing is permitted and clipped by the tile.
-    overflows = [(bounds, size, text) for bounds, size, text in glyphs
-                 if bounds[2] > size[0] + 1 or bounds[3] > size[1] + 1]
-    assert not overflows
-    assert all(0 <= left < right <= 800 and 0 <= top < bottom <= 480
-               for (left, top, right, bottom), _ in displayed)
-    assert any(text == "1h" for _, text in displayed)
-    assert any(text == "3h" for _, text in displayed)
-
-
-@pytest.mark.parametrize("playing", [False, True])
-def test_old_steam_status_shows_the_sample_time_instead_of_claiming_it_is_live(plugin, displayed, playing):
-    profile = {"personastate": 1, "gameid": "730", "gameextrainfo": "Example"} if playing else {"personastate": 0}
-    data = {"profile": profile, "friend_count": 0, "online_friend_count": 0, "_cached_source_stale": True,
-            "updated_at": "2026-12-16 07:10"}
-    with render_console(plugin, data, (800, 480)):
-        values = [text for _, text in displayed]
-        assert "缓存 12/16 07:10" in values
-        assert "目前没有在线好友" not in values
-        assert "正在玩" not in values
-        if playing:
-            assert "当时在玩" in values
-
-
-def test_empty_offline_profile_and_unavailable_art_render_honestly(plugin, displayed, monkeypatch):
-    monkeypatch.setattr(plugin, "_game_background", lambda *_args: None)
-    monkeypatch.setattr(plugin, "_game_square_icon", lambda *_args: None)
-    image = render_console(plugin, {"profile": {"personastate": 0}, "friend_count": 0,
-                                    "online_friend_count": 0}, (800, 480))
-    values = [text for _, text in displayed]
-    assert "最近游玩" in values
-    assert "离线" in values
-    assert "目前没有在线好友" in values
-    assert "没有公开的近期游戏数据" in values
-    assert "暂无公开的累计游玩记录" in values
-    assert "正在玩" not in values
-    assert image.mode == "RGB"
-
-
-def test_offline_profile_with_recent_game_does_not_claim_playing(plugin, data, displayed):
-    data["profile"] = {"personaname": "AshenOne", "personastate": 0}
-    render_console(plugin, data, (800, 480))
-    assert "离线 · AppID 108600" in [text for _, text in displayed]
-    assert "正在玩" not in [text for _, text in displayed]
-
-
-def test_owned_fallback_is_not_mislabeled_as_recent_activity(plugin, data, displayed):
-    data["profile"] = {"personaname": "AshenOne", "personastate": 0}
-    data["recent_games"] = []
-    render_console(plugin, data, (800, 480))
-    values = [text for _, text in displayed]
-    assert "游戏精选" in values
-    assert "最近 / 常玩" in values
-    assert "最近游玩" not in values
-
-
-def test_friend_remark_and_game_activity_use_provider_display_names(plugin, data, displayed, monkeypatch):
-    data["friends"][0].update(remark="城", gameid="108600", gameextrainfo="Project Zomboid")
-    monkeypatch.setattr(plugin, "_friend_display_id", lambda friend: friend.get("remark") or friend["personaname"])
-    render_console(plugin, data, (800, 480))
-    friend_names = [text for box, text in displayed if box[0] == FRIEND_LIST[0] + 43]
-    assert "城" in friend_names
-    assert "Friend 0" not in friend_names
-    assert any(text == "Project Zomboid" and box[0] == FRIEND_LIST[0] + 61 for box, text in displayed)
-
-
-def test_selected_navy_design_is_stable_across_themes_and_scales_to_device(plugin, data):
+def test_day_and_night_are_the_same_page_and_the_data_is_left_alone(plugin, data):
     original = deepcopy(data)
     day = render_console(plugin, data, (800, 480), {"mode": "day"})
     night = render_console(plugin, data, (800, 480), {"mode": "night"})
@@ -366,447 +163,182 @@ def test_selected_navy_design_is_stable_across_themes_and_scales_to_device(plugi
     assert data == original
 
 
-def test_friend_game_activity_shows_the_game_icon_before_its_name(plugin, data, displayed):
-    data["friends"][0].update(gameid="1172470", gameextrainfo="Company of Heroes 3")
-    image = render_console(plugin, data, (800, 480))
-    x, y = FRIEND_LIST[:2]
-
-    assert ("icon", "1172470", 14) in plugin.asset_calls
-    # The actual playing state marks both the avatar's ring and the game's small icon.
-    assert image.getpixel((x + 50, y + 28)) == (200, 80, 40)
-    assert image.getpixel((x + 20, y + 1)) == GREEN
-    assert image.getpixel((x + 42, y + 26)) == GREEN
-    assert any(text == "Company of Heroes 3" and box[0] == x + 61 for box, text in displayed)
+LONG = "这是一个很长的未来新游戏名称 The Northern Lights"
 
 
-def test_playing_friend_cover_fills_the_right_rectangle_without_losing_image_detail(plugin):
-    console = _Console(plugin, {})
-    console.panel(console_renderer.FRIEND_PANEL, header=32)
-    x, y, right, _ = FRIEND_LIST
-    panel_right = console_renderer.FRIEND_PANEL[2]
-    width, height = right - x, console_renderer.FRIEND_PLAYING_H
-    cover = Image.new("RGB", (width, height))
-    draw = ImageDraw.Draw(cover)
-    for box, color in (((0, 0, 61, height), (230, 45, 35)),
-                       ((62, 0, 122, height), (35, 220, 50)),
-                       ((123, 0, width, height), (35, 75, 235))):
-        draw.rectangle(box, fill=color)
-    friend = {"personaname": "Friend", "gameid": "570", "gameextrainfo": "Dota 2"}
-    console._playing_friend(friend, y, {}, {"570": cover}, {})
-    for row in (y, y + height - 1):
-        # The cover remains identifiable behind the name and out to the square edge.
-        assert console.image.getpixel((x + 45, row))[0] > 155
-        assert console.image.getpixel((x + 105, row))[1] > 160
-        assert console.image.getpixel((panel_right - 1, row))[2] > 180
-        assert console.image.getpixel((panel_right, row)) == console.c["border"]
-    cover.close()
-
-
-def test_compact_playing_cover_stays_inside_its_own_column(plugin):
-    console = _Console(plugin, {})
-    before = console.image.crop((730, 46, 791, 84))
-    cover = Image.new("RGB", (184, 38), (245, 245, 235))
-    friend = {"personaname": "Friend", "gameid": "570", "gameextrainfo": "Dota 2"}
-    console._playing_friend(friend, 46, {}, {"570": cover}, {}, box=(600, 46, 730, 78))
-    assert ImageChops.difference(before, console.image.crop((730, 46, 791, 84))).getbbox() is None
-    before.close()
-    cover.close()
-
-
-def test_playing_friend_name_and_game_are_both_outlined_white(plugin):
-    console = _Console(plugin, {})
-    x, y, right, _ = FRIEND_LIST
-    cover = Image.new("RGB", (right - x, console_renderer.FRIEND_PLAYING_H), (245, 245, 235))
-    friend = {"personaname": "Bright Friend", "gameid": "570", "gameextrainfo": "Dota 2"}
-    console._playing_friend(friend, y, {}, {"570": cover}, {})
-    # The friend's name (bold) and the game (regular) both carry a dark stroke over the cover.
-    for box, least_white in (((x + 43, y + 1, right - 5, y + 19), 10), ((x + 43, y + 20, right - 4, y + 36), 3)):
-        pixels = dict((color, count) for count, color in console.image.crop(box).getcolors(1 << 16))
-        # A 10 px regular face inside a stroke keeps only a thin white core. Count
-        # near-white antialiasing too; the shaded cover is outside this tolerance.
-        white_ink = sum(count for color, count in pixels.items()
-                        if max(abs(value - target) for value, target in zip(color, console_renderer.WHITE)) <= 12)
-        assert white_ink > least_white
-        assert pixels.get(console.c["canvas"], 0) > 10
-    cover.close()
-
-
-@pytest.mark.parametrize("playing", [{"gameid": "570"}, {"gameextrainfo": "Dota 2"}])
-def test_playing_ring_is_retained_when_the_avatar_joins_the_pile(plugin, playing, monkeypatch):
-    console = _Console(plugin, {})
-    friend = {"personaname": "Playing", "personastate": 3, **playing}
-    avatar = Image.new("RGBA", (46, 46), (105, 120, 90, 255))
-    rings = []
-    original = _Console._friend_ring
-    monkeypatch.setattr(_Console, "_friend_ring", lambda self, *args, **kwargs: (
-        rings.append(args[1:4]), original(self, *args, **kwargs)))
-    console._friend_pile([friend], 1, 165, {}, {id(friend): avatar})
-    (x, y, size), = rings
-    # A full-size pile portrait keeps its 2 px playing ring rather than an away ring.
-    assert size >= 24
-    assert console.image.getpixel((x + size // 2, y - 2)) == GREEN
-    assert console.image.getpixel((x + size // 2, y + size // 2)) == (105, 120, 90)
-    avatar.close()
-
-
-
-@pytest.mark.parametrize("count, lines", [(3, [3]), (7, [4, 3]), (8, [4, 4])])
-def test_a_short_pile_takes_two_centred_lines_when_there_is_room(plugin, monkeypatch, count, lines):
-    console = _Console(plugin, {})
-    friends = [{"personaname": f"F{index}", "personastate": 1} for index in range(count)]
-    rings = []
-    original = _Console._friend_ring
-    monkeypatch.setattr(_Console, "_friend_ring", lambda self, *args, **kwargs: (
-        rings.append(args[1:4]), original(self, *args, **kwargs)))
-    # Below one in-game card (1 + 7 on 2026-10-28): room for two lines of full portraits.
-    top = console_renderer.FRIEND_LIST[1] + console_renderer.FRIEND_PLAYING_H + console_renderer.FRIEND_GAP
-    console._friend_pile(friends, count, top, {}, {})
-    rows = {}
-    for x, y, size in rings:
-        rows.setdefault(y, []).append(x)
-    assert [len(xs) for _y, xs in sorted(rows.items())] == lines
-    if len(lines) == 2:
-        left, right = console_renderer.FRIEND_LIST[0] + 3, console_renderer.FRIEND_LIST[2] - 3
-        size = rings[0][2]
-        for xs in rows.values():
-            # Each line is centred, its portraits apart (no overlap).
-            assert abs((min(xs) - left) - (right - (max(xs) + size))) <= 1
-            assert all(b - a >= size for a, b in zip(sorted(xs), sorted(xs)[1:]))
-        # Each friend's name sits under their own portrait, a little smaller than the pile's.
-        assert size <= console_renderer.FRIEND_GRID_AVATAR
-        for x, y, size in rings:
-            below = console.image.crop((x - 4, y + size + 3, x + size + 4, y + size + 14)).convert("L")
-            assert below.getextrema()[1] > 200
-
-def _crowd(data, playing, online, listed=None):
-    data["friends"] = [{"steamid": str(index), "personaname": f"Friend {index:02}",
-                        "personastate": 1 if index % 3 else 2, "avatarfull": f"cached-avatar-{index}"}
-                       for index in range(listed or online)]
-    data["online_friend_count"] = online
-    for friend in data["friends"][:playing]:
-        friend.update(gameid="730", gameextrainfo="Counter-Strike 2")
-    return data["friends"]
-
-
-@pytest.mark.parametrize("playing", [1, 2, 3])
-def test_crowd_beside_in_game_rows_is_drawn_as_portraits_not_counted(plugin, data, displayed, monkeypatch, playing):
-    friends = _crowd(data, playing, 15)
-    pasted = []
-    original = _Console._paste_friend_portrait
-    monkeypatch.setattr(_Console, "_paste_friend_portrait", lambda self, friend, x, y, size, portraits: (
-        pasted.append((friend["steamid"], size)), original(self, friend, x, y, size, portraits)))
-    render_console(plugin, data, (800, 480))
-    labels = [text for _box, text in displayed]
-    # Every online friend is a portrait: in-game rows, a full-size pile, then small ones.
-    assert {person for person, _size in pasted} == {friend["steamid"] for friend in friends}
-    assert not any(text.startswith("+") or text.endswith("more…") or text.startswith("另有") for text in labels)
-    pile = [size for person, size in pasted if int(person) >= playing]
-    assert max(pile) >= 24
-    # One in-game row leaves room for two full-size lines; beside more, the rest shrink.
-    assert (min(pile) == max(pile)) if playing == 1 else (min(pile) <= max(pile) // 2 + 1)
-    assert len([person for person, _size in pasted if int(person) < playing]) == playing
-
-
-def test_crowd_stays_inside_the_friends_panel(plugin, data, monkeypatch):
-    _crowd(data, 3, 15)
-    drawn = []
-    for name in ("ellipse", "rounded_rectangle"):
-        original = getattr(ImageDraw.ImageDraw, name)
-
-        def record(self, xy, *args, _original=original, **kwargs):
-            drawn.append(tuple(xy))
-            return _original(self, xy, *args, **kwargs)
-
-        monkeypatch.setattr(ImageDraw.ImageDraw, name, record)
-    pile = _Console._friend_pile
-    marks = []
-
-    def tracked(self, *args):
-        start = len(drawn)
-        pile(self, *args)
-        marks.extend(drawn[start:])
-
-    monkeypatch.setattr(_Console, "_friend_pile", tracked)
-    render_console(plugin, data, (800, 480))
-    assert marks
-    panel = console_renderer.FRIEND_PANEL
-    assert all(panel[0] < x0 and x1 < panel[2] and panel[1] < y0 and y1 < panel[3] for x0, y0, x1, y1 in marks)
-
-
-def test_people_beyond_the_loaded_crowd_are_counted_after_the_small_portraits(plugin, data, displayed):
-    # Eighteen listed (three in game) and twenty online: thirteen pile portraits at most,
-    # so the two listed beyond them and the two unlisted remain a number.
-    _crowd(data, 3, 20, listed=18)
-    render_console(plugin, data, (800, 480))
-    assert "+4" in [text for _box, text in displayed]
-
-
-def test_game_logos_sit_on_the_page_without_a_border(plugin, data):
-    image = render_console(plugin, data, (800, 480))
-    # Hero, four recent rows and the top three, as (x, y, size). A friend's
-    # game keeps its green in-game frame (see the friend activity test).
-    logos = ([(209, _hero_icon_rows(image)[0], 56)] + [(206, 246 + row * 29, 24) for row in range(4)]
-             + [(222 + rank * 197, 412, 33) for rank in range(3)])
-
-    for x, y, size in logos:
-        middle_x, middle_y = x + size // 2, y + size // 2
-        assert image.getpixel((middle_x, middle_y)) == (200, 80, 40)
-        for xy in ((x - 1, middle_y), (x + size, middle_y), (middle_x, y - 1), (middle_x, y + size)):
-            assert image.getpixel(xy) not in (CYAN, GREEN)
-
-
-def test_hero_game_title_is_outlined_over_its_artwork(plugin, data, monkeypatch):
-    # A bright, busy backdrop is where an unoutlined white title gets lost.
-    monkeypatch.setattr(plugin, "_game_background",
-                        lambda _data, appid, size: Image.new("RGB", size, (235, 235, 225)))
-    image = render_console(plugin, data, (800, 480))
-    title = image.crop((281, 100, 571, 205))
-    pixels = {color: count for count, color in title.getcolors(1 << 16)}
-
-    assert pixels[(242, 248, 253)] > 100
-    # The outline is the panel's own black ink, hugging the white glyphs.
-    assert pixels[CANVAS] > 100
-
-
-def test_friend_game_without_icon_keeps_the_status_dot(plugin, data, displayed, monkeypatch):
-    original = plugin._game_square_icon
-    monkeypatch.setattr(
-        plugin, "_game_square_icon",
-        lambda game_data, appid, size: None if str(appid) == "1172470" else original(game_data, appid, size),
-    )
-    data["friends"][0].update(gameid="1172470", gameextrainfo="Company of Heroes 3")
-    image = render_console(plugin, data, (800, 480))
-    x, y = FRIEND_LIST[:2]
-
-    # Without a game logo, the real playing state still has its green avatar ring.
-    assert image.getpixel((x + 20, y + 1)) == GREEN
-    assert any(text == "Company of Heroes 3" and box[0] == x + 43 for box, text in displayed)
-
-
-def test_friend_game_icons_are_fetched_before_any_friend_avatar(plugin, data):
-    for index, appid in enumerate(("1172470", "2868840", "570")):
-        data["friends"][index].update(gameid=appid, gameextrainfo=f"Game {appid}")
-    render_console(plugin, data, (800, 480))
-
-    friend_icons = [index for index, (kind, appid, size) in enumerate(plugin.asset_calls)
-                    if kind == "icon" and size == 14]
-    avatars = [index for index, (kind, _, _) in enumerate(plugin.asset_calls) if kind == "avatar"]
-    assert len(friend_icons) == 3
-    # Avatars after the profile photo are friend avatars; game media keeps priority.
-    assert max(friend_icons) < avatars[1]
-
-
-@pytest.mark.parametrize("count,avatar_size", [(0, None), (1, 38), (2, 22), (3, 18), (4, 18), (6, 12), (9, 12), (12, 12)])
-def test_overflow_mosaic_uses_only_remaining_avatar_records_inside_one_avatar_slot(plugin, monkeypatch, count, avatar_size):
-    calls = []
-
-    def avatar(url, size, **kwargs):
-        calls.append((url, size, kwargs))
-        return Image.new("RGB", (size, size), (170, 100, 60))
-
-    monkeypatch.setattr(plugin, "_avatar_image", avatar)
-    console = _Console(plugin, {})
-    before = console.image.copy()
-    remaining = [{"personaname": f"Hidden {index}", "avatarfull": f"cached-avatar-{index}"} for index in range(count)]
-    shown = console._friend_mosaic(remaining, 720, 140)
-
-    assert shown == min(count, 9)
-    assert [url for url, _size, _kwargs in calls] == [row["avatarfull"] for row in remaining[:9]]
-    assert all(size == avatar_size for _url, size, _kwargs in calls)
-    assert all(kwargs == {"decorative_outline": False} for _url, _size, kwargs in calls)
-    bounds = ImageChops.difference(before, console.image).getbbox()
-    if count:
-        assert bounds and 720 <= bounds[0] < bounds[2] <= 758 and 140 <= bounds[1] < bounds[3] <= 178
-    else:
-        assert bounds is None
-
-
-def test_two_large_mini_avatars_keep_both_circular_portraits_and_presence_rings(plugin, monkeypatch):
-    def avatar(url, size, **_kwargs):
-        result = Image.new("RGBA", (size, size))
-        ImageDraw.Draw(result).ellipse((0, 0, size - 1, size - 1), fill=url)
-        return result
-
-    monkeypatch.setattr(plugin, "_avatar_image", avatar)
-    console = _Console(plugin, {})
-    first = {"avatarfull": (80, 40, 20), "personastate": 1}
-    second = {"avatarfull": (20, 40, 80), "personastate": 2}
-    console._friend_mosaic([first, second], 720, 140)
-    assert console.image.getpixel((730, 150)) == first["avatarfull"]
-    assert console.image.getpixel((746, 166)) == second["avatarfull"]
-    assert console.image.getpixel((730, 140)) == console_renderer.STEAM_ONLINE
-    assert console.image.getpixel((746, 177)) == console_renderer.AWAY
-    # Neither diagonal circle covers the other's facing edge.
-    assert console.image.getpixel((738, 158)) == console_renderer.STEAM_ONLINE
-    assert console.image.getpixel((739, 159)) == console_renderer.AWAY
-
-
-@pytest.mark.parametrize("presence,colour", [
-    ({"personastate": 1}, console_renderer.STEAM_ONLINE),
-    ({"personastate": 5}, console_renderer.STEAM_ONLINE),
-    ({"personastate": "6"}, console_renderer.STEAM_ONLINE),
-    ({"personastate": 2}, console_renderer.AWAY),
-    ({"personastate": 3}, console_renderer.AWAY),
-    ({"personastate": 4}, console_renderer.AWAY),
-    ({"personastate": 3, "gameid": "730"}, GREEN),
-    ({"personastate": 1, "gameextrainfo": "Game"}, GREEN),
-])
-@pytest.mark.parametrize("count,ring_x,centre_y", [(3, 728, 148), (9, 725, 145)])
-def test_mini_rings_match_large_avatar_presence_without_covering_neighbours(
-        plugin, presence, colour, count, ring_x, centre_y):
-    friend = {"avatarfull": "cached-avatar", **presence}
-    console = _Console(plugin, {})
-    console._friend_ring(friend, 300, 100, size=18)
-    assert console.image.getpixel((308, 98)) == colour
-    before = console.image.copy()
-    console._friend_mosaic([friend] * count, 720, 140)
-
-    assert console.image.getpixel((ring_x, 140)) == colour
-    assert console.image.getpixel((ring_x, centre_y)) == (105, 120, 90)
-    # Both the 18px triangle and 12px dense grid leave their original column gap clear.
-    gap_x = 738 if count == 3 else 732
-    assert console.image.getpixel((gap_x, centre_y)) == before.getpixel((gap_x, centre_y))
-    bounds = ImageChops.difference(before, console.image).getbbox()
-    assert bounds and 720 <= bounds[0] < bounds[2] <= 758 and 140 <= bounds[1] < bounds[3] <= 178
-
-
-@pytest.mark.parametrize("count", [8, 15])
-def test_dense_grid_keeps_nine_named_friends_before_counting_hidden_people(plugin, data, displayed, count):
-    data["friends"] = [{"steamid": str(index), "personaname": f"Friend {index:02}", "personastate": 1,
-                        "avatarfull": f"cached-avatar-{index}"} for index in range(count)]
-    data["online_friend_count"] = count
-    render_console(plugin, data, (800, 480))
-    labels = [text for _box, text in displayed]
-    visible = min(count, 9)
-    assert all(f"Friend {index:02}" in labels for index in range(visible))
-    assert all(f"Friend {index:02}" not in labels for index in range(visible, count))
-    assert "+3" not in labels and "更多在线" not in labels
-    if count > visible:
-        assert f"另有 {count - visible} 位在线" in labels
-    else:
-        assert not any(text.startswith("另有") for text in labels)
-
-
-def test_six_online_friends_share_a_two_column_three_row_grid_without_tiny_overflow(plugin, data, displayed, monkeypatch):
-    circles = []
-    original = _Console._friend_ring
-
-    def ring(self, friend, x, y, size=38, **kwargs):
-        circles.append((friend["steamid"], x, y, size))
-        return original(self, friend, x, y, size, **kwargs)
-
-    monkeypatch.setattr(_Console, "_friend_ring", ring)
-    render_console(plugin, data, (800, 480))
-    assert len(circles) == 6
-    assert len({x for _person, x, _y, _size in circles}) == 2
-    assert len({y for _person, _x, y, _size in circles}) == 3
-    assert min(size for _person, _x, _y, size in circles) >= 30
-    labels = [text for _box, text in displayed]
-    assert all(friend["personaname"] in labels for friend in data["friends"])
-    assert not any(text.startswith("另有") for text in labels)
-    assert max(y + size for _person, _x, y, size in circles) > 175
-
-
-def test_long_friend_remarks_receive_full_width_rows_when_grid_names_would_be_clipped(plugin, data, monkeypatch):
-    boxes = []
-    original = _Console._friend_roster_row
+def _long_names(data):
+    data["profile"].update(personaname="VeryLongSteamAccountName_2026 终极玩家", gameextrainfo=LONG)
+    data["level"] = 1050
+    data["recent_games"][0]["name"] = LONG
+    data["owned_games"][-1]["name"] = LONG
+    crowd(data, 2, 5)
     for index, friend in enumerate(data["friends"]):
-        friend["_inkypi_friend_remark"] = f"Very Long Friendly Name {index}"
+        friend["personaname"] = ("好友备注名字非常非常长的一位" if index % 2 else "xX_NightOwl_Destroyer_Xx")
+    data["friends"][0]["gameextrainfo"] = LONG
+    data["game_progress"] = {"appid": "108600", "news": {"date": 1793224089, "patch": True},
+                             "achievements": {"total": 1420, "unlocked": 1250, "rarest": {
+                                 "name": "在一场游戏里不使用任何道具击败所有首领", "percent": 0.4}}}
 
-    def row(self, friend, box, *args):
-        boxes.append(box)
-        return original(self, friend, box, *args)
 
-    monkeypatch.setattr(_Console, "_friend_roster_row", row)
+def _private(data):
+    data.update(profile={"personaname": "AshenOne", "personastate": 1}, level=None, friend_count=None,
+                online_friend_count=None, friends=[], recent_games=[], owned_games=[], badges={})
+
+
+def _few_games(count):
+    def change(data):
+        data["owned_games"] = []
+        data["recent_games"] = data["recent_games"][:count]
+    return change
+
+
+PAGES = {
+    "as-is": lambda data: None, "long-names": _long_names, "private": _private,
+    "stale": lambda data: data.update(_cached_source_stale=True, updated_at="2026-12-16 07:10"),
+    **{f"{count}-games": _few_games(count) for count in (0, 1, 2, 3, 4)},
+    **{f"{playing}-of-{online}-friends": lambda data, p=playing, o=online: crowd(data, p, o)
+       for playing, online in ((0, 0), (0, 1), (1, 1), (0, 5), (0, 6), (0, 9), (0, 15), (1, 9), (2, 6), (3, 3),
+                               (3, 7), (3, 15), (4, 4), (4, 5), (6, 6))},
+    "crowd-beyond-the-list": lambda data: crowd(data, 3, 40, listed=18),
+}
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_no_line_of_type_is_cut_covers_another_or_leaves_its_column(plugin, data, drawn, monkeypatch, page):
+    PAGES[page](data)
+    shapes = []
+    original = _Console.shape
+    monkeypatch.setattr(_Console, "shape", lambda self, box, paint: (shapes.append(box), original(self, box, paint)))
     render_console(plugin, data, (800, 480))
-    assert len(boxes) == 6
-    assert all(box[0] == FRIEND_LIST[0] and box[2] == FRIEND_LIST[2] for box in boxes)
-    assert len({box[1] for box in boxes}) == 6
+
+    # Bars, rings and marks stay on the page too (a ring's box is a pixel larger than the ring).
+    assert all(0 <= left and right <= 800 and 0 <= top and bottom <= 481 for left, top, right, bottom in shapes)
+    assert drawn
+    for line in drawn:
+        left, top, right, bottom = line.box
+        assert "…" not in line.value
+        assert 0 <= left and right <= 800 and 0 <= top and bottom <= 480, line
+        if top > 186:
+            column = next(edges for edges in (FRIEND_COLUMN, HOURS_COLUMN, GAME_COLUMN) if left >= edges[0] - 2)
+            assert right <= column[1] + 12, line
+    for index, line in enumerate(drawn):
+        for other in drawn[index + 1:]:
+            across = min(line.box[2], other.box[2]) - max(line.box[0], other.box[0])
+            down = min(line.box[3], other.box[3]) - max(line.box[1], other.box[1])
+            assert across <= 1 or down <= 1, (line, other)
 
 
-def test_busy_friend_panel_shares_one_portrait_budget_and_keeps_a_place_for_a_missing_portrait(
-        plugin, data, displayed, monkeypatch):
-    friends = _crowd(data, 2, 13)
-    batches, rings = [], []
-    original = console_renderer.load_mosaic_avatars
-
-    def limited(owner, records, size):
-        batches.append(records)
-        # One crowd portrait is absent; its person keeps a ringed place instead of a count.
-        return original(owner, records[:5] + records[6:], size)
-
-    monkeypatch.setattr(console_renderer, "load_mosaic_avatars", limited)
-    ring_colour = _Console._friend_ring_colour
-    monkeypatch.setattr(_Console, "_friend_ring_colour", staticmethod(
-        lambda friend: (rings.append(friend["steamid"]), ring_colour(friend))[1]))
+def test_even_an_endless_name_keeps_the_hours_readable(plugin, data, drawn):
+    data["profile"]["personaname"] = "VeryLongSteamAccountName" * 8
+    data["profile"]["gameextrainfo"] = data["recent_games"][0]["name"] = LONG * 5
+    data["friends"][0]["personaname"] = "好友备注名字非常非常非常长" * 6
     render_console(plugin, data, (800, 480))
-    assert len(batches) == 1 and len(batches[0]) == 13
-    assert len({id(friend) for friend, _url in batches[0]}) == 13
-    assert {friend["steamid"] for friend in friends} <= set(rings)
-    assert "5" in rings
-    assert not any(text.startswith("+") for _box, text in displayed)
+    assert all(0 <= line.box[0] and line.box[2] <= 800 and line.box[3] <= 480 for line in drawn)
+    assert "近2周 1h" in words(drawn) and "3h" in words(drawn)
 
 
-def test_overflow_without_avatar_urls_keeps_a_count_instead_of_inventing_portraits(plugin, displayed):
-    console = _Console(plugin, {})
-    console._friend_tile(None, 710, 140, {}, [{"personaname": "Hidden"}] * 3)
-    assert not plugin.asset_calls
-    labels = [text for _box, text in displayed]
-    assert "+3" in labels and "Hidden" not in labels and "更多在线" not in labels
+def test_small_type_is_white_and_colour_stays_on_shapes_and_large_figures(plugin, data, drawn):
+    data["game_progress"] = {"appid": "108600", "news": None,
+                             "achievements": {"total": 42, "unlocked": 25,
+                                              "rarest": {"name": "Survivor", "percent": 1.5}}}
+    data["friends"][0].update(gameid="730", gameextrainfo="Counter-Strike 2")
+    image = render_console(plugin, data, (800, 480))
+
+    assert not [line.value for line in drawn if line.fill != WHITE and line.size < 15]
+    assert {"成就", "25/42", "60%", "最稀有", "Survivor", "1.5% 玩家", "游戏中 · AppID 108600"} <= set(words(drawn))
+    colours = {colour for _count, colour in image.crop((16, 380, 300, 470)).getcolors(1 << 16)}
+    assert MEDALS[0] in colours  # the gem
 
 
-def test_partial_missing_avatars_enlarge_the_available_portrait_and_count_every_missing_friend(plugin, displayed):
-    console = _Console(plugin, {})
-    friends = [{"personastate": 1, "avatarfull": "cached-avatar"}, {"personastate": 1}, {"personastate": 2}]
-    console._friend_tile(None, 710, 140, {}, friends)
-    assert plugin.asset_calls == [("avatar", "", 38)]
-    labels = [text for _box, text in displayed]
-    assert "+2" in labels and "更多在线" not in labels
+# --- the banner ------------------------------------------------------------------------------
 
 
-def test_official_asset_budget_covers_main_panels_and_four_friend_games(tmp_path):
-    plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
-    plugin._cache_dir = lambda: tmp_path
-    # Hero 1 + recent rows 4 + top three 3 + visible online friends 4.
-    assert plugin._official_game_assets().max_games >= 12
+def test_the_figures_are_the_accounts_totals(plugin, data, drawn):
+    render_console(plugin, data, (800, 480))
+    banner = [line.value for line in drawn if line.box[3] < 186]
+    for figure in ("4", "6/57", "47h", "1492h", "54", "59107", "103"):
+        assert figure in banner, figure
 
 
-def test_rail_avatar_keeps_its_size_inside_the_breakout_frame(plugin, data, monkeypatch):
-    # The navy console, so the rail behind the frame is its plain canvas.
+def test_what_a_private_profile_hides_is_a_dash_not_nought(plugin, data, drawn):
+    _private(data)
+    render_console(plugin, data, (800, 480))
+    banner = [line.value for line in drawn if line.box[3] < 186]
+    # Games, both hours, badges, XP and the level; friends in one figure.
+    assert banner.count("—") == 6 and "—/—" in banner
+    assert "0h" not in banner and "0" not in banner
+    assert "STEAM LEVEL" in banner and "未公开" in banner
+    assert not any(value.endswith(" LP") or value.startswith("距") for value in banner)
+    assert "好友列表暂不可用" in words(drawn) and "没有公开的近期游戏数据" in words(drawn)
+
+
+def test_level_zero_is_a_level_and_the_last_tier_has_no_next(plugin, data, drawn):
+    render_console(plugin, dict(data, level=0), (800, 480))
+    assert "0" in words(drawn) and "未公开" not in words(drawn)
+    drawn.clear()
+    render_console(plugin, dict(data, level=9000), (800, 480))
+    assert "9000" in words(drawn) and not any(value.startswith("距") for value in words(drawn))
+
+
+def test_persona_name_is_outlined_white_on_a_stroke_in_the_pages_hue(plugin, data, drawn, monkeypatch):
     monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
     image = render_console(plugin, data, (800, 480))
-    frame = load_avatar_frame("12")
-    avatar_left, avatar_top, avatar_right, avatar_bottom = AVATAR_BOX
-
-    assert _first_avatar_call(plugin) == ("avatar", "", AVATAR_SIZE)
-    for x in range(0, OVERLAY_SIZE[0], 3):
-        for y in range(0, OVERLAY_SIZE[1], 3):
-            opacity = frame.image.getpixel((x, y))[3]
-            shown = image.getpixel((FRAME_ORIGIN[0] + x, FRAME_ORIGIN[1] + y))
-            inside = avatar_left <= x < avatar_right and avatar_top <= y < avatar_bottom
-            mask = frame.mask.getpixel((x - avatar_left, y - avatar_top)) if inside else 0
-            if opacity == 255:
-                assert shown == frame.image.getpixel((x, y))[:3]
-            elif opacity == 0 and mask == 255:
-                assert shown == (105, 120, 90)
-            elif opacity == 0 and mask == 0 and not 179 <= x <= 183 and x < 190 and y < 175:
-                # Outside the opening nothing shows above the name, apart from the rail divider.
-                assert shown == CANVAS
-    assert image.getpixel((89, 89)) == (105, 120, 90)
+    x, y, right, bottom = console_renderer.NAME_STROKE_BOX
+    name, = [line for line in drawn if line.value == "AshenOne"]
+    assert x < name.box[0] and name.box[2] < right and y < name.box[1] and name.box[3] <= bottom
+    assert name.fill == WHITE and name.outline
+    vivid = [colorsys.rgb_to_hsv(*(channel / 255 for channel in image.getpixel((px, py))))
+             for px in range(x, name.box[2], 2) for py in range(y, bottom, 2)]
+    vivid = [round(h, 2) for h, s, v in vivid if s >= 0.5 and v >= 0.6]
+    assert len(vivid) > 200
+    assert abs(Counter(vivid).most_common(1)[0][0] - hue(DEFAULT_PALETTE["paint"])) < 0.05
 
 
-def test_the_whole_avatar_frame_lies_over_the_persona_name_and_hero_panel(plugin, data, monkeypatch):
+def test_the_game_picks_the_stroke_shape(plugin, data, monkeypatch):
     monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+    box = console_renderer.NAME_STROKE_BOX
+    first, other = (render_console(plugin, dict(data, profile=dict(data["profile"], gameid=appid)), (800, 480))
+                    for appid in ("108600", "108601"))
+    assert ImageChops.difference(first.crop(box), other.crop(box)).getbbox() is not None
+
+
+def test_the_profile_background_stands_behind_the_banner_only(plugin, data, monkeypatch):
+    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+    plain = render_console(plugin, deepcopy(data), (800, 480))
+    loaded = []
+
+    def background(url):
+        loaded.append(url)
+        return Image.new("RGB", (853, 480), (240, 200, 0))
+
+    monkeypatch.setattr(plugin, "_profile_background_image", background)
+    data["profile_background"] = {"url": "https://example.test/bg.jpg", "name": "Bg"}
+    image = render_console(plugin, data, (800, 480))
+
+    assert loaded == ["https://example.test/bg.jpg"]
+    top, bottom = image.getpixel((512, 80)), image.getpixel((512, 180))
+    # The picture's yellow, dark enough for white type, runs out toward the banner's foot.
+    assert top[0] > top[2] + 20 and sum(top) / 3 < 60 and sum(bottom) < sum(top)
+    below = (190, 187, 800, 480)
+    assert ImageChops.difference(image.crop(below), plain.crop(below)).getbbox() is None
+
+
+def test_the_avatar_frame_is_whole_and_nothing_covers_it(plugin, data, monkeypatch):
     frame = load_avatar_frame("90")
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: frame)
+    tiles = []
+    original = _Console.paste
+    monkeypatch.setattr(_Console, "paste", lambda self, tile, xy: (
+        tiles.append(tile) if xy == AVATAR_ORIGIN else None, original(self, tile, xy)))
     image = render_console(plugin, data, (800, 480))
 
-    # Every solid pixel of the frame shows as drawn, down over the name and across the panel's edge.
-    solid = [(x, y) for x in range(OVERLAY_SIZE[0]) for y in range(OVERLAY_SIZE[1])
-             if frame.image.getpixel((x, y))[3] == 255]
-    assert any(y >= 175 for _x, y in solid) and any(x >= 194 for x, _y in solid)
-    for x, y in solid:
-        assert image.getpixel((FRAME_ORIGIN[0] + x, FRAME_ORIGIN[1] + y)) == frame.image.getpixel((x, y))[:3]
+    assert next(call for call in plugin.asset_calls if call[0] == "avatar") == ("avatar", "", AVATAR_SIZE)
+    tile, = tiles
+    assert tile.size == (AVATAR_TILE, AVATAR_TILE)
+    solid = [(x, y) for x in range(AVATAR_TILE) for y in range(AVATAR_TILE) if tile.getpixel((x, y))[3] == 255]
+    assert len(solid) > 5000
+    assert all(image.getpixel((AVATAR_ORIGIN[0] + x, AVATAR_ORIGIN[1] + y)) == tile.getpixel((x, y))[:3]
+               for x, y in solid)
 
 
 def test_consecutive_renders_change_the_avatar_frame(plugin, data, monkeypatch):
@@ -819,23 +351,296 @@ def test_consecutive_renders_change_the_avatar_frame(plugin, data, monkeypatch):
         return frame
 
     monkeypatch.setattr(plugin, "_next_avatar_frame", rotate)
-    rails = [render_console(plugin, data, (800, 480)).crop((0, 0, 182, 178)) for _ in range(31)]
-
-    assert len(set(dealt[:30])) == 30  # one round deals each frame once
-    assert all(previous != current for previous, current in zip(dealt, dealt[1:]))
-    assert all(ImageChops.difference(a, b).getbbox() is not None for a, b in zip(rails, rails[1:]))
+    corners = [render_console(plugin, data, (800, 480)).crop((0, 0, 182, 178)) for _ in range(12)]
+    assert len(set(dealt)) == 12
+    assert all(ImageChops.difference(a, b).getbbox() is not None for a, b in zip(corners, corners[1:]))
 
 
-def test_rail_keeps_a_plain_avatar_when_no_frame_loads(plugin, data, monkeypatch):
+def test_the_avatar_stands_alone_when_no_frame_loads(plugin, data, monkeypatch):
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: None)
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-
     image = render_console(plugin, data, (800, 480))
+    assert image.getpixel((AVATAR_ORIGIN[0] + 75, AVATAR_ORIGIN[1] + 75)) == FACE
 
-    assert _first_avatar_call(plugin) == ("avatar", "", 146)
-    for xy in ((16, 16), (89, 89), (161, 161)):
-        assert image.getpixel(xy) == (105, 120, 90)
-    assert image.getpixel((10, 60)) == CANVAS
+
+# --- the page's colours ----------------------------------------------------------------------
+
+
+def test_game_palette_takes_the_hue_of_the_art_and_skips_grey_art():
+    assert console_renderer.game_palette(Image.new("RGB", (96, 54), (120, 120, 120))) is None
+    assert console_renderer.game_palette(None) is None
+    for colour in ((200, 40, 30), (40, 150, 140)):
+        palette = console_renderer.game_palette(Image.new("RGB", (96, 54), colour))
+        for role in ("surface", "line", "accent", "paint"):
+            assert abs(hue(palette[role]) - hue(colour)) < 0.03, role
+        # A dark page under light accents, so white text still reads.
+        assert max(palette["canvas"]) < 20 and max(palette["surface"]) < 60
+        assert sum(palette["accent"]) > 3 * 150
+
+
+def test_the_page_takes_the_colours_of_the_game_being_played(plugin, data, drawn, monkeypatch):
+    monkeypatch.setattr(plugin, "_game_background", lambda _data, appid, size, zoom=1.0: Image.new(
+        "RGB", size, (200, 40, 30) if str(appid) == "108600" else (40, 150, 140)))
+    for appid, colour in (("108600", (200, 40, 30)), ("730", (40, 150, 140))):
+        drawn.clear()
+        data["profile"].update(gameid=appid)
+        render_console(plugin, data, (800, 480))
+        heading, = [line for line in drawn if line.value == "在线好友"]
+        assert abs(hue(heading.fill) - hue(colour)) < 0.05
+
+
+# --- the game of the page --------------------------------------------------------------------
+
+
+def test_the_game_being_played_leads_in_green(plugin, data, drawn):
+    render_console(plugin, data, (800, 480))
+    heading, = [line for line in drawn if line.value == "正在玩" and line.size == 18]
+    assert heading.fill == GREEN
+    assert "NOW PLAYING" in words(drawn) and "游戏中 · AppID 108600" in words(drawn)
+
+
+def test_an_offline_profile_with_a_recent_game_does_not_claim_playing(plugin, data, drawn):
+    data["profile"] = {"personaname": "AshenOne", "personastate": 0}
+    render_console(plugin, data, (800, 480))
+    assert "离线 · AppID 108600" in words(drawn) and "RECENT ACTIVITY" in words(drawn)
+    assert "正在玩" not in words(drawn) and "最近 / 常玩" in words(drawn)
+
+
+def test_owned_favourites_are_not_labelled_recent_activity(plugin, data, drawn):
+    data["profile"] = {"personaname": "AshenOne", "personastate": 0}
+    data["recent_games"] = []
+    render_console(plugin, data, (800, 480))
+    assert {"游戏精选", "最近 / 常玩", "LIBRARY FAVORITES"} <= set(words(drawn))
+    assert "最近游玩" not in words(drawn)
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_a_stale_page_shows_the_samples_time_instead_of_claiming_it_is_live(plugin, data, drawn, playing):
+    data.update(friends=[], online_friend_count=0, _cached_source_stale=True, updated_at="2026-12-16 07:10")
+    if not playing:
+        data["profile"] = {"personastate": 0}
+    render_console(plugin, data, (800, 480))
+    assert "缓存 12/16 07:10" in words(drawn) and "当时没有在线好友" in words(drawn)
+    assert "目前没有在线好友" not in words(drawn) and "正在玩" not in words(drawn)
+    # Said over the game and in its row of the list.
+    assert words(drawn).count("当时在玩") == (2 if playing else 0)
+
+
+def test_a_stale_page_without_a_sample_time_still_says_it_is_cached(plugin, data, drawn):
+    data["_cached_source_stale"] = True
+    render_console(plugin, data, (800, 480))
+    assert "缓存资料" in words(drawn)
+
+
+def test_an_empty_profile_without_any_art_says_so(plugin, drawn, monkeypatch):
+    monkeypatch.setattr(plugin, "_game_background", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(plugin, "_game_square_icon", lambda *_args: None)
+    image = render_console(plugin, {"profile": {"personastate": 0}, "friend_count": 0,
+                                    "online_friend_count": 0}, (800, 480))
+    assert {"最近游玩", "离线", "目前没有在线好友", "没有公开的近期游戏数据", "暂无公开的累计游玩记录",
+            "暂无公开游戏"} <= set(words(drawn))
+    assert "正在玩" not in words(drawn)
+    assert image.mode == "RGB"
+
+
+def test_the_art_runs_into_the_page_without_an_edge(plugin, data, monkeypatch):
+    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+    monkeypatch.setattr(plugin, "_game_background",
+                        lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (235, 235, 225)))
+    image = render_console(plugin, data, (800, 480)).convert("L")
+    # From the art's middle to the next column no step stands out, and nothing is left of it there.
+    row = [image.getpixel((x, 270)) for x in range(120, 312)]
+    assert row[0] > 200 and row[-1] < 20
+    assert max(abs(a - b) for a, b in zip(row, row[1:])) <= 14
+
+
+def test_the_title_is_outlined_over_its_artwork(plugin, data, drawn, monkeypatch):
+    # A bright, busy backdrop is where an unoutlined white title gets lost.
+    monkeypatch.setattr(plugin, "_game_background",
+                        lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (235, 235, 225)))
+    image = render_console(plugin, data, (800, 480))
+    title, = [line for line in drawn if line.value == "Project Zomboid" and line.size >= 20]
+    left, top, right, bottom = title.box
+    pixels = {colour: count for count, colour in image.crop((left - 2, top - 2, right + 2, bottom + 2)).getcolors(1 << 16)}
+    canvas = console_renderer.game_palette(Image.new("RGB", (96, 31), (235, 235, 225))) or DEFAULT_PALETTE
+    assert title.outline and pixels[WHITE] > 100 and pixels[canvas["canvas"]] > 100
+
+
+# --- hours -----------------------------------------------------------------------------------
+
+
+def _rows(plugin, data):
+    return console_renderer._hour_rows(plugin, data, console_renderer._recent_games(plugin, data))
+
+
+def test_recent_and_most_played_games_are_one_list_by_total_hours(plugin, data):
+    rows = _rows(plugin, data)
+    assert [row["appid"] for row in rows] == ["1454400", "730", "431960", "292030", "1867240", "3751260", "108600"]
+    assert [row["playing"] for row in rows] == [False] * 6 + [True]
+
+
+def test_a_game_both_recent_and_most_played_has_one_row(plugin, data, drawn):
+    data["recent_games"][0]["playtime_forever"] = data["owned_games"][-1]["playtime_forever"] = 39035
+    rows = _rows(plugin, data)
+    assert [row["appid"] for row in rows].count("108600") == 1 and rows[0]["appid"] == "108600"
+    # The third most played game gives way, and nothing else does.
+    assert len(rows) == 6
+    render_console(plugin, data, (800, 480))
+    assert words(drawn, HOURS_COLUMN).count("651h") == 1
+
+
+def test_a_row_has_its_own_games_hours_never_the_accounts(plugin, data, drawn):
+    data["profile"].update(gameid="777777", gameextrainfo="New Release")
+    rows = _rows(plugin, data)
+    # Without public hours it stands last, whatever it is.
+    assert rows[-1] == {"appid": "777777", "name": "New Release", "fortnight": None, "total": None, "playing": True}
+    render_console(plugin, data, (800, 480))
+    assert "—" in words(drawn, HOURS_COLUMN) and "近2周 —" in words(drawn, HOURS_COLUMN)
+    assert "47h" not in words(drawn, HOURS_COLUMN) and "1492h" not in words(drawn, HOURS_COLUMN)
+
+
+def test_a_live_game_without_an_appid_is_marked_by_its_name(plugin, data):
+    data["profile"] = {"personaname": "AshenOne", "personastate": 1, "gameextrainfo": "WARDOGS"}
+    assert [row["name"] for row in _rows(plugin, data) if row["playing"]][:1] == ["WARDOGS"]
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 4, 7])
+def test_fewer_games_stand_larger_and_the_list_keeps_inside_the_page(plugin, data, drawn, count):
+    if count < 7:
+        _few_games(count)(data)
+    render_console(plugin, data, (800, 480))
+    totals = [line for line in drawn if line.value.endswith("h") and line.box[0] > HOURS_COLUMN[0]
+              and line.box[2] > HOURS_COLUMN[1] - 4 and line.box[2] <= HOURS_COLUMN[1] + 1 and line.box[1] > 215]
+    assert len(totals) == count
+    assert {line.size for line in totals} == {24 if count <= 3 else 20 if count == 4 else 15}
+    assert totals[-1].box[3] < 476
+    ranks = [line.value for line in drawn if line.box[2] < HOURS_COLUMN[0] + 22 and line.box[0] >= HOURS_COLUMN[0]
+             and line.value.isdigit() and line.box[1] > 215]
+    assert ranks == [str(index + 1) for index in range(count)]
+
+
+def test_the_row_of_the_game_being_played_says_so(plugin, data, drawn):
+    render_console(plugin, data, (800, 480))
+    assert words(drawn, HOURS_COLUMN).count("正在玩") == 1
+
+
+# --- friends ---------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("height", [264, 260, 200, 142, 84])
+@pytest.mark.parametrize("more", [0, 5])
+@pytest.mark.parametrize("count", range(1, 16))
+def test_the_friends_plan_fits_the_column_and_gives_everyone_a_place(count, more, height):
+    singles, pairs, lines, (_size, across, _step, line_height) = console_renderer._friend_plan(count, more, height)
+    assert singles * console_renderer.FRIEND_ROW_H <= height
+    assert pairs * console_renderer.FRIEND_PAIR_H + lines * line_height <= height
+    assert singles + pairs * 2 + lines * across >= count + bool(more)
+
+
+def test_friends_get_names_before_portraits_alone_and_large_portraits_before_small():
+    large, small = console_renderer.FRIEND_FACES
+    assert console_renderer._friend_plan(6, 0, 260) == (6, 0, 0, large)
+    assert console_renderer._friend_plan(9, 0, 260) == (0, 5, 0, large)
+    assert console_renderer._friend_plan(8, 0, 84) == (0, 0, 2, large)
+    assert console_renderer._friend_plan(12, 0, 84) == (0, 0, 2, small)
+    assert console_renderer._friend_plan(13, 0, 142) == (0, 2, 2, small)
+
+
+@pytest.mark.parametrize("playing, online", [(0, 1), (0, 6), (0, 9), (1, 9), (2, 6), (3, 7), (3, 15), (0, 15), (5, 5)])
+def test_everyone_online_has_a_portrait_and_a_missing_one_keeps_its_place(
+        plugin, data, drawn, monkeypatch, playing, online):
+    friends = crowd(data, playing, online)
+    batches, faces = [], []
+    original_load, original_face = console_renderer.load_mosaic_avatars, _Console._face
+    monkeypatch.setattr(console_renderer, "load_mosaic_avatars", lambda owner, records, size: (
+        batches.append((len(records), size)), original_load(owner, records[1:], size))[1])
+    monkeypatch.setattr(_Console, "_face", lambda self, friend, *args, **kwargs: (
+        faces.append(friend["steamid"]), original_face(self, friend, *args, **kwargs))[1])
+    render_console(plugin, data, (800, 480))
+    assert batches == [(online, 46)]
+    assert sorted(faces) == sorted(friend["steamid"] for friend in friends)
+    assert not any(value.startswith("+") for value in words(drawn))
+    # The friend whose portrait is missing is an initial in the ring.
+    assert words(drawn, FRIEND_COLUMN).count("F") == 1
+
+
+def test_friends_beyond_the_portraits_are_counted(plugin, data, drawn, monkeypatch):
+    crowd(data, 3, 40, listed=18)
+    faces = []
+    original = _Console._face
+    monkeypatch.setattr(_Console, "_face", lambda self, friend, *args, **kwargs: (
+        faces.append(friend["steamid"]), original(self, friend, *args, **kwargs))[1])
+    render_console(plugin, data, (800, 480))
+    assert f"+{40 - len(faces)}" in words(drawn)
+
+
+def test_a_friend_in_a_game_has_the_games_icon_and_whole_name(plugin, data, drawn):
+    data["friends"][3].update(gameid="1172470", gameextrainfo="Company of Heroes 3", remark="城",
+                              _inkypi_friend_remark="城")
+    render_console(plugin, data, (800, 480))
+    assert ("icon", "1172470", console_renderer.FRIEND_GAME_ICON) in plugin.asset_calls
+    names = words(drawn, FRIEND_COLUMN)
+    assert "Company of Heroes 3" in names and "城" in names and "Friend 3" not in names
+    # In a game comes first.
+    assert names.index("城") < names.index("Friend 0")
+
+
+def test_a_friends_words_stay_readable_over_bright_art(plugin, data, drawn, monkeypatch):
+    monkeypatch.setattr(plugin, "_game_background",
+                        lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (245, 245, 235)))
+    crowd(data, 1, 1)
+    image = render_console(plugin, data, (800, 480))
+    lines = [line for line in drawn if line.value in ("Friend 00", "Counter-Strike 2") and line.box[0] > FRIEND_COLUMN[0]]
+    assert len(lines) == 2
+    for line in lines:
+        assert line.fill == WHITE and line.outline == 2
+        left, top, right, bottom = line.box
+        # Just above and below the words the bright art is held down to a dark grey ...
+        around = [sum(image.getpixel((x, y))) / 3 for x in range(int(left), int(right), 3)
+                  for y in (int(top) - 4, int(bottom) + 3)]
+        assert max(around) < 60
+    # ... and past them it stands at nearly its full strength.
+    assert sum(image.getpixel((797, int(lines[0].box[3])))) / 3 > 130
+
+
+def test_a_friends_game_without_art_or_icon_keeps_ring_and_name(plugin, data, drawn, monkeypatch):
+    monkeypatch.setattr(plugin, "_game_background", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(plugin, "_game_square_icon", lambda *_args: None)
+    crowd(data, 1, 1)
+    image = render_console(plugin, data, (800, 480))
+    assert "Counter-Strike 2" in words(drawn, FRIEND_COLUMN)
+    assert _has(image.crop((586, 218, 645, 290)), GREEN)
+
+
+@pytest.mark.parametrize("presence, colour", [
+    ({"personastate": 1}, STEAM_ONLINE), ({"personastate": 5}, STEAM_ONLINE), ({"personastate": "6"}, STEAM_ONLINE),
+    ({"personastate": 2}, AWAY), ({"personastate": 3}, AWAY), ({"personastate": 4}, AWAY),
+    ({"personastate": 3, "gameid": "730"}, GREEN), ({"personastate": 1, "gameextrainfo": "Game"}, GREEN),
+])
+def test_a_portraits_ring_is_the_friends_presence(plugin, presence, colour):
+    console = _Console(plugin, {})
+    friend = {"personaname": "F", **presence}
+    with Image.new("RGBA", (46, 46), (*FACE, 255)) as avatar:
+        console._face(friend, 300, 100, 34, {id(friend): avatar})
+    assert _has(console.image.crop((296, 96, 338, 138)), colour)
+    assert console.image.getpixel((317, 117)) == FACE
+
+
+def test_an_empty_column_gets_the_hours_quiet_scene(plugin, data):
+    data.update(friends=[], online_friend_count=0)
+    first, second = (render_console(plugin, dict(data, updated_at=f"2026-12-22 {hour}:10"), (800, 480))
+                     .crop((640, 320, 800, 440)) for hour in ("10", "11"))
+    assert len(first.getcolors(1 << 16)) > 500
+    assert ImageChops.difference(first, second).getbbox() is not None
+
+
+# --- the plugin around it --------------------------------------------------------------------
+
+
+def test_official_asset_budget_covers_the_page(tmp_path):
+    plugin = SteamProfileDashboard({"id": "steam_profile_dashboard"})
+    plugin._cache_dir = lambda: tmp_path
+    # The hours list 7 (the focus game among them) + three friends' games and spare.
+    assert plugin._official_game_assets().max_games >= 12
 
 
 def test_style_version_moves_on_while_previous_cache_stays_compatible():
@@ -844,56 +649,12 @@ def test_style_version_moves_on_while_previous_cache_stays_compatible():
         STEAM_DASHBOARD_STYLE_VERSION,
     )
 
-    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-hero-foot-v53"
-    assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:5] == (
-        "midnight-console-game-progress-v52",
-        "midnight-console-full-cover-friends-v51",
-        "midnight-console-adaptive-roster-v50", "midnight-console-horizontal-friends-v49",
-        "midnight-console-adaptive-friend-mosaic-v48")
-    assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[5:12] == (
-        "midnight-console-whole-avatar-frame-v47",
-        "midnight-console-profile-backdrop-v46",
-        "midnight-console-game-hue-v45",
-        "midnight-console-outlined-hero-title-v44",
-        "midnight-console-presence-ordered-friends-v43",
-        "midnight-console-breakout-avatar-frames-v42",
-        "midnight-console-rotating-avatar-frames-v41",
-    )
-
-
-def _hue(colour):
-    return colorsys.rgb_to_hsv(*(channel / 255 for channel in colour))[0]
-
-
-def test_game_palette_takes_the_hue_of_the_art_and_skips_grey_art():
-    red = console_renderer.game_palette(Image.new("RGB", (96, 54), (200, 40, 30)))
-    teal = console_renderer.game_palette(Image.new("RGB", (96, 54), (40, 150, 140)))
-
-    assert console_renderer.game_palette(Image.new("RGB", (96, 54), (120, 120, 120))) is None
-    assert console_renderer.game_palette(None) is None
-    for palette, hue in ((red, _hue((200, 40, 30))), (teal, _hue((40, 150, 140)))):
-        for role in ("canvas", "panel", "header", "border", "accent", "glow"):
-            assert abs(_hue(palette[role]) - hue) < 0.03, role
-        # Dark panels under light accents, so white text still reads.
-        assert max(palette["panel"]) < 60
-        assert sum(palette["accent"]) > 3 * 150
-
-
-def test_the_page_takes_the_colours_of_the_game_being_played(plugin, data, monkeypatch):
-    def background(_data, appid, size):
-        plugin.asset_calls.append(("background", str(appid), size))
-        colour = (200, 40, 30) if str(appid) == "108600" else (40, 150, 140)
-        return Image.new("RGB", size, colour)
-
-    monkeypatch.setattr(plugin, "_game_background", background, raising=False)
-    playing = render_console(plugin, data, (800, 480))
-    data["profile"].update(gameid="730", gameextrainfo="Counter-Strike 2")
-    other = render_console(plugin, data, (800, 480))
-
-    # The panel colour between the friends' tiles follows each game's own hue.
-    gap = (FRIEND_LIST[0] + 1, 50)
-    assert abs(_hue(playing.getpixel(gap)) - _hue((200, 40, 30))) < 0.05
-    assert abs(_hue(other.getpixel(gap)) - _hue((40, 150, 140))) < 0.05
+    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-profile-banner-v54"
+    # The device redraws from what the released version saved until its next refresh.
+    assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:3] == (
+        "midnight-console-hero-foot-v53", "midnight-console-game-progress-v52",
+        "midnight-console-full-cover-friends-v51")
+    assert STEAM_DASHBOARD_STYLE_VERSION not in STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES
 
 
 def test_equipped_profile_background_becomes_a_still_image_record():
@@ -910,7 +671,7 @@ def test_equipped_profile_background_becomes_a_still_image_record():
         assert SteamProfileDashboard._profile_background_record(equipped) is None
 
 
-def test_equipped_mini_profile_background_is_preferred_for_the_rail():
+def test_equipped_mini_profile_background_is_preferred():
     record = SteamProfileDashboard._profile_background_record({"response": {
         "profile_background": {"image_large": "items/1091500/2f2692d068cb37afb353e8577b2c039da9fe7944.jpg"},
         "mini_profile_background": {"image_large": "items/1999520/b48f1a22a3752a3fd66c056b0728bcf3b67e740e.jpg",
@@ -926,110 +687,3 @@ def test_equipped_mini_profile_background_is_preferred_for_the_rail():
         "mini_profile_background": {"image_large": "https://evil.example/x.jpg"},
     }})
     assert fallback["slot"] == "profile_background"
-
-
-def test_rail_lays_the_profile_background_blurred_and_dimmed_behind_the_rail(plugin, data, monkeypatch):
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-    plain = render_console(plugin, deepcopy(data), (800, 480))
-    loaded = []
-
-    def background(url):
-        loaded.append(url)
-        return Image.new("RGB", (853, 480), (240, 200, 0))
-
-    monkeypatch.setattr(plugin, "_profile_background_image", background, raising=False)
-    data["profile_background"] = {"url": "https://example.test/bg.jpg", "name": "Bg"}
-    image = render_console(plugin, data, (800, 480))
-
-    assert loaded == ["https://example.test/bg.jpg"]
-    top, bottom = image.getpixel((10, 230)), image.getpixel((10, 470))
-    # A deep shade with the picture's yellow cast, darker toward the stats; the rest of the page is untouched.
-    assert top[0] > top[2] + 20 and sum(bottom) < sum(top)
-    assert top != plain.getpixel((10, 230))
-    assert ImageChops.difference(image.crop((183, 0, 800, 480)), plain.crop((183, 0, 800, 480))).getbbox() is None
-
-
-def test_one_overlapping_line_names_each_friend_under_their_portrait(plugin, monkeypatch):
-    console = _Console(plugin, {})
-    friends = [{"personaname": f"Friend{index}", "personastate": 1} for index in range(13)]
-    rings, texts = [], []
-    original_ring, original_text = _Console._friend_ring, _Console.text
-    monkeypatch.setattr(_Console, "_friend_ring", lambda self, *args, **kwargs: (
-        rings.append(args[1:4]), original_ring(self, *args, **kwargs)))
-    monkeypatch.setattr(_Console, "text", lambda self, box, value, *args, **kwargs: (
-        texts.append((tuple(box), str(value))), original_text(self, box, value, *args, **kwargs)))
-    # Below two in-game cards: one overlapping line, the rest as small portraits.
-    top = console_renderer.FRIEND_LIST[1] + 2 * (console_renderer.FRIEND_PLAYING_H + console_renderer.FRIEND_GAP)
-    console._friend_pile(friends, len(friends), top, {}, {})
-    big = sorted(rings)
-    named = {value: box for box, value in texts}
-    assert 2 <= len(big) < len(friends)
-    for index, (x, _y, size) in enumerate(big):
-        box = named[f"Friend{index}"]
-        assert abs((box[0] + box[2]) / 2 - (x + size / 2)) <= 1
-    # The small portraits' names run on to the right of the last slot, in one joined run.
-    joined = [(box, value) for box, value in texts if "、" in value]
-    assert joined and joined[0][0][0] > big[-1][0] + big[-1][2] / 2
-    assert joined[0][1].startswith(f"Friend{len(big)}")
-
-
-def test_hero_art_is_drawn_as_sharp_under_the_title_as_above_it(plugin, data, displayed, monkeypatch):
-    # Hard-edged bars stand in for lettering in the art; the veil is the only thing over them.
-    def bars(_data, _appid, size):
-        art = Image.new("RGB", size, (20, 30, 40))
-        pen = ImageDraw.Draw(art)
-        for left in range(0, size[0], 16):
-            pen.rectangle((left, 0, left + 7, size[1]), fill=(235, 235, 225))
-        return art
-
-    monkeypatch.setattr(plugin, "_game_background", bars, raising=False)
-    image = render_console(plugin, data, (800, 480))
-    status_box = next(box for box, text in displayed if text == "游戏中 · AppID 108600")
-    # The strip right of the text column, beside the facts, matches the same strip at the top.
-    top, foot = image.crop((572, 45, 583, 46)), image.crop((572, status_box[1], 583, status_box[1] + 1))
-    assert ImageChops.difference(top, foot).getbbox() is None
-
-
-def test_hero_facts_and_progress_words_are_white_and_colour_stays_on_shapes(plugin, data, monkeypatch):
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-    data["game_progress"] = {"appid": "108600", "news": None,
-                             "achievements": {"total": 42, "unlocked": 25,
-                                              "rarest": {"name": "Survivor", "percent": 1.5}}}
-    bitmaps, drawn = [], []
-    original_bitmap, original_draw = _Console._text_bitmap, ImageDraw.ImageDraw.text
-
-    def bitmap(self, text, width, height, size=14, color=console_renderer.WHITE, *args, **kwargs):
-        bitmaps.append((str(text), color))
-        return original_bitmap(self, text, width, height, size, color, *args, **kwargs)
-
-    def draw(self, xy, text, *args, **kwargs):
-        drawn.append((str(text), kwargs.get("fill")))
-        return original_draw(self, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(_Console, "_text_bitmap", bitmap)
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", draw)
-    image = render_console(plugin, data, (800, 480))
-
-    assert ("游戏中 · AppID 108600", console_renderer.WHITE) in bitmaps
-    for words in ("成就", "25/42", "60%", "最稀有", "Survivor", "1.5% 玩家"):
-        assert (words, console_renderer.WHITE) in drawn
-    # The bar keeps the page's accent and the gem its gold.
-    colours = {color for _count, color in image.crop((281, 150, 571, 205)).getcolors(1 << 16)}
-    assert CYAN in colours and console_renderer.RARE_GOLD in colours
-
-
-def test_small_type_on_the_rail_is_white(plugin, data, monkeypatch):
-    colours = {}
-    original = _Console.text
-
-    def record(self, box, value, size=14, color=console_renderer.WHITE, *args, **kwargs):
-        if box[2] <= 181:
-            colours[str(value)] = color
-        return original(self, box, value, size, color, *args, **kwargs)
-
-    monkeypatch.setattr(_Console, "text", record)
-    render_console(plugin, data, (800, 480))
-    for words in ("STEAM PLAYER", "游戏", "好友", "近2周", "总计", "徽章", "XP"):
-        assert colours[words] == console_renderer.WHITE, words
-    assert all(color == console_renderer.WHITE for words, color in colours.items()
-               if words.endswith(" LP") or words.startswith("距"))

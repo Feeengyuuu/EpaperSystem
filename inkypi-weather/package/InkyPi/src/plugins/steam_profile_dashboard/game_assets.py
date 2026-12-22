@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 
 from PIL import Image, ImageOps
 
-from plugins.steam_profile_dashboard.focal_crop import focused_cover_fit
+from plugins.steam_profile_dashboard.focal_crop import subject_cover_fit
 
 from runtime.long_task_executor import current_task_context
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
@@ -26,9 +26,10 @@ from utils.cache_manager import touch_in_use
 
 
 APPDETAILS_URL = "https://store.steampowered.com/api/appdetails"
-# The store's item API names an app's own community icon, demos included (whose AppHub page
-# only redirects to the store).
+# The store's item API names an app's library hero art and its own community icon, demos included
+# (whose AppHub page only redirects to the store).
 STORE_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/"
+ITEM_ASSET_URL = "https://shared.akamai.steamstatic.com/store_item_assets/"
 ICON_URL = "https://shared.fastly.steamstatic.com/community_assets/images/apps/{appid}/{icon_hash}.jpg"
 METADATA_TTL = 7 * 24 * 60 * 60
 IMAGE_TTL = 30 * 24 * 60 * 60
@@ -38,6 +39,14 @@ ASSET_LIMITS = ImageLimits(max_bytes=3 * 1024 * 1024, max_width=4096, max_height
 _CACHE_VERSION = 1
 CACHE_MAX_GAMES = 64
 CACHE_MAX_BYTES = 32 * 1024 * 1024
+# Each picture's largest kept size, and its file. The 1920 x 620 hero is kept at half size (the page
+# shows about 530 px of its width at most) as a JPEG of some 80 KB: 64 games' groups stay well
+# inside CACHE_MAX_BYTES, so nothing in use is pushed out by it.
+KINDS = {
+    "background": {"size": (1200, 600), "suffix": "png", "format": "PNG"},
+    "hero": {"size": (960, 480), "suffix": "jpg", "format": "JPEG"},
+    "icon": {"size": (256, 256), "suffix": "png", "format": "PNG"},
+}
 
 
 def _appid(value):
@@ -90,7 +99,11 @@ class _AppHubIcon(HTMLParser):
 
 
 class SteamGameAssets:
-    """Public get_background/get_icon return a new PIL image or None.
+    """Public get_art/get_background/get_icon return a new PIL image or None.
+
+    ``get_background`` is the store header. ``get_art`` is the game's wide library hero art, or
+    its store header where Steam has no hero art or it is not at hand (a page redrawn from saved
+    data after an update, a failed request).
 
     ``record`` may contain the exact AppID's ``img_icon_url`` hash from Steam's
     owned/recent games API. Otherwise the store's item API (then the official AppHub page)
@@ -115,6 +128,7 @@ class SteamGameAssets:
         self.max_games = max(1, int(max_games))
         self._metadata = {}
         self._sources = {}
+        self._store_answers = {}
         self._lock = threading.RLock()
         self._cache_writes = False
         self.diagnostics = {name: 0 for name in (
@@ -164,8 +178,8 @@ class SteamGameAssets:
                     if not isinstance(meta, dict) or meta.get("appid") != appid or meta.get("version") != _CACHE_VERSION:
                         continue
                     files = [(path, stat)]
-                    for kind in ("background", "icon"):
-                        image = self.cache_dir / f"{appid}-{kind}.png"
+                    for kind in KINDS:
+                        image = self._path(appid, kind)
                         if _asset_url(meta.get(f"{kind}_image_url"), appid, kind) and not image.is_symlink():
                             try:
                                 if image.is_file():
@@ -206,13 +220,21 @@ class SteamGameAssets:
     def __exit__(self, *_args):
         self.close()
 
+    def _path(self, appid, kind):
+        return self.cache_dir / f"{appid}-{kind}.{KINDS[kind]['suffix']}"
+
+    def get_art(self, appid, size, record=None, zoom=1.0):
+        """``zoom`` moves in on the hero art's subject; a header carries the title, so it is shown whole."""
+        art = self._get(appid, size, "hero", record, zoom)
+        return art if art is not None else self.get_background(appid, size, record)
+
     def get_background(self, appid, size, record=None):
         return self._get(appid, size, "background", record)
 
     def get_icon(self, appid, size, record=None):
         return self._get(appid, size, "icon", record)
 
-    def _get(self, appid, size, kind, record):
+    def _get(self, appid, size, kind, record, zoom=1.0):
         appid = _appid(appid)
         if not appid or len(size) != 2 or any(type(n) is not int or n <= 0 or n > 4096 for n in size):
             self.diagnostics["rejected"] += 1
@@ -235,8 +257,8 @@ class SteamGameAssets:
                     self.diagnostics["missing"] += 1
             if source is None:
                 return None
-            if kind == "background":
-                fitted, crop = focused_cover_fit(source, size, appid)
+            if kind != "icon":
+                fitted, crop = subject_cover_fit(source, size, zoom)
                 self.sources.setdefault(f"{appid}:{kind}", {})["crop"] = crop
                 return fitted
             # Independent square icon; never crop a header into a fake logo.
@@ -308,7 +330,7 @@ class SteamGameAssets:
         now = time.time()
         source = None
         old_url = _asset_url(meta.get(f"{kind}_image_url"), appid, kind)
-        path = self.cache_dir / f"{appid}-{kind}.png"
+        path = self._path(appid, kind)
         if old_url:
             try:
                 source = safe_open_image(path, limits=ASSET_LIMITS).convert("RGBA")
@@ -333,9 +355,11 @@ class SteamGameAssets:
                 raise ValueError("Steam icon is not a standalone square asset")
             # Cap originals on the Pi while retaining enough pixels for the
             # 800x480 display and avoiding resize/download for every card size.
-            downloaded.thumbnail((1200, 600) if kind == "background" else (256, 256), Image.Resampling.LANCZOS)
+            downloaded.thumbnail(KINDS[kind]["size"], Image.Resampling.LANCZOS)
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            atomic_write_image(path, downloaded)
+            image_format = KINDS[kind]["format"]
+            atomic_write_image(path, downloaded.convert("RGB") if image_format == "JPEG" else downloaded,
+                               image_format=image_format)
             meta.update({f"{kind}_image_url": url, f"{kind}_image_at": now, f"{kind}_image_retry_after": 0})
             self._save_metadata(meta)
             self.diagnostics["downloaded"] += 1
@@ -357,23 +381,41 @@ class SteamGameAssets:
                     return self._source(appid, kind, None, meta, allow_hub_fallback=False)
             return source
 
-    def _store_icon_url(self, appid):
-        """This exact app's community icon as the store's item API names it, or None."""
-        query = {"ids": [{"appid": int(appid)}], "context": {"language": "english", "country_code": "US"},
-                 "data_request": {"include_assets": True}}
-        try:
+    def _store_assets(self, appid):
+        """The assets the store's item API lists for this exact app ({} when it has none), asked
+        for once per render. Transport failures are raised, and not remembered."""
+        if appid not in self._store_answers:
+            query = {"ids": [{"appid": int(appid)}], "context": {"language": "english", "country_code": "US"},
+                     "data_request": {"include_assets": True}}
             payload = json.loads(self._request(
                 STORE_ITEMS_URL, 256 * 1024, params={"input_json": json.dumps(query, separators=(",", ":"))},
             ))
+            response = payload.get("response") if isinstance(payload, dict) else None
+            items = response.get("store_items") if isinstance(response, dict) else None
+            entry = next((item for item in items if isinstance(item, dict) and str(item.get("appid")) == appid),
+                         {}) if isinstance(items, list) else {}
+            assets = entry.get("assets")
+            self._store_answers[appid] = assets if isinstance(assets, dict) else {}
+        return self._store_answers[appid]
+
+    def _store_icon_url(self, appid):
+        """This exact app's community icon as the store's item API names it, or None."""
+        try:
+            icon = self._store_assets(appid).get("community_icon")
         except (OSError, ValueError, HttpStatusError):
             # The AppHub page is still asked; a deadline or cancellation goes on up.
             return None
-        items = ((payload if isinstance(payload, dict) else {}).get("response") or {}).get("store_items") or []
-        entry = next((item for item in items if isinstance(item, dict) and str(item.get("appid")) == appid), {})
-        icon = (entry.get("assets") or {}).get("community_icon") if isinstance(entry.get("assets"), dict) else None
         if isinstance(icon, str) and re.fullmatch(r"[a-fA-F0-9]{40}", icon):
             return ICON_URL.format(appid=appid, icon_hash=icon)
         return None
+
+    def _store_hero_url(self, appid):
+        """This exact app's library hero art as the store's item API names it, or None."""
+        assets = self._store_assets(appid)
+        pattern, name = assets.get("asset_url_format"), assets.get("library_hero")
+        if not isinstance(pattern, str) or not isinstance(name, str) or "${FILENAME}" not in pattern:
+            return None
+        return _asset_url(ITEM_ASSET_URL + pattern.replace("${FILENAME}", name), appid, "hero")
 
     def _resolve_url(self, appid, kind, record, meta, now):
         url = _asset_url(meta.get(f"{kind}_url"), appid, kind)
@@ -402,6 +444,8 @@ class SteamGameAssets:
                     raise ValueError("Steam appdetails identity mismatch or unavailable app")
                 candidate = next((valid for field in ("header_image", "capsule_image", "capsule_imagev5")
                                   if (valid := _asset_url(data.get(field), appid, kind))), None)
+            elif kind == "hero":
+                candidate = self._store_hero_url(appid)
             else:
                 candidate = self._store_icon_url(appid)
                 if not candidate:

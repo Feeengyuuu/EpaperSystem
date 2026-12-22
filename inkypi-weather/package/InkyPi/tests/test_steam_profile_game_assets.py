@@ -73,6 +73,17 @@ def store_items(appid=APPID, icon_hash=ICON_HASH):
     return response
 
 
+HERO = f"{game_assets.ITEM_ASSET_URL}steam/apps/{APPID}/0123456789abcdef/library_hero.jpg?t=7"
+
+
+def store_hero(appid=APPID, **assets):
+    response = Response(json.dumps({"response": {"store_items": [{"appid": int(appid), "assets": assets or {
+        "asset_url_format": f"steam/apps/{APPID}/${{FILENAME}}?t=7",
+        "library_hero": "0123456789abcdef/library_hero.jpg", "community_icon": ICON_HASH}}]}}).encode())
+    response.store = True
+    return response
+
+
 def hub(url=ICON):
     return Response(f'<div class="apphub_AppIcon"><img src="{url}"></div>'.encode())
 
@@ -315,3 +326,69 @@ def test_a_store_items_answer_for_another_app_is_not_used(tmp_path):
     session = Session(store_items(appid="123"), hub(), picture((32, 32)))
     assert SteamGameAssets(tmp_path, session).get_icon(APPID, (16, 16)) is not None
     assert "steamcommunity.com/app/" in session.calls[1][1]
+
+
+def test_a_games_wide_art_is_its_library_hero_kept_small_and_reused(tmp_path):
+    session = Session(store_hero(), picture((1920, 620), (90, 40, 30)))
+    assets = SteamGameAssets(tmp_path, session)
+
+    art = assets.get_art(APPID, (306, 200), zoom=1.25)
+    assert art.size == (306, 200) and art.getpixel((150, 100))[:3] == (90, 40, 30)
+    assert assets.get_art(APPID, (190, 54)).size == (190, 54)
+    assert [url for _method, url, _kwargs in session.calls] == [game_assets.STORE_ITEMS_URL, HERO]
+    with Image.open(tmp_path / f"{APPID}-hero.jpg") as saved:
+        assert saved.format == "JPEG" and saved.size == (960, 310)
+    # The next page takes it from the disk.
+    later = SteamGameAssets(tmp_path, Session())
+    assert later.get_art(APPID, (306, 200)) is not None and later.diagnostics["disk_hits"] == 1
+
+
+def test_one_store_answer_names_both_the_hero_and_the_icon(tmp_path):
+    session = Session(store_hero(), picture((1920, 620)), picture((32, 32)))
+    assets = SteamGameAssets(tmp_path, session)
+    assert assets.get_art(APPID, (306, 200)) is not None and assets.get_icon(APPID, (46, 46)) is not None
+    assert [url for _method, url, _kwargs in session.calls] == [game_assets.STORE_ITEMS_URL, HERO, ICON]
+
+
+@pytest.mark.parametrize("assets", [
+    {"community_icon": ICON_HASH},
+    {"asset_url_format": f"steam/apps/{APPID}/${{FILENAME}}", "library_hero": None},
+    # Another game's picture, or a path out of the store's assets, is never taken.
+    {"asset_url_format": "steam/apps/123/${FILENAME}", "library_hero": "library_hero.jpg"},
+    {"asset_url_format": f"steam/apps/{APPID}/${{FILENAME}}", "library_hero": "../123/library_hero.jpg"},
+])
+def test_a_game_without_its_own_hero_shows_its_header_and_is_not_asked_again_soon(tmp_path, assets):
+    session = Session(store_hero(**assets), details(), picture())
+    provider = SteamGameAssets(tmp_path, session)
+    assert provider.get_art(APPID, (306, 200)).getpixel((150, 100))[:3] == (30, 80, 120)
+    assert session.calls[-1][1] == HEADER
+    later = Session()
+    assert SteamGameAssets(tmp_path, later).get_art(APPID, (306, 200)) is not None
+    assert later.calls == []
+
+
+def test_a_failed_hero_download_shows_the_header(tmp_path):
+    session = Session(store_hero(), Response(status=404), details(), picture())
+    assert SteamGameAssets(tmp_path, session).get_art(APPID, (306, 200)).getpixel((150, 100))[:3] == (30, 80, 120)
+
+
+def test_a_cache_from_before_the_hero_art_serves_its_header_without_a_write(tmp_path):
+    SteamGameAssets(tmp_path, Session(details(), picture())).get_background(APPID, (200, 80))
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+    with SteamGameAssets(tmp_path, read_only=True) as assets:
+        assert assets.get_art(APPID, (306, 200), zoom=1.25).getpixel((150, 100))[:3] == (30, 80, 120)
+        assert assets.get_art("123", (306, 200)) is None
+        assert assets.diagnostics["requests"] == 0
+    assert {path.name: path.read_bytes() for path in tmp_path.iterdir()} == before
+
+
+def test_pruning_takes_an_old_games_hero_with_its_group(tmp_path, monkeypatch):
+    with SteamGameAssets(tmp_path, Session(store_hero(), picture((1920, 620)))) as assets:
+        assert assets.get_art(APPID, (306, 200)) is not None
+    old = time.time() - 7200
+    for path in tmp_path.iterdir():
+        os.utime(path, (old, old))
+    monkeypatch.setattr(game_assets, "CACHE_MAX_GAMES", 1)
+    with SteamGameAssets(tmp_path, Session(picture((32, 32)))) as assets:
+        assert assets.get_icon("126", (30, 30), {"appid": "126", "img_icon_url": ICON_HASH}) is not None
+    assert {path.name for path in tmp_path.iterdir()} == {"126.json", "126-icon.png"}

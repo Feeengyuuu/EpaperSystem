@@ -1,0 +1,19 @@
+{
+ "source": "Tabler Icons 3.52.0 (https://tabler.io/icons), outline set",
+ "licence": "MIT, TABLER-LICENSE.txt",
+ "rendered": "stroke 2.25 on the 24-unit grid, white on transparent, 96 px",
+ "icons": {
+  "heading_game": {
+   "name": "device-gamepad-2",
+   "sha256": "f5a5f21531bd3cd81435ed8a674b5f2a65723086d7a4bc2ec6b750c7edd383f7"
+  },
+  "heading_hours": {
+   "name": "crown",
+   "sha256": "cccffefb8ad799ff2e69778fcf5d19c0f875ae3a1d39f364768ac920b9f0bff2"
+  },
+  "heading_friends": {
+   "name": "users",
+   "sha256": "3ad4418eecad033707a0b89dddb56cb9c0ee091d65562135b17ac75609f4610f"
+  }
+ }
+}
