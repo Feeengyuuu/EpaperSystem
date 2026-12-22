@@ -22,8 +22,9 @@ CHATTER_ROWS, CHATTER_COLUMNS, CHATTER_PITCH = 4, 2, 18
 WEEKDAYS = "一二三四五六日"
 # What a headline is about, by the first of these words it holds, as an icon beside its age.
 TOPICS = (("bitcoin", "currency-bitcoin"), ("crypto", "currency-bitcoin"),
-          ("cryptocurrency", "currency-bitcoin"), ("etf", "chart-pie"), ("chip", "cpu"), ("chipmaker", "cpu"),
-          ("ai", "brain"), ("robot", "brain"), ("robotics", "brain"), ("spacex", "rocket"), ("tax", "receipt-tax"), ("irs", "receipt-tax"),
+          ("cryptocurrency", "currency-bitcoin"), ("cryptocurrencies", "currency-bitcoin"), ("etf", "chart-pie"),
+          ("chip", "cpu"), ("chipmaker", "cpu"), ("chipmaking", "cpu"), ("ai", "brain"), ("robot", "brain"),
+          ("robotic", "brain"), ("spacex", "rocket"), ("tax", "receipt-tax"), ("taxpayer", "receipt-tax"), ("irs", "receipt-tax"),
           ("buyback", "cash"), ("dividend", "cash"), ("holiday", "gift"), ("santa", "gift"), ("earnings", "report-money"),
           ("revenue", "report-money"), ("cash flow", "report-money"), ("price target", "target-arrow"),
           ("raises", "target-arrow"), ("hours", "clock"), ("stock", "chart-line"), ("shares", "chart-line"))
@@ -31,7 +32,7 @@ TOPICS = (("bitcoin", "currency-bitcoin"), ("crypto", "currency-bitcoin"),
 
 def topic_icon(title):
     # Whole words and their plurals: "Netflix" is no ETF, "first" no IRS, "Chipotle" no chip.
-    text = str(title).lower()
+    text = str(title).lower().replace("-", " ")
     return next((icon for word, icon in TOPICS if re.search(rf"\b{word}(?:e?s)?\b", text)), "news")
 
 

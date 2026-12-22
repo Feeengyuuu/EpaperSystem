@@ -603,14 +603,18 @@ class LiveRadar(BasePlugin):
 
     def _keep_recent_answers(self, rooms, results, cached_results, fetched, now_ts):
         """A failed room keeps its last answer, dated by when it was given so it cannot outlive its time."""
+        def has_answer(result):
+            # A provider may also report its failure inside a result it calls ok.
+            return self._results_have_success([result]) and not result["status"].get("isError")
+
         kept_by_key = self._results_by_key(cached_results if isinstance(cached_results, list) else [])
         answers = []
         for room, result in zip(rooms, results):
             previous = kept_by_key.get(self._room_key(room))
             if (
-                not self._results_have_success([result])
+                not has_answer(result)
                 and not str(result.get("error") or "").endswith("_not_found")
-                and self._results_have_success([previous])
+                and has_answer(previous)
             ):
                 answered = unix_sample_time(previous.get("answered_at", fetched), now_ts)
                 if answered is not None and now_ts - answered < KEPT_STATUS_SECONDS:

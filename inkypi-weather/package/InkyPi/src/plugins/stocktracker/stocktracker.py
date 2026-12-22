@@ -1810,10 +1810,11 @@ class StockTracker(RefreshOnDisplayPresentationMixin, BasePlugin):
 		return (moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)).astimezone(MARKET_ZONE)
 
 	def _quotes_are_of(self, today, stock_data, updated_at):
-		"""Whether the newest quote was made on ``today``, so its day's move may be called today's."""
+		"""Whether the newest quote is of ``today`` (or, late in the evening here, already of New York's
+		next day), so its day's move may be called today's."""
 		times = [self._market_time(data.get("quote_time")) for data in stock_data if not self._is_cash_holding(data)]
 		days = [moment.date() for moment in times if moment]
-		return (max(days) if days else updated_at.date()) == today
+		return (max(days) if days else updated_at.date()) >= today
 
 	def _summary_stats(self, metrics, portfolio_meta, is_today=True):
 		portfolio_meta = portfolio_meta or {}

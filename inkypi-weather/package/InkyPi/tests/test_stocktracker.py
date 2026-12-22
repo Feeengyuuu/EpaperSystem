@@ -2355,6 +2355,9 @@ def test_fridays_extended_quote_adds_no_saturday_to_the_curve(monkeypatch):
     # The evening of the session, though it is past midnight in New York.
     ("2026-12-21T21:09:00Z", datetime(2026, 12, 21, 13, 10), datetime(2026, 12, 21, 21, 17),
      {"AS OF 13:10", "TODAY"}, {"LAST SESSION"}),
+    # An overnight trade of minutes ago, which New York dates tomorrow.
+    ("2026-12-22T05:30:00Z", datetime(2026, 12, 21, 21, 35), datetime(2026, 12, 21, 21, 35),
+     {"AS OF 21:35", "TODAY"}, {"LAST SESSION"}),
     # Before the next day's refresh, and a refresh on a day without a session.
     ("2026-12-21T21:09:00Z", datetime(2026, 12, 21, 13, 10), datetime(2026, 12, 22, 5, 19),
      {"AS OF 12/21 13:10", "LAST SESSION"}, {"TODAY", "BEST TODAY"}),
@@ -2389,7 +2392,13 @@ def test_a_redraw_from_a_snapshot_that_missed_its_refresh_is_stale(tmp_path, mon
                                    plugin._portfolio_meta_from_settings(settings), "robinhood_mcp")
     plugin._write_source_cache(key, _robinhood_rows("2026-12-15T21:05:00Z"), [], datetime.now() - age,
                                {"account_value": 5240.0})
+    drawn = []
+    create = plugin._create_dashboard
+    monkeypatch.setattr(plugin, "_create_dashboard",
+                        lambda *args, **kwargs: (drawn.append(kwargs), create(*args, **kwargs))[1])
 
     image = plugin.generate_image(settings, FakeDeviceConfig())
 
     assert read_source_provenance(image) is expected
+    # The page is drawn as of now, not as of its snapshot.
+    assert abs(drawn[0]["now"] - drawn[0]["updated_at"] - age) < timedelta(minutes=5)

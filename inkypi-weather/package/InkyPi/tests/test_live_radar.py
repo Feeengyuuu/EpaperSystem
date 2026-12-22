@@ -1136,7 +1136,8 @@ def test_bilibili_failed_uid_status_asks_the_aggregator_and_keeps_names_it_canno
     assert (health["success"], health["error"]) == (1, 1)
 
 
-def test_one_failed_platform_keeps_its_rooms_recent_answers_but_not_forever(monkeypatch):
+@pytest.mark.parametrize("called_ok", [False, True])
+def test_one_failed_platform_keeps_its_rooms_recent_answers_but_not_forever(monkeypatch, called_ok):
     plugin = _plugin()
     cache = _memory_cache(plugin)
     now = [1_000_000.0]
@@ -1150,6 +1151,8 @@ def test_one_failed_platform_keeps_its_rooms_recent_answers_but_not_forever(monk
         results = [{**_status_result(), "platform": room["platform"], "id": room["id"]} for room in rooms]
         if failed["value"]:
             results[1] = plugin._missing_source_result(rooms[1])
+            if called_ok:  # a failure told only by the status
+                results[1].update(ok=True, error=None)
             results[2] = {**plugin._missing_source_result(rooms[2]), "error": "bilibili_room_not_found"}
         return results
 
@@ -1161,7 +1164,7 @@ def test_one_failed_platform_keeps_its_rooms_recent_answers_but_not_forever(monk
         now[0] += 60
         plugin.generate_image(settings, FakeDeviceConfig())
         (entry,) = cache.values()
-        seen.append([result["ok"] for result in entry["results"]])
+        seen.append([not result["status"].get("isError") for result in entry["results"]])
 
     assert seen == [[True, True, False]] * 14 + [[True, False, False]] * 2
 
