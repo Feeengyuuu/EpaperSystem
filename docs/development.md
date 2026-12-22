@@ -75,6 +75,10 @@ degraded refresh; `probe` saves the latest renders read-only, and
 `health-record` re-checks health later. See `AGENTS.md` for the storage and
 cleanup rules.
 
+`device-backup` saves what exists only on the device's SD card (settings, keys,
+history, private fonts) as one encrypted archive; see
+[Device-state backup and restore](device-state-backup.md).
+
 ### Font DLC on any device
 
 `install/font_dlc.json` lists every optional font a page reads from

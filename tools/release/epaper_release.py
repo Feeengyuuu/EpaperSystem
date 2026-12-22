@@ -22,6 +22,11 @@ holds deployment.json:
   journal        summarize the service journal since the deployment
   rotate-backup  replace .backups/previous after display proof (dry run unless --execute)
 
+Outside a round (no task folder), read-only on the device:
+
+  device-backup  save the device's settings, secrets, history and private fonts as the one encrypted
+                 archive in .backups/device-state (--verify / --extract read that archive back)
+
 Relative paths are taken from the repository root. Exit codes: 0 done,
 1 a gate reported failure, 2 the step refused (nothing after the refusal ran).
 """
@@ -106,6 +111,18 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--acceptance-plugin", default="apod", help="plugin whose shown snapshot proves the display")
     sub.add_argument("--acceptance-label", help="snapshot label; default <plugin>-shown")
     sub.add_argument("--execute", action="store_true", help="rotate (default: dry run)")
+    sub = commands.add_parser("device-backup", help="Save or read back the encrypted copy of the device's own state.",
+                              description="Save the device's settings, secrets, history and private fonts as the one "
+                                          "encrypted archive in .backups/device-state (read-only on the device).")
+    sub.add_argument("--address", help="device IPv4 for this run; default resolves ColoredEpaperFrame.local")
+    sub.add_argument("--passphrase", action="store_true",
+                     help="ask for a passphrase: also protect the new archive with it, or open the archive with it")
+    action = sub.add_mutually_exclusive_group()
+    action.add_argument("--verify", action="store_true", help="decrypt and check the retained archive; no device")
+    action.add_argument("--extract", type=Path, metavar="DIR",
+                        help="write the retained archive's plain content to an empty folder in .retained-work; no device")
+    action.add_argument("--accept-smaller", action="store_true",
+                        help="replace the retained archive even if the device now holds far less")
     return parser
 
 
@@ -175,6 +192,13 @@ def run(args: argparse.Namespace, ctx: TaskContext) -> tuple[object, int]:
 def main(argv: list[str] | None = None, repo: Path = REPO_ROOT) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "device-backup":
+            import release_state_backup
+            from release_device import Device
+
+            result = release_state_backup.run(args, repo, lambda: Device.connect(repo, args.address))
+            print(json.dumps(result, ensure_ascii=True))
+            return 0
         ctx = TaskContext.open(args.task_dir, repo, create=args.command == "baseline")
         ctx.isolate_temp()
         result, code = run(args, ctx)

@@ -138,9 +138,15 @@ inkypi-update --print-capabilities
 ```
 
 It prints one JSON line such as
-`{"artifact_formats":["full","delta_v1"],"capabilities":["delta_v1","timing_v1"],...}`
+`{"artifact_formats":["full","delta_v1"],"capabilities":["delta_v1","device_state_export_v1","timing_v1"],...}`
 and never changes anything, so it does not need root. An updater too old to know
 the option fails instead; treat that as full-only.
+
+`device_state_export_v1` means `sudo inkypi-update --export-device-state` can stream
+a tar of the device's settings, keys, history and private fonts to stdout. The list
+is fixed in `install/lib/device_state_export.py`, no path can be passed in, and the
+output contains secrets, so it refuses to print to a terminal. The release toolkit's
+`device-backup` receives and encrypts it.
 
 During an update the device prints `timing: <phase> <seconds>s` lines
 (for example `delta-verify`, `venv-clone`, `preflight`, `switch`,

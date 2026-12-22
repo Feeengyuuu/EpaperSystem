@@ -717,7 +717,7 @@ def test_print_capabilities_reports_delta_v1_without_root(monkeypatch, capsys):
     assert module.main(["--print-capabilities"]) == 0
 
     document = json.loads(capsys.readouterr().out)
-    assert document["capabilities"] == ["delta_v1", "timing_v1"]
+    assert document["capabilities"] == ["delta_v1", "device_state_export_v1", "timing_v1"]
     assert document["artifact_formats"] == ["full", "delta_v1"] and document["schema_version"] == 1
     with pytest.raises(SystemExit):
         module.main(["--print-capabilities", "--artifact", "x"])

@@ -72,6 +72,10 @@ import update_engine as _engine  # noqa: E402
 
 FULL_ARTIFACT_FORMAT = "full"
 DELTA_ARTIFACT_FORMAT = "delta_v1"
+# Verbs this script itself provides, whatever library it loaded.
+DEVICE_STATE_EXPORT_CAPABILITY = "device_state_export_v1"
+SCRIPT_FEATURES = (DEVICE_STATE_EXPORT_CAPABILITY,)
+DEVICE_STATE_EXPORT_TIMEOUT_SECONDS = 900
 
 
 def _library_features():
@@ -93,7 +97,7 @@ def print_capabilities() -> int:
         formats.append(DELTA_ARTIFACT_FORMAT)
     document = {
         "schema_version": 1,
-        "capabilities": sorted(set(features)),
+        "capabilities": sorted({*features, *SCRIPT_FEATURES}),
         "artifact_formats": formats,
         "library": str(LIB_DIR),
     }
@@ -855,6 +859,41 @@ def _private_font_artifact_committed(layout, release_id, artifact_sha):
     return False
 
 
+def run_export_device_state() -> int:
+    """Stream the fixed allow-list in device_state_export.py to stdout; no caller input."""
+
+    layout = ReleaseLayout("/opt/inkypi", "/var/lib/inkypi/update")
+    for path in (layout.install_root, layout.releases_dir, layout.state_root, layout.history_dir):
+        if path.is_symlink() or not path.is_dir():
+            raise RuntimeError("installed layout is unavailable for the state export")
+    if layout.lock_path.is_symlink():
+        raise RuntimeError("state export update lock cannot be a symlink")
+    # The lock keeps an update from migrating the configuration halfway through.
+    with UpdateLock(layout.lock_path):
+        if os.path.lexists(layout.journal_path):
+            raise RuntimeError("state export requires a completed update")
+        release_id = _committed_current_release(layout)
+        if release_id is None:
+            raise RuntimeError("current release has no committed history")
+        root = layout.release_path(release_id)
+        if root.is_symlink() or layout.current_link.resolve(strict=True) != root:
+            raise RuntimeError("current release is not trusted")
+        current_updater = root / "install" / "inkypi-update"
+        if (Path(__file__).resolve() != INSTALLED_UPDATER or INSTALLED_UPDATER.is_symlink()
+                or current_updater.is_symlink()
+                or _sha256_file(INSTALLED_UPDATER) != _sha256_file(current_updater)):
+            raise RuntimeError("installed updater does not match the current release")
+        helper = root / "install" / "lib" / "device_state_export.py"
+        if not helper.is_file() or any(part.is_symlink() for part in (helper, helper.parent, helper.parent.parent)):
+            raise RuntimeError("current release state export helper is unavailable")
+        # The helper inherits stdout, so nothing is captured, logged or stored here.
+        completed = subprocess.run(
+            [str(root / "venv_inkypi" / "bin" / "python"), "-I", "-B", str(helper)],
+            stdin=subprocess.DEVNULL, timeout=DEVICE_STATE_EXPORT_TIMEOUT_SECONDS,
+        )
+        return completed.returncode
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -881,6 +920,11 @@ def build_parser():
         "--print-capabilities",
         action="store_true",
         help="print the artifact formats and features this updater supports as JSON",
+    )
+    parser.add_argument(
+        "--export-device-state",
+        action="store_true",
+        help="stream a tar of the fixed device-state allow-list to stdout (it contains secrets)",
     )
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument("--sha256", required=True)
@@ -929,6 +973,16 @@ def main(argv=None) -> int:
         if raw_arguments != ("--print-capabilities",):
             parser.error("--print-capabilities cannot be combined with other arguments")
         return print_capabilities()
+    if "--export-device-state" in raw_arguments:
+        if raw_arguments != ("--export-device-state",):
+            parser.error("--export-device-state cannot be combined with other arguments")
+        if os.name != "nt" and os.geteuid() != 0:
+            parser.error("inkypi-update must run as root")
+        try:
+            return run_export_device_state()
+        except Exception as error:
+            print(json.dumps({"status": "refused", "reason": str(error)}), file=sys.stderr)
+            return 1
     if raw_arguments and raw_arguments[0] == "--private-score-font":
         if os.name != "nt" and os.geteuid() != 0:
             parser.error("inkypi-update must run as root")
