@@ -4,7 +4,8 @@ timor.tech holiday API, with the traditional festivals and observances a holiday
 
 Each day becomes one calendar event: {"date", "title", "day_off"}, ``day_off`` "off" for a day off,
 "work" for a make-up workday and None for a festival that is not a day off. A run of days off shares
-one title ("国庆节 休7天"), so the agenda lists the run once.
+one title ("国庆节 休7天"), so the agenda lists the run once; "festival_day" marks the day in it that is
+the festival itself (days off can start before it).
 """
 
 from __future__ import annotations
@@ -58,7 +59,10 @@ def official_days(payload, year) -> list[dict]:
     def close_run():
         if run:
             title = f"{_festival(run[0][1].get('name'))} 休{len(run)}天"
-            events.extend({"date": day, "title": title, "day_off": DAY_OFF} for day, _raw in run)
+            # Its first day at triple pay; 除夕 is one too, but the day before 春节.
+            festival = next((day for day, raw in run if raw.get("wage") == 3 and raw.get("name") != "除夕"), None)
+            events.extend({"date": day, "title": title, "day_off": DAY_OFF,
+                           **({"festival_day": True} if day == festival else {})} for day, _raw in run)
             run.clear()
 
     for day, raw in entries:

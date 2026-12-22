@@ -144,3 +144,51 @@ def test_until_text_rounds_to_what_a_glance_needs():
     assert panel_scene.until_text(now + timedelta(hours=11), now) == "今天晚些时候"
     assert panel_scene.days_text(2, "春节") == "后天就是春节"
     assert panel_scene.days_text(9, "春节") == "春节还有 9 天"
+
+
+def test_an_eve_is_greeted_as_itself_and_the_countdown_is_to_the_festival():
+    events = [holiday(date(2026, 12, 24), "Christmas Eve"), holiday(date(2026, 12, 25), "Christmas Day")]
+
+    def first_line(day, rows=events):
+        return choose_scene(rows, day, at(day, 13)).lines[0]
+
+    assert first_line(date(2026, 12, 20)) == "圣诞节还有 5 天"
+    assert first_line(date(2026, 12, 22)) == "圣诞节还有 3 天"
+    assert first_line(date(2026, 12, 23)) == "后天就是圣诞节"
+    eve = choose_scene(events, date(2026, 12, 24), at(date(2026, 12, 24), 13))
+    assert (eve.lines, eve.costume, eve.occasion) == (("平安夜快乐！",), "christmas", "festival:christmas_eve")
+    assert first_line(date(2026, 12, 25)) == "圣诞快乐！"
+
+    spring = [holiday(date(2027, 2, 5), "除夕", "CN"), holiday(date(2027, 2, 6), "春节", "CN")]
+    assert first_line(date(2027, 2, 2), spring) == "春节还有 4 天"
+    assert first_line(date(2027, 2, 4), spring) == "后天就是春节"
+    assert first_line(date(2027, 2, 5), spring) == first_line(date(2027, 2, 6), spring) == "过年好！"
+    for title in ("Lunar New Year's Eve", "平安夜"):
+        assert panel_scene.festival_of({"title": title})[0] in panel_scene.EVES
+    assert panel_scene.EVES.keys() <= {row[0] for row in panel_scene.FESTIVALS}
+
+
+def test_a_make_up_workday_or_a_moved_holiday_is_not_the_festival():
+    workday = date(2027, 1, 31)
+    make_up = {**holiday(workday, "补班（春节）", "CN"), "day_off": "work"}
+    days_off = [{**holiday(date(2027, 2, day), "春节 休9天", "CN"), "day_off": "off", **({"festival_day": True} if day == 6 else {})}
+                for day in range(5, 14)]
+    events = [make_up, holiday(date(2027, 2, 5), "除夕", "CN"), *days_off]
+
+    assert choose_scene(events, workday, at(workday, 13)).lines[0] == "春节还有 6 天"
+    # Nothing to count down to within reach, rather than the workday.
+    assert choose_scene(events, date(2027, 1, 20), at(date(2027, 1, 20), 13)).lines[0].startswith("离周末")
+    assert choose_scene(events, date(2027, 2, 6), at(date(2027, 2, 6), 13)).lines[0] == "过年好！"
+
+    moved = [holiday(date(2027, 12, 24), "Christmas Day (substitute)"), holiday(date(2027, 12, 25), "Christmas Day")]
+    assert choose_scene(moved, date(2027, 12, 22), at(date(2027, 12, 22), 13)).lines[0] == "圣诞节还有 3 天"
+
+
+def test_days_off_that_start_early_do_not_bring_the_festival_forward():
+    days = [{**holiday(date(2027, 4, day), "清明节 休3天", "CN"), "day_off": "off", **({"festival_day": True} if day == 5 else {})}
+            for day in (3, 4, 5)]
+    thursday = date(2027, 4, 1)
+    assert choose_scene(days, thursday, at(thursday, 13)).lines[0] == "清明节还有 4 天"
+    # A snapshot from before the festival's own day was kept still counts to the first one.
+    old = [{key: value for key, value in day.items() if key != "festival_day"} for day in days]
+    assert choose_scene(old, thursday, at(thursday, 13)).lines[0] == "后天就是清明节"

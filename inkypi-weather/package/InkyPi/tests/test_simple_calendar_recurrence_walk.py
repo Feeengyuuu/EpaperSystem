@@ -87,7 +87,9 @@ def _matches_reading_the_rule(plugin, current, start_date, recur):
     if freq == "DAILY":
         return (current - start_date).days % interval == 0
     if freq == "WEEKLY":
-        if ((current - start_date).days // 7) % interval != 0:
+        # Calendar weeks (Monday first, no rule here says otherwise), counted from the first day's.
+        monday = start_date - timedelta(days=start_date.weekday())
+        if ((current - monday).days // 7) % interval != 0:
             return False
         return True if byday else current.weekday() == start_date.weekday()
     if freq == "MONTHLY":
@@ -178,6 +180,60 @@ def test_exdate_and_overrides_still_apply_to_a_long_running_series():
     events = plugin._extract_holiday_events(cal, {"label": "ME", "color": (1, 2, 3), "kind": "personal"},
                                             date(2026, 6, 4), TZ)
     assert [event["date"].day for event in events] == [1, 15, 22, 29]
+
+
+def _personal(rule, *lines, months=(date(2026, 12, 1),)):
+    """(date, time) of every row a personal event with these lines gives in the months."""
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    cal = _component(rule, lines[0], lines[1], "\n".join(lines[2:]))
+    return [(event["date"].isoformat(), event["time"]) for month in months for event in
+            plugin._extract_holiday_events(cal, {"label": "ME", "color": (1, 2, 3), "kind": "personal"}, month, TZ)]
+
+
+def test_every_second_week_counts_calendar_weeks_not_seven_day_spans():
+    start = ("DTSTART;TZID=America/Los_Angeles:20261202T170000", "DTEND;TZID=America/Los_Angeles:20261202T180000")
+    days = [day for day, _time in _personal("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE", *start)]
+    assert days == ["2026-12-02", "2026-12-14", "2026-12-16", "2026-12-28", "2026-12-30"]
+    # RFC 5545's own example: a week that starts on Sunday puts the Sunday in the other week.
+    start = ("DTSTART;TZID=America/Los_Angeles:19970805T090000", "DTEND;TZID=America/Los_Angeles:19970805T100000")
+    for wkst, expected in (("MO", ["05", "10", "19", "24"]), ("SU", ["05", "17", "19", "31"])):
+        rows = _personal(f"FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST={wkst}", *start, months=(date(1997, 8, 1),))
+        assert [day[-2:] for day, _time in rows] == expected, wkst
+
+
+def test_a_rule_repeats_in_the_zone_its_event_was_written_in():
+    start = ("DTSTART;TZID=Asia/Shanghai:20261207T090000", "DTEND;TZID=Asia/Shanghai:20261207T100000",
+             "EXDATE;TZID=Asia/Shanghai:20261221T090000")
+    # Mondays 9:00 in Shanghai are Sunday afternoons in California, an hour later from March.
+    assert _personal("FREQ=WEEKLY;BYDAY=MO", *start, months=(date(2026, 12, 1), date(2027, 3, 1))) == [
+        ("2026-12-06", "5p"), ("2026-12-13", "5p"), ("2026-12-27", "5p"),
+        ("2027-03-07", "5p"), ("2027-03-14", "6p"), ("2027-03-21", "6p"), ("2027-03-28", "6p")]
+    # The first day of a month there can still be the last of the month before here.
+    first = ("DTSTART;TZID=Asia/Shanghai:20260101T090000", "DTEND;TZID=Asia/Shanghai:20260101T100000")
+    assert _personal("FREQ=MONTHLY", *first) == [("2026-12-31", "5p")]
+    # UNTIL is an instant: the 14th at 9:00 in Shanghai is the last.
+    assert [day for day, _time in _personal("FREQ=WEEKLY;BYDAY=MO;UNTIL=20261214T010000Z", *start)] == [
+        "2026-12-06", "2026-12-13"]
+
+
+def _single(start, end, months):
+    plugin = SimpleCalendar({"id": "simple_calendar"})
+    cal = icalendar.Calendar.from_ical("\n".join((
+        "BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:one", f"DTSTART;TZID=America/Los_Angeles:{start}",
+        f"DTEND;TZID=America/Los_Angeles:{end}", "SUMMARY:Trip", "END:VEVENT", "END:VCALENDAR")))
+    return [event for month in months for event in
+            plugin._extract_holiday_events(cal, {"label": "ME", "color": (1, 2, 3), "kind": "personal"}, month, TZ)]
+
+
+def test_a_timed_trip_covers_its_last_day_and_names_its_start_time_once():
+    months = (date(2026, 12, 1), date(2027, 1, 1))
+    rows = [(event["date"].isoformat(), event["time"]) for event in _single("20261230T150000", "20270102T110000", months)]
+    assert rows == [("2026-12-30", "3p"), ("2026-12-31", ""), ("2027-01-01", ""), ("2027-01-02", "")]
+    # A trip that ends on the month's first day still reaches that month; one ending at midnight does not.
+    assert [event["date"].day for event in _single("20261230T150000", "20270101T110000", months[1:])] == [1]
+    assert _single("20261230T150000", "20270101T000000", months[1:]) == []
+    # One night stays on the day it starts.
+    assert [event["date"].day for event in _single("20261230T220000", "20261231T060000", months)] == [30]
 
 
 def _remote_settings():
