@@ -132,6 +132,7 @@ from runtime.degraded_data import (
 )
 from runtime.long_task_executor import InstanceIdentity
 from runtime.plugin_execution import PluginExecutionContext
+from runtime.source_refresh_scope import source_refresh_scope
 from runtime.refresh_planning import (
     LIVE_REFRESH_RENEWS_DATA, InstanceDueInput, RefreshPlan, align_datetime_tz, collect_due_candidates,
     plan_candidate, plan_reserved_presentation,
@@ -4541,7 +4542,7 @@ class RefreshTask:
                 context, identity, identity_validator,
                 parallel_image_runner=self._parallel_image_runner,
             )
-            with execution.activate():
+            with execution.activate(), source_refresh_scope(command):
                 self._execute_command(command)
         except SportsIsolatedCheckpointPending as pending:
             try:

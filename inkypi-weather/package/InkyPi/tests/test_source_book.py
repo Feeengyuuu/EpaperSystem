@@ -443,3 +443,124 @@ def test_page_canvas_wraps_words_and_characters_with_an_ellipsis():
     assert all(canvas.width(line, 13) <= 160 for line in latin)
     assert len(chinese) == 2 and chinese[-1].endswith("…")
     assert canvas.wrap("short", 13, 160, 2) == ["short"]
+
+
+def _failing(calls, error=RuntimeError):
+    def fetch(_context):
+        calls.append(1)
+        raise error("provider down")
+    return fetch
+
+
+def _twice_daily(fetch, **kwargs):
+    return Source("flu", {"region": "ca"}, fetch, fresh_seconds=12 * 3600, usable_seconds=14 * 86400, **kwargs)
+
+
+def test_a_source_that_keeps_failing_is_asked_less_often_and_logged_once(tmp_path, caplog):
+    """2026-12-19: Bay Alerts asked an unreachable flu server every half hour, 91 times in two days,
+    each time waiting for its connection and logging the same two warnings."""
+    caplog.set_level("INFO")
+    _book(tmp_path).load(_twice_daily(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    calls, start = [], NOW + timedelta(hours=12)
+    asked = []
+    for step in range(96):  # two days of refreshes, each from a new process
+        result = _book(tmp_path).load(_twice_daily(_failing(calls)), start + timedelta(minutes=30 * step),
+                                      allow_network=True, context=_context())
+        assert (result["state"], result["data"], "failure" in result) == (STALE_CACHE, {"value": 1}, False)
+        assert result["fetched_at"] == NOW.isoformat()
+        assert result["error"] == ("RuntimeError" if len(calls) > len(asked) else "backoff")
+        if len(calls) > len(asked):
+            asked.append(step / 2)
+    # At once, then after 30 min, an hour, and never more than a quarter of its twelve hours apart.
+    assert asked[:6] == [0, 0.5, 1, 2, 5, 8] and len(calls) < 20
+    assert [record.levelname for record in caplog.records if "flu refresh failed" in record.message] == ["WARNING"]
+
+    back = _book(tmp_path).load(_twice_daily(lambda _ctx: {"value": 2}), start + timedelta(days=3),
+                                allow_network=True, context=_context())
+    assert (back["state"], back["data"]) == (LIVE, {"value": 2})
+    assert f"flu recovered after {len(calls)} failed refreshes" in caplog.text
+    # The next outage starts from the beginning, and is news again.
+    later = start + timedelta(days=4)
+    for minutes in (0, 1):
+        _book(tmp_path).load(_twice_daily(_failing(calls)), later + timedelta(minutes=minutes),
+                             allow_network=True, context=_context())
+    assert len(calls) == len(asked) + 2
+    assert sum("flu refresh failed" in record.message for record in caplog.records) == 2
+
+
+def test_a_new_reason_for_failing_is_logged_even_during_an_outage(tmp_path, caplog):
+    book = _book(tmp_path)
+    book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    for minutes, error in ((15, RuntimeError), (45, OSError), (75, RuntimeError), (105, OSError)):
+        book.load(_source(_failing([], error)), NOW + timedelta(minutes=minutes), allow_network=True, context=_context())
+    assert [record.args[1] for record in caplog.records if record.levelname == "WARNING"] == ["RuntimeError", "OSError"]
+
+
+def test_a_source_with_a_short_fresh_time_is_never_held_back_for_a_whole_refresh(tmp_path):
+    book, calls = _book(tmp_path), []
+    source = Source("feed", {"key": "value"}, _failing(calls), fresh_seconds=1800, usable_seconds=86400)
+    book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    for step in range(1, 11):
+        book.load(source, NOW + timedelta(minutes=30 * step), allow_network=True, context=_context())
+    assert len(calls) == 10
+
+
+def test_a_person_asking_is_never_told_to_wait(tmp_path):
+    from types import SimpleNamespace
+    from runtime.refresh_contracts import CommandSource
+    from runtime.source_refresh_scope import source_refresh_scope
+
+    book, calls, late = _book(tmp_path), [], NOW + timedelta(hours=13)
+    book.load(_twice_daily(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+
+    def ask(source=CommandSource.BACKGROUND, **options):
+        with source_refresh_scope(SimpleNamespace(source=source)):
+            return book.load(_twice_daily(_failing(calls)), late, allow_network=True, context=_context(), **options)
+
+    for expected in (1, 2, 2):
+        ask()
+        assert len(calls) == expected
+    ask(force=True)
+    ask(CommandSource.MANUAL)
+    assert len(calls) == 4
+    assert ask()["error"] == "backoff" and len(calls) == 4
+
+
+def test_only_a_kept_reading_of_this_release_lets_a_source_rest(tmp_path):
+    calls = []
+    for _ in range(4):  # nothing to show: every refresh tries
+        result = _book(tmp_path).load(_twice_daily(_failing(calls)), NOW, allow_network=True, context=_context())
+        assert (result["state"], result["error"]) == (UNAVAILABLE, "RuntimeError")
+    assert len(calls) == 4 and not list(tmp_path.rglob("flu-*.json"))
+
+    _book(tmp_path).load(_twice_daily(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+    later = NOW + timedelta(hours=13)
+    for _ in range(3):
+        _book(tmp_path).load(_twice_daily(_failing(calls)), later, allow_network=True, context=_context())
+    assert len(calls) == 6
+    updated = SourceBook(tmp_path / "sources", CacheBudget(86400, 8, 1024 * 1024), schema=2, also_reads=(1,))
+    assert updated.load(_twice_daily(lambda _ctx: {"value": 2}), later, allow_network=True,
+                        context=_context())["state"] == LIVE
+
+
+def test_a_failure_that_cannot_be_noted_changes_nothing_else(tmp_path, monkeypatch):
+    book = _book(tmp_path)
+    book.load(_source(lambda _ctx: {"value": 1}), NOW, allow_network=True, context=_context())
+
+    def refused(*_args, **_kwargs):
+        raise OSError("read-only card")
+
+    monkeypatch.setattr(cache_manager.CacheNamespace, "put_bytes", refused)
+    result = book.load(_source(_failing([])), NOW + timedelta(minutes=15), allow_network=True, context=_context())
+    assert (result["state"], result["error"], result["data"]) == (STALE_CACHE, "RuntimeError", {"value": 1})
+
+
+@pytest.mark.parametrize("failure", [None, 3, {}, {"count": "2", "reasons": []}, {"count": 9, "reasons": []},
+                                     {"count": 9, "reasons": [], "at": "nonsense"}, {"count": 2, "reasons": None}])
+def test_a_damaged_failure_note_never_stops_a_source(tmp_path, failure):
+    book, calls = _book(tmp_path), []
+    spec = _twice_daily(_failing(calls))
+    book.write(spec, {"schema": 1, "identity": dict(spec.identity), "fetched_at": NOW.isoformat(),
+                      "data": {"value": 1}, "failure": failure})
+    book.load(spec, NOW + timedelta(hours=13), allow_network=True, context=_context())
+    assert len(calls) == 1

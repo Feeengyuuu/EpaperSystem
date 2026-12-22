@@ -58,7 +58,7 @@ def _record_photo_health(book, payload, now, context):
     """Only provider attempts affect the streak. Redraws, skipped fetches and thumbnail hits do not."""
     attempts = {name: payload[name] for name in ("earth_photo", "mars")
                 if payload[name].get("state") in (LIVE, STALE_CACHE, UNAVAILABLE)
-                and payload[name].get("error") not in ("deadline_budget", "no_cache")}
+                and payload[name].get("error") not in ("deadline_budget", "no_cache", "backoff")}
     if not attempts:
         return
     spec = Source("photo_health", {"v": 1}, None, fresh_seconds=0, usable_seconds=30 * DAY)

@@ -3,6 +3,9 @@
 Each source keeps its own freshness. A refresh re-fetches only stale sources, gives
 each one a child deadline so a slow provider fails alone, and falls back to a
 usable cache instead of failing the page. Cache-only redraws never touch the network.
+
+A source that keeps failing is asked less and less often. The count is kept in the file of its
+last reading, so it outlives a restart and goes away with the next good answer.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from typing import Any
 from plugins.base_plugin.render_provenance import SourceProvenance
 from runtime.long_task_executor import current_instance_identity
 from runtime.source_diagnostics import record_groups
+from runtime.source_refresh_scope import manual_refresh
 from runtime.refresh_contracts import TaskCancelled, TaskContext, TaskDeadlineExceeded
 from utils.cache_manager import CacheBudget, CacheError, cache_namespace_for_directory
 from utils.http_client import HttpClientError, HttpStatusError, observe_http_reads
@@ -32,6 +36,12 @@ STALE_CACHE = "stale_cache"
 UNAVAILABLE = "unavailable"
 DISABLED = "disabled"
 CLOCK_SKEW_SECONDS = 300
+# How long a source with a kept reading rests after its second, third, ... failure in a row, and
+# never longer than this share of its fresh time: a source that is to be asked every half hour is
+# asked again after a few minutes, one asked twice a day after at most three hours.
+FAILURE_WAITS = (0, 1800, 3600, 3 * 3600, 6 * 3600)
+FAILURE_WAIT_SHARE = 0.25
+MAX_FAILURE_REASONS = 8
 _UNREAD = object()
 
 
@@ -144,6 +154,43 @@ class SourceBook:
         namespace = cache_namespace_for_directory(self.directory, self.budget)
         namespace.put_bytes(self._path(source).name, encoded)
 
+    @staticmethod
+    def _failure(cached):
+        """{"count", "at", "reasons"}: the failures in a row since the kept reading was fetched."""
+        failure = cached.get("failure") if cached else None
+        if (not isinstance(failure, dict) or type(failure.get("count")) is not int or failure["count"] < 1
+                or not isinstance(failure.get("reasons"), list)):
+            return None
+        return failure
+
+    def _resting(self, source, cached, now):
+        """Whether a source that failed lately is left alone in this refresh. One without a kept
+        reading, or whose reading an earlier release wrote, is always asked."""
+        failure = self._failure(cached)
+        if failure is None or cached.get("schema") != self.schema or manual_refresh():
+            return False
+        failed_at = parse_utc(failure.get("at"))
+        if failed_at is None:
+            return False
+        wait = min(FAILURE_WAITS[min(failure["count"], len(FAILURE_WAITS)) - 1],
+                   source.fresh_seconds * FAILURE_WAIT_SHARE)
+        return 0 <= (now - failed_at).total_seconds() < wait
+
+    def _note_failure(self, source, cached, now, reason, context):
+        """Log a failure the first time it is seen, and count it beside the kept reading."""
+        failure = self._failure(cached) or {"count": 0, "reasons": []}
+        known = reason in failure["reasons"]
+        logger.log(logging.DEBUG if known else logging.WARNING, "%s refresh failed (%s)", source.name, reason)
+        if not cached or context.remaining_seconds() <= 0:
+            return
+        self.checkpoint(context)
+        reasons = failure["reasons"] if known else [*failure["reasons"], reason][-MAX_FAILURE_REASONS:]
+        try:
+            self.write(source, {**cached, "failure": {
+                "count": failure["count"] + 1, "at": now.astimezone(timezone.utc).isoformat(), "reasons": reasons}})
+        except (OSError, ValueError, CacheError):
+            pass  # without the note the source is only asked again sooner
+
     def _publish(self, source, payload, context):
         # Only a storage I/O failure can leave a validated, bounded reading usable
         # for this render. Invalid JSON, size limits and cache policy still reject it.
@@ -193,6 +240,10 @@ class SourceBook:
                         plugin_id, context.remaining_seconds(), " | ".join(groups))
             self._groups.clear()
 
+    @staticmethod
+    def _reading(cached, state, error=""):
+        return {**{key: value for key, value in cached.items() if key != "failure"}, "state": state, "error": error}
+
     def _load(self, source, now, *, allow_network, context, force, kept):
         if source.fetch is None:
             return {"data": {}, "fetched_at": None, "state": DISABLED, "error": "not_configured"}
@@ -200,9 +251,11 @@ class SourceBook:
         age = self._age(cached, now) if cached else None
         if (cached and not force and age is not None and cached.get("schema") == self.schema
                 and -CLOCK_SKEW_SECONDS <= age < source.fresh_seconds):
-            return {**cached, "state": FRESH_CACHE, "error": ""}
+            return self._reading(cached, FRESH_CACHE)
         error = ""
-        if allow_network:
+        if allow_network and not force and self._resting(source, cached, now):
+            error = "backoff"
+        elif allow_network:
             status = ""
             transient = False
             if context.remaining_seconds() - self.reserve_seconds < source.min_remaining_seconds:
@@ -234,6 +287,9 @@ class SourceBook:
                     self.checkpoint(context)
                     payload = {"schema": self.schema, "identity": self._identity(source),
                                "fetched_at": now.astimezone(timezone.utc).isoformat(), "data": data}
+                    failure = self._failure(cached)
+                    if failure is not None:
+                        logger.info("%s recovered after %d failed refreshes", source.name, failure["count"])
                     return self._publish(source, payload, context)
                 except TaskDeadlineExceeded as exc:
                     # Only this source ran out of its slice; the page keeps going.
@@ -248,11 +304,11 @@ class SourceBook:
                     if isinstance(exc, HttpStatusError):
                         status = f", HTTP {exc.status}"
                 if error:
-                    logger.warning("%s refresh failed (%s%s)", source.name, error, status)
+                    self._note_failure(source, cached, now, error + status, context)
             self._network_failure |= transient
             self._retry_blocked |= not transient
         if cached and age is not None and -CLOCK_SKEW_SECONDS <= age <= source.usable_seconds:
-            return {**cached, "state": STALE_CACHE, "error": error}
+            return self._reading(cached, STALE_CACHE, error)
         return {"data": {}, "fetched_at": None, "state": UNAVAILABLE, "error": error or "no_cache"}
 
 
