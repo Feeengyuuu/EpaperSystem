@@ -71,6 +71,9 @@ MAX_RANKING_JSON_BYTES = 4 * 1024 * 1024
 # Compatibility export consumed by reddit_rule34_hot and older plugin modules.
 DOWNLOAD_CHUNK_SIZE = 8192
 JST = timezone(timedelta(hours=9))
+# Pixiv publishes a day's rankings about noon JST the day after; a pool filled between midnight and
+# then would hold the edition before it all day. The pool's day starts an hour after that.
+RANKING_DAY_START = timedelta(hours=13)
 MAX_PI_SAFE_SOURCE_PIXELS = 900_000
 RESAMPLING_FILTER = getattr(Image, "Resampling", Image).BICUBIC
 JAPANESE_FONT_SAMPLE = "\u65e5\u672c\u8a9e\u3042\u30a2"
@@ -676,7 +679,7 @@ class PixivR18Ranking(BasePlugin):
             bank = self._presentation_bank(
                 settings,
                 dimensions,
-                self._day_key(),
+                self._saved_day_for_instance(instance_uuid) or self._day_key(),
                 provenance,
             )
         try:
@@ -753,7 +756,12 @@ class PixivR18Ranking(BasePlugin):
         provenance = self._saved_provenance_for_instance(instance_uuid)
         if provenance is None:
             raise RuntimeError("Pixiv theme redraw requires a warm bank")
-        bank = self._presentation_bank(settings, dimensions, self._day_key(), provenance)
+        bank = self._presentation_bank(
+            settings,
+            dimensions,
+            self._saved_day_for_instance(instance_uuid) or self._day_key(),
+            provenance,
+        )
         document, profile = bank.load_warm()
         current = profile.get("current_selection")
         if current is None:
@@ -807,14 +815,25 @@ class PixivR18Ranking(BasePlugin):
             )
         return None
 
-    def _saved_provenance_for_instance(self, instance_uuid):
+    def _saved_profile_for_instance(self, instance_uuid):
         path = self._presentation_state_path()
         if not path.exists():
             return None
         document = read_bounded_json_object(path)
         fingerprint = (document.get("instance_profiles") or {}).get(instance_uuid)
         profile = (document.get("profiles") or {}).get(fingerprint)
-        if not isinstance(profile, dict):
+        return profile if isinstance(profile, dict) else None
+
+    def _saved_day_for_instance(self, instance_uuid):
+        """The ranking day of the pictures at hand: after the day turns they stay on show until the
+        next data refresh starts the new day's pool."""
+        profile = self._saved_profile_for_instance(instance_uuid)
+        day = (profile or {}).get("date_key")
+        return day if isinstance(day, str) and day else None
+
+    def _saved_provenance_for_instance(self, instance_uuid):
+        profile = self._saved_profile_for_instance(instance_uuid)
+        if profile is None:
             return None
         provenance = profile.get("source_provenance")
         if isinstance(provenance, dict) and provenance.get("effective_mode"):
@@ -1692,7 +1711,7 @@ class PixivR18Ranking(BasePlugin):
         return dimensions
 
     def _day_key(self):
-        return self._now_utc().astimezone(JST).date().isoformat()
+        return (self._now_utc().astimezone(JST) - RANKING_DAY_START).date().isoformat()
 
     def _daily_pool_path(self):
         return self._cache_dir() / "daily_pool.json"

@@ -115,6 +115,7 @@ _WEATHER_CONTEXT_KEYS = frozenset(
         "background_slug",
         "weather_background_slug",
         "astronomy",
+        "astronomy_next",
     }
 )
 _EXECUTOR = None

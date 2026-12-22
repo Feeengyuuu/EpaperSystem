@@ -288,7 +288,7 @@ def _pill(canvas, x, middle, text, size=10):
     return width
 
 
-def _header(canvas, now, totals=""):
+def _header(canvas, now, totals="", fetched_at=None):
     x1, y1, x2, y2 = HEADER
     placed = paste_local_wordmark(canvas.image, TITLE, (x1 + 2, y1, x1 + 210, y2), align="left")
     left = (placed[2] if placed else x1 + canvas.text((x1, (y1 + y2) / 2), "打印灵感", 26, anchor="lm")) + 14
@@ -301,7 +301,11 @@ def _header(canvas, now, totals=""):
     canvas.text((left, y1 + 40), totals or "MakerWorld 3D 打印模型热门 · 社区点赞与打印数", 10, "muted", anchor="lm",
                 bold=False, width=x2 - 120 - left)
     canvas.text((x2, y1 + 19), f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]}", 18, anchor="rm")
-    canvas.text((x2, y1 + 40), f"更新 {now:%H:%M}", 10, "muted", anchor="rm", bold=False)
+    if fetched_at is not None:
+        # When the lists were read, which a redraw from the cache does not change.
+        read = fetched_at.astimezone(now.tzinfo)
+        canvas.text((x2, y1 + 40), f"更新 {read:%H:%M}" if read.date() == now.date() else f"更新 {read:%m.%d %H:%M}",
+                    10, "muted", anchor="rm", bold=False)
     canvas.rule((x1, y2 + 2, x2, y2 + 2))
 
 
@@ -579,7 +583,7 @@ def render_page(size, payload, settings, now, images):
     canvas = PageCanvas(palette, family=str((settings or {}).get("fontFamily") or "Microsoft YaHei"), size=(800, 480))
     doodle_key = "night" if _night(canvas) else "day"
     chinese = payload.get("chinese") or {}
-    _header(canvas, now, week_totals(payload))
+    _header(canvas, now, week_totals(payload), payload.get("fetched_at"))
     week = list(payload.get("week") or [])
     if week:
         _lead(canvas, week[0], images, chinese, doodle_key)

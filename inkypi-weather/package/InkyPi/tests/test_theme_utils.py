@@ -358,24 +358,54 @@ def test_dst_offsets_are_preserved_for_each_location_date(
     assert context["sunset"].endswith(expected_offset)
 
 
-def test_stale_context_is_rejected_without_date_remap(monkeypatch):
-    calls = []
+def _write_sun_context(monkeypatch, tmp_path, *, generated_at, **payload):
+    from plugins.context_cache import write_context
 
-    def fake_contexts(*args, **kwargs):
-        calls.append((args, kwargs))
-        return [{"stale": True, "payload": {"astronomy": _astronomy()}}]
+    monkeypatch.setenv("INKYPI_CONTEXT_CACHE_DIR", str(tmp_path))
+    assert write_context("weather", payload, generated_at=generated_at, ttl_seconds=2 * 60 * 60)
 
-    monkeypatch.setattr(theme_utils, "read_contexts", fake_contexts)
 
-    context = theme_utils.get_theme_context(
-        FakeDeviceConfig({"timezone": "America/Los_Angeles"}),
-        now=datetime(2026, 5, 27, 12, 0),
+def _december(day):
+    return _astronomy(
+        date=f"2026-12-{day}",
+        sunrise=f"2026-12-{day}T07:22:00-08:00",
+        sunset=f"2026-12-{day}T16:55:00-08:00",
     )
 
-    assert calls[0][1]["include_stale"] is False
-    assert context["source"] == "fallback"
-    assert context["sunrise"] is None
-    assert context["sunset"] is None
+
+def test_an_hours_old_weather_context_still_gives_the_days_sunrise_and_sunset(monkeypatch, tmp_path):
+    """Weather refreshes every four hours or so and its context expires after two: the theme must
+    not fall back to 07:00-19:00 in between."""
+    device = FakeDeviceConfig({"timezone": "America/Los_Angeles"})
+    pst = timezone(timedelta(hours=-8))
+    _write_sun_context(monkeypatch, tmp_path, generated_at=datetime(2026, 12, 22, 3, 12, tzinfo=pst),
+                       astronomy=_december(22))
+
+    def mode(hour, minute):
+        context = theme_utils.get_theme_context(device, now=datetime(2026, 12, 22, hour, minute, tzinfo=pst))
+        assert context["source"] == "weather"
+        return context["mode"]
+
+    before = [mode(7, 3), mode(7, 15), mode(7, 21), mode(7, 23), mode(16, 54), mode(16, 56), mode(18, 30)]
+    assert before == ["night", "night", "night", "day", "day", "night", "night"]
+    # The next refresh changes nothing.
+    _write_sun_context(monkeypatch, tmp_path, generated_at=datetime(2026, 12, 22, 7, 9, tzinfo=pst),
+                       astronomy=_december(22))
+    assert [mode(7, 15), mode(7, 23)] == ["night", "day"]
+
+
+def test_the_weather_context_names_the_coming_days_too(monkeypatch, tmp_path):
+    device = FakeDeviceConfig({"timezone": "America/Los_Angeles"})
+    pst = timezone(timedelta(hours=-8))
+    _write_sun_context(monkeypatch, tmp_path, generated_at=datetime(2026, 12, 22, 20, 0, tzinfo=pst),
+                       astronomy=_december(22), astronomy_next=[_december(23), "bad", _december(24)])
+
+    for day in (23, 24):
+        morning = theme_utils.get_theme_context(device, now=datetime(2026, 12, day, 7, 10, tzinfo=pst))
+        assert (morning["mode"], morning["source"], morning["date"]) == ("night", "weather", f"2026-12-{day}")
+        assert morning["sunrise"] == f"2026-12-{day}T07:22:00-08:00"
+    assert theme_utils.get_theme_context(
+        device, now=datetime(2026, 12, 25, 12, 0, tzinfo=pst))["source"] == "fallback"
 
 
 def test_yesterday_context_is_rejected_instead_of_moved_to_today(monkeypatch):

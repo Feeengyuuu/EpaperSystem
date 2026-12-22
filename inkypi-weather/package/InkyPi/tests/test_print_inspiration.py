@@ -1,6 +1,6 @@
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -544,3 +544,91 @@ def test_filament_colours_come_most_used_first_and_a_single_colour_shows_no_swat
     assert render.filament_swatches({"print": {"swatches": ["#DE4343", "#FFFFFF"]}}) == [(222, 67, 67), (255, 255, 255)]
     assert render.filament_swatches({"print": {"swatches": ["#DE4343"]}}) == []
     assert render.filament_swatches({"print": {"swatches": ["#GGGGGG", 5, "#DE4343", "#000000"]}}) == [(222, 67, 67), (0, 0, 0)]
+
+
+def test_a_cached_redraw_keeps_the_classics_and_the_reading_time_of_the_last_refresh(monkeypatch, tmp_path):
+    monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
+    pool = [sources.normalize_hit(hit(str(1000 + index), f"Trend {index}")) for index in range(8)]
+    classics = [sources.normalize_hit(hit(str(2000 + index), f"Classic {index}")) for index in range(30)]
+    monkeypatch.setattr(sources, "fetch_pool", lambda context: {"models": pool})
+    monkeypatch.setattr(sources, "fetch_classics", lambda context: {"models": classics})
+    monkeypatch.setattr(sources, "fetch_details", lambda model_id, context: {"details": sources.design_details(DESIGN)})
+    plugin = PrintInspiration({"id": "print_inspiration"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    live = plugin._payload({}, NOW, allow_network=True, context=context)
+
+    later = NOW + timedelta(hours=4)
+    kept = plugin._payload({}, later, allow_network=False, context=context)
+
+    # Only the turn of the last refresh has its pictures and Chinese names.
+    assert [model["id"] for model in kept["classics"]] == [model["id"] for model in live["classics"]]
+    # A refresh in the later turn moves on.
+    moved = plugin._payload({}, later, allow_network=True, context=context)
+    assert [model["id"] for model in moved["classics"]] != [model["id"] for model in live["classics"]]
+
+    shown = []
+    original = render.PageCanvas.text
+    monkeypatch.setattr(render.PageCanvas, "text", lambda canvas, xy, text, *args, **kwargs: shown.append(str(text))
+                        or original(canvas, xy, text, *args, **kwargs))
+
+    def updated(now, payload):
+        shown.clear()
+        render.render_page((800, 480), {**payload, "chinese": {}}, {}, now, {})
+        return [text for text in shown if text.startswith("更新")]
+
+    assert updated(later, kept) == ["更新 14:20"]
+    assert updated(NOW + timedelta(days=1), kept) == ["更新 11.06 14:20"]
+    assert updated(NOW, {"week": [], "makes": [], "classics": []}) == []
+
+
+def test_a_design_page_of_over_a_megabyte_is_read(monkeypatch):
+    from types import SimpleNamespace
+
+    limits = []
+    http = SimpleNamespace(request_json=lambda *args, max_bytes, **kwargs: limits.append(max_bytes)
+                           or SimpleNamespace(data=DESIGN))
+    monkeypatch.setattr(sources, "get_http_client", lambda: http)
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    assert sources.fetch_details("3862231", context)["details"]["category"] == "家居 · 装饰"
+    # Design 3862231 answered 1,156,308 bytes on 2026-12-22.
+    assert limits[0] > 2 * 1_156_308
+
+
+def test_a_small_picture_that_does_not_load_falls_back_to_the_larger_one(monkeypatch, tmp_path):
+    from plugins.print_inspiration import print_inspiration as module
+
+    monkeypatch.setenv("PRINT_INSPIRATION_CACHE_DIR", str(tmp_path))
+    model = sources.normalize_hit(hit(designCreator={}))
+    picture = Image.new("RGB", (160, 120))
+    asked = []
+
+    def load(urls, *args, **kwargs):
+        asked.extend(urls)
+        return {url: picture for url in urls if url == model["image"]}
+
+    monkeypatch.setattr(module, "load_thumbnails", load)
+    images = PrintInspiration({"id": "print_inspiration"})._images(
+        {"week": [], "makes": [model], "classics": []}, allow_network=True,
+        context=TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 40))
+    assert asked == [model["image_small"], model["image"]]
+    assert images[model["image_small"]] is picture
+
+
+@pytest.mark.parametrize("plugin_id", ["print_inspiration", "ai_papers"])
+def test_unticking_the_translation_turns_it_off(plugin_id):
+    """What a browser posts for the settings form: a box without its tick is not posted itself."""
+    import re
+
+    from werkzeug.datastructures import MultiDict
+
+    from utils.app_utils import coerce_bool, parse_form
+
+    html = (Path(__file__).resolve().parents[1] / "src" / "plugins" / plugin_id / "settings.html").read_text(encoding="utf-8")
+    inputs = [dict(re.findall(r'(\w+)="([^"]*)"', tag)) for tag in re.findall(r"<input ([^>]*)>", html)]
+    boxes = [field for field in inputs if field["name"] == "translate"]
+
+    def posted(ticked):
+        fields = [("translate", field.get("value", "on")) for field in boxes if field["type"] == "hidden" or ticked]
+        return coerce_bool(parse_form(MultiDict(fields)).get("translate"), default=True)
+
+    assert posted(ticked=True) is True and posted(ticked=False) is False

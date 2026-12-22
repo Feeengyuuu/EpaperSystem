@@ -25,6 +25,8 @@ from utils.plugin_cache import read_json, write_json
 from utils.http_client import get_http_session
 
 logger = logging.getLogger(__name__)
+# How many coming days' sunrise and sunset the shared weather context names for the theme.
+SUN_DAYS_AHEAD = 3
         
 def get_moon_phase_name(phase_age: float) -> str:
     """Determines the name of the lunar phase based on the age of the moon."""
@@ -288,7 +290,8 @@ class Weather(BasePlugin):
             settings,
             device_config,
             now=now,
-            astronomy=canonical_astronomy or {},
+            # Without its own sunrise and sunset the page takes the theme every other page has.
+            astronomy=canonical_astronomy,
         )
         template_params["theme"] = theme_context
         template_params["plugin_settings"] = self._settings_for_theme(
@@ -392,6 +395,8 @@ class Weather(BasePlugin):
                 "sunset": astronomy.get("sunset"),
                 "source": astronomy.get("source") or "weather",
             }
+        if template_params.get("astronomy_next"):
+            payload["astronomy_next"] = template_params["astronomy_next"]
 
         return self._publish_weather_context(payload, generated_at)
 
@@ -499,6 +504,8 @@ class Weather(BasePlugin):
             "time_format": time_format
         }
         data['astronomy'] = self.parse_openweather_astronomy(current, daily_forecast, tz)
+        data['astronomy_next'] = self._next_astronomy(
+            self.parse_openweather_astronomy(None, [day], tz) for day in daily_forecast[1:1 + SUN_DAYS_AHEAD])
         data['forecast'] = self.parse_forecast(weather_data.get('daily'), tz, current_suffix, lat)
         data['data_points'] = self.parse_data_points(weather_data, aqi_data, tz, units, time_format)
 
@@ -525,6 +532,10 @@ class Weather(BasePlugin):
             "time_format": time_format
         }
         data['astronomy'] = self.parse_open_meteo_astronomy(daily, tz)
+        data['astronomy_next'] = self._next_astronomy(
+            self.parse_open_meteo_astronomy({"sunrise": [sunrise], "sunset": [sunset]}, tz)
+            for sunrise, sunset in zip((daily.get("sunrise") or [])[1:1 + SUN_DAYS_AHEAD],
+                                       (daily.get("sunset") or [])[1:1 + SUN_DAYS_AHEAD]))
 
         data['forecast'] = self.parse_open_meteo_forecast(weather_data.get('daily', {}), units, tz, is_day, lat)
         data['data_points'] = self.parse_open_meteo_data_points(weather_data, aqi_data, units, tz, time_format)
@@ -580,6 +591,12 @@ class Weather(BasePlugin):
         if parsed.tzinfo is None:
             parsed = tz.localize(parsed) if hasattr(tz, "localize") else parsed.replace(tzinfo=tz)
         return parsed.astimezone(tz)
+
+    @staticmethod
+    def _next_astronomy(days):
+        """The coming days' sunrise and sunset, which keep the theme right after midnight and
+        through an outage of the provider."""
+        return [day for day in days if day]
 
     def _astronomy_payload(self, sunrise, sunset, tz):
         if not sunrise or not sunset:

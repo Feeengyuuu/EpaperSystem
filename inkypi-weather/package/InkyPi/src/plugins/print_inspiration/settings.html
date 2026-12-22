@@ -9,7 +9,8 @@
   </select>
 </div>
 <div class="form-group">
-  <label><input type="checkbox" name="translate" id="translate"> 模型名与简介翻成中文</label>
+  <input type="hidden" name="translate" value="false">
+  <label><input type="checkbox" name="translate" id="translate" value="true"> 模型名与简介翻成中文</label>
   <small>使用已保存的 OpenAI 密钥（与 AI 论文日报相同），每个模型只翻译一次并保存；没有密钥时显示英文原文。</small>
 </div>
 <div class="form-group">
