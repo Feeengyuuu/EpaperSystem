@@ -38,7 +38,9 @@ USABLE_SECONDS = 2 * 86400
 # The daily histories gain one point a day.
 HISTORY_FRESH_SECONDS = 3 * 3600
 MOVERS_FRESH_SECONDS = 3600
-THUMB_PIXELS = (320, 320)
+# The pictures fill the questions' boxes, the lead's 510 px wide; a page holds about two dozen.
+PICTURE_PIXELS = (512, 512)
+PICTURE_BUDGET = CacheBudget(max_bytes=12 * 1024 * 1024, max_files=72, max_age_seconds=14 * 86400)
 # The lead's likeliest outcomes, whose whole race the page charts, and the movers it lists.
 CHARTED_OUTCOMES = 4
 SHOWN_MOVERS = 5
@@ -100,14 +102,36 @@ class WorldOdds(BasePlugin):
                 "provenance": combined_provenance([polymarket])}
 
     def _images(self, payload, *, allow_network, context):
-        """The questions' pictures, and the lead's outcomes' own (a portrait, a party's or company's mark)."""
-        urls = [event.get("image") for event in [payload["lead"], *payload["tiles"]] if event]
-        urls += [outcome.get("image") for outcome in ((payload["lead"] or {}).get("outcomes") or [])]
-        urls += [mover.get("image") for mover in payload["movers"]]
-        return load_thumbnails([url for url in urls if url], self._cache_subdir("pictures"),
-                               cached_only=not allow_network, size=THUMB_PIXELS, http=get_http_client(),
-                               context=context, safe_url=sources.safe_image_url, user_agent=sources.USER_AGENT,
-                               keep_alpha=True)
+        """{url: picture} of the questions and of the outcomes the page names (a portrait, a party's or
+        company's mark). An original too large to read is fetched in the site's own 600 px copy."""
+        lead, tiles = payload["lead"], payload["tiles"]
+        urls = [event.get("image") for event in [lead, *tiles, *payload["movers"]] if event]
+        urls += [outcome.get("image") for event, count in [(lead, CHARTED_OUTCOMES), *((tile, 2) for tile in tiles)]
+                 if event for outcome in event["outcomes"][:count]]
+        urls = list(dict.fromkeys(url for url in map(sources.safe_image_url, urls) if url))
+
+        def load(addresses, safe_url, cached_only):
+            return load_thumbnails(addresses, self._cache_subdir("pictures"), cached_only=cached_only, size=PICTURE_PIXELS,
+                                   http=get_http_client(), context=context, safe_url=safe_url, budget=PICTURE_BUDGET,
+                                   user_agent=sources.USER_AGENT, keep_alpha=True)
+
+        copies = {url: sources.small_copy_url(url) for url in urls}
+        # An original once found too large is not asked for again while its copy is kept.
+        small = load(copies.values(), sources.safe_copy_url, True)
+        images = {}
+        try:
+            images = load([url for url in urls if copies[url] not in small], sources.safe_image_url, not allow_network)
+            left = [url for url in urls if url not in images]
+            if allow_network and left:
+                for picture in small.values():
+                    picture.close()
+                small = {}
+                small = load([copies[url] for url in left], sources.safe_copy_url, False)
+        except BaseException:
+            for picture in [*images.values(), *small.values()]:
+                picture.close()
+            raise
+        return {**images, **{url: small[copies[url]] for url in urls if url not in images and copies[url] in small}}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(settings, device_config, theme_render_only=True,

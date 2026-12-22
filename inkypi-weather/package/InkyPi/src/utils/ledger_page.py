@@ -150,8 +150,9 @@ class LedgerCanvas(PageCanvas):
         for x in range(int(left), int(right), 6):
             self.draw.line((x, y, min(right, x + 3), y), fill=self.color(color), width=1)
 
-    def change(self, x, y, change, figure, size=13, align="left"):
-        """A change: an arrow and its figure in its direction's colour (a flat bar in grey)."""
+    def change(self, x, y, change, figure, size=13, align="left", figure_color=None):
+        """A change: an arrow and its figure in its direction's colour (a flat bar in grey), or the figure
+        in ``figure_color``."""
         tone = "muted" if change is None or abs(change) < 1e-9 else "up" if change > 0 else "down"
         arrow = round(size * 0.72)
         width = arrow + 4 + self.measure(figure, size, FIGURE)
@@ -159,7 +160,7 @@ class LedgerCanvas(PageCanvas):
             x -= width
         kind = "flat" if tone == "muted" else tone
         draw_icon(self.draw, kind, (x, y - arrow / 2), arrow, self.color(tone), self.color("paper"))
-        self.write(x + arrow + 4, y, figure, size, FIGURE, tone)
+        self.write(x + arrow + 4, y, figure, size, FIGURE, figure_color or tone)
         return width
 
     def section(self, left, right, y, icon, title, color, *, note="", size=14):

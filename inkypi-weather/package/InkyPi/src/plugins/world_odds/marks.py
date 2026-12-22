@@ -7,12 +7,14 @@ import re
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
-from utils.picture_grounds import cut_flat_ground
+from utils.picture_grounds import cut_flat_ground, light_on_dark
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
+# A logo made for the other paper is drawn in its negative once this share of it would be lost.
+LOST_SHARE = 0.25
 # The US states whose flags are bundled (assets/state_flags, by postal code) mark an outcome naming them.
 US_STATES = frozenset(path.stem.upper() for path in (ASSETS / "state_flags").glob("*.png"))
 WHITE, DARK = (255, 255, 255), (0x12, 0x1A, 0x20)
@@ -43,16 +45,35 @@ def picture(canvas, art, box, radius=6):
     return True
 
 
-def emblem(canvas, art, box, radius=6):
-    """The lead's picture: a seal or logo cut from its ground and contained in ``box``, else the
-    picture framed as ``picture`` frames it."""
-    x0, y0, x1, y1 = [int(value) for value in box]
-    cut = cut_flat_ground(art, max(x1 - x0, y1 - y0)) if art is not None else None
-    if cut is None:
-        return picture(canvas, art, box, radius)
-    cut = ImageOps.contain(cut, (x1 - x0, y1 - y0), Image.Resampling.LANCZOS)
-    canvas.image.paste(cut, (x0 + (x1 - x0 - cut.width) // 2, y0 + (y1 - y0 - cut.height) // 2), cut)
-    return True
+def _drawn_for(art, night):
+    """Whether a logo came on a ground like the page's: light by day, dark by night."""
+    if "A" in art.getbands() and art.getchannel("A").getextrema()[0] < 128:
+        return False
+    light = art.convert("L").getpixel((1, 1))
+    return light < 96 if night else light > 160
+
+
+def _lost(logo, night):
+    """Whether a good part of ``logo`` (RGBA) is nearly the page's own shade."""
+    shades = logo.convert("L").histogram(logo.getchannel("A").point(lambda value: 255 if value > 128 else 0))
+    return sum(shades[:80] if night else shades[205:]) > LOST_SHARE * max(1, sum(shades))
+
+
+def _negative(logo):
+    turned = light_on_dark(logo.convert("RGB"))
+    turned.putalpha(logo.getchannel("A"))
+    return turned
+
+
+def _lifted(logo):
+    """``logo`` with its dark hues paler, so that a deep blue is seen on black; its black stays."""
+    red, green, blue, alpha = logo.split()
+    high = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    hue = ImageChops.subtract(high, ImageChops.darker(ImageChops.darker(red, green), blue))
+    dark = logo.convert("L").point(lambda value: max(0, min(150, (110 - value) * 3)))
+    lifted = Image.composite(Image.new("RGB", logo.size, WHITE), logo.convert("RGB"), ImageChops.multiply(dark, hue))
+    lifted.putalpha(alpha)
+    return lifted
 
 
 def outcome_kind(name):
@@ -112,7 +133,17 @@ def outcome_mark(canvas, name, art, x, middle, side, color):
     x = round(x)
     kind = outcome_kind(name)
     if art is not None:
-        picture(canvas, art, (x, top, x + side, top + side), radius=side // 2)
+        # A logo stands on the page without the ground it came on; a portrait is round.
+        logo = cut_flat_ground(art, side)
+        if logo is None:
+            picture(canvas, art, (x, top, x + side, top + side), radius=side // 2)
+        else:
+            logo = ImageOps.contain(logo, (side, side), Image.Resampling.LANCZOS)
+            if not _drawn_for(art, canvas.night) and _lost(logo, canvas.night):
+                logo = _negative(logo)
+            if canvas.night:
+                logo = _lifted(logo)
+            canvas.image.paste(logo, (x + (side - logo.width) // 2, top + (side - logo.height) // 2), logo)
     elif kind in ("yes", "no", "none"):
         # A bare tick, cross or slashed ring: no disc behind it.
         inset, width = side * 0.2, max(2, side // 7)

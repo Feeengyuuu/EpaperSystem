@@ -396,3 +396,46 @@ def test_a_missing_quote_in_the_kept_events_hides_only_that_outcome(monkeypatch,
     path.write_text(json.dumps(value), encoding="utf-8")
     payload = plugin._payload({}, NOW, allow_network=False, context=context)
     assert [outcome["name"] for outcome in payload["lead"]["outcomes"]] == ["Other side"]
+
+
+def test_pictures_are_fetched_on_a_refresh_only_and_a_huge_one_as_the_sites_copy(monkeypatch, tmp_path):
+    from io import BytesIO
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from plugins.world_odds import world_odds
+
+    plugin, context = _plugin(monkeypatch, tmp_path)
+    host = "https://polymarket-upload.s3.us-east-2.amazonaws.com/"
+    asked, stored = [], BytesIO()
+    Image.new("RGB", (600, 300), (10, 120, 200)).save(stored, "PNG")
+
+    def request(_method, url, **_options):
+        asked.append(url)
+        if url == host + "huge.jpg":
+            raise ValueError("response too large")
+        return SimpleNamespace(data=stored.getvalue())
+
+    monkeypatch.setattr(world_odds, "get_http_client", lambda: SimpleNamespace(request_bytes=request))
+
+    def event(image, *outcomes):
+        return {"image": image, "outcomes": [{"image": host + name if name else None} for name in outcomes]}
+
+    payload = {"lead": event(host + "lead.png", "a.png", "b.png", "c.png", "d.png", "fifth.png"),
+               "tiles": [event(host + "huge.jpg", "e.png", "f.png", "third.png")],
+               "movers": [{"image": host + "mover.png"}, {"image": "https://elsewhere.example/x.png"}, {"image": None}]}
+    copy = sources.small_copy_url(host + "huge.jpg")
+    images = plugin._images(payload, allow_network=True, context=context)
+    shown = {host + name for name in ("lead.png", "huge.jpg", "mover.png", "a.png", "b.png", "c.png", "d.png", "e.png", "f.png")}
+    assert set(images) == shown and set(asked) == shown | {copy} and max(images[host + "lead.png"].size) == 512
+    asked.clear()
+    assert set(plugin._images(payload, allow_network=False, context=context)) == shown and asked == []
+    # Once the copy is kept, the huge original is not asked for again.
+    assert set(plugin._images(payload, allow_network=True, context=context)) == shown and asked == []
+
+
+def test_only_the_sites_own_resizer_serves_a_copy():
+    copy = sources.small_copy_url("https://polymarket-upload.s3.us-east-2.amazonaws.com/a b.png?x=1&w=9")
+    assert copy.endswith("a%20b.png%3Fx%3D1%26w%3D9&w=600&q=75") and sources.safe_copy_url(copy) == copy
+    assert sources.safe_copy_url("https://polymarket.com.evil.example/_next/image?url=x") is None and sources.safe_copy_url(None) is None
