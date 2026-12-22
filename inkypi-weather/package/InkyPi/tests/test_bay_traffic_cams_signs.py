@@ -248,9 +248,6 @@ def _record(monkeypatch):
     original = render.PageCanvas.text
     monkeypatch.setattr(render.PageCanvas, "text", lambda self, xy, text, *args, **kwargs: drawn.append(str(text)) or original(
         self, xy, text, *args, **kwargs))
-    osd = render.crt.osd_text
-    monkeypatch.setattr(render.crt, "osd_text", lambda draw, xy, text, *args, **kwargs: drawn.append(str(text)) or osd(
-        draw, xy, text, *args, **kwargs))
     # Sign legends (the board's lines, the guide signs, the direction plaques) are laid out here.
     legend = render.fit_sign
     monkeypatch.setattr(render, "fit_sign", lambda canvas, text, *args, **kwargs: drawn.append(str(text)) or legend(
@@ -258,7 +255,7 @@ def _record(monkeypatch):
     return drawn
 
 
-@pytest.mark.parametrize("style", ["crt", "modern"])
+@pytest.mark.parametrize("style", ["wall", "modern"])
 @pytest.mark.parametrize("mode", ["day", "night"])
 def test_the_header_carries_the_board_and_the_wall_below_it_stays(monkeypatch, mode, style):
     settings = {"_inkypi_theme": {"mode": mode}, "frameStyle": style}
@@ -268,11 +265,12 @@ def test_the_header_carries_the_board_and_the_wall_below_it_stays(monkeypatch, m
 
     image = render_page((800, 480), _wall(message), settings, NOW)
 
-    # Everything under the header's rule is the page as it was.
-    assert image.crop((0, 52, 800, 480)).tobytes() == plain.crop((0, 52, 800, 480)).tobytes()
-    assert image.crop((0, 0, 800, 52)).tobytes() != plain.crop((0, 0, 800, 52)).tobytes()
+    # Everything under the header is the page as it was.
+    head = 48 if style == "wall" else 52
+    assert image.crop((0, head, 800, 480)).tobytes() == plain.crop((0, head, 800, 480)).tobytes()
+    assert image.crop((0, 0, 800, head)).tobytes() != plain.crop((0, 0, 800, head)).tobytes()
     left, top, right, bottom = image.info["sign_board"]
-    assert 200 < left < right < 700 and 0 <= top < bottom <= 52
+    assert 200 < left < right < 700 and 0 <= top < bottom <= 46
     # The sign's own three lines, what it reports in Chinese, when it was posted and the camera
     # on its road; the header's note gives its place to them.
     assert {"CRASH N-101", "ATHERTON AVE", "RIGHT LANE BLKD", "事故"} <= set(drawn)
@@ -302,10 +300,11 @@ def test_a_narrow_header_keeps_the_camera_before_the_hour_and_the_count():
 def test_without_a_message_the_header_is_the_one_it_was(monkeypatch):
     drawn = _record(monkeypatch)
 
+    plain = render_page((800, 480), _wall(), {**DAY, "frameStyle": "modern"}, NOW)
+    assert plain.info.get("sign_board") is None and any("实时监控" in text for text in drawn)
     image = render_page((800, 480), _wall(), DAY, NOW)
 
     assert image.info.get("sign_board") is None
-    assert any("实时监控" in text for text in drawn)
     assert image.tobytes() == render_page((800, 480), {**_wall(), "sign": None, "signs_state": "unavailable"}, DAY, NOW).tobytes()
     # A message from a cache with a shape the board does not know is left out, not drawn wrong.
     odd = render_page((800, 480), _wall({"lines": "CRASH", "label": 3}), DAY, NOW)

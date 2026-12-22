@@ -301,11 +301,43 @@ def test_current_nearby_cameras_can_replace_a_stalled_unpinned_patrol(monkeypatc
         payload = plugin._payload({}, NOW, allow_network=network, context=context)
         try:
             assert [c["id"] for c in payload["cameras"]] == [f"TVA{i}" for i in range(5)]
-            assert len(set(requests)) == len(requests) == 11
-            assert stopped.isdisjoint(payload["frames"])
+            assert len(set(requests)) == len(requests) == 12
+            # None of the five. The row below takes them, each once and marked by its age, on a
+            # cache-only redraw as well: those passed over for the main view come back from disk.
+            assert stopped.isdisjoint(camera["image"] for camera in payload["cameras"]) and not payload["lapse"]
+            assert sorted(camera["id"] for camera in payload["extras"]) == ["TVA5", "TVA6", "TVA7", "TVA8"]
+            extras = [payload["frames"][camera["image"]] for camera in payload["extras"]]
+            assert all(age_label(frame, NOW)[1] for frame in extras)
+            assert {frame["live"] for frame in extras} == {network}
         finally:
             for frame in payload["frames"].values():
                 frame["image"].close()
+
+
+def test_a_redraw_from_cache_in_the_next_patrol_slot_keeps_the_wall_full(monkeypatch, tmp_path):
+    rows = [_row(f"TVA{i} -- I-880 : Road {i}", "I-880", "South", 37.55 + i / 1000, -121.99) for i in range(60)]
+    data = sources.normalize_cameras({"data": rows}, sources.FREMONT)
+    monkeypatch.setenv("BAY_TRAFFIC_CAMS_CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(sources, "fetch_cameras", lambda home, context: data)
+
+    class Http:
+        def request_bytes(self, method, url, **kwargs):
+            return _Response(_jpeg())
+
+    monkeypatch.setattr(plugin_module, "get_http_client", Http)
+    plugin = plugin_module.BayTrafficCams({"id": "bay_traffic_cams"})
+    context = TaskContext.never_cancelled(deadline_monotonic=time.monotonic() + 60)
+    walls = []
+    for minutes, network in ((0, True), (16, False), (47, False)):
+        payload = plugin._payload({}, NOW + timedelta(minutes=minutes), allow_network=network, context=context)
+        _close_frames(payload)
+        walls.append([camera["id"] for camera in payload["cameras"] + payload["extras"]])
+    assert len(set(walls[0])) == 9 and all(sorted(wall) == sorted(walls[0]) and wall[0] == walls[0][0] for wall in walls)
+
+
+def _close_frames(payload):
+    for frame in payload["frames"].values():
+        frame["image"].close()
 
 
 def test_preserve_pinned_still_and_replace_a_stale_side_without_repeating_a_request(monkeypatch, tmp_path):
@@ -332,7 +364,7 @@ def test_preserve_pinned_still_and_replace_a_stale_side_without_repeating_a_requ
         try:
             assert [camera["id"] for camera in payload["cameras"]] == ["TVA0", "TVA2", "TVA3", "TVA4", "TVA5"]
             assert payload["provenance"] is plugin_module.SourceProvenance.STALE_CACHE
-            assert len(set(requests)) == len(requests) == 9
+            assert len(set(requests)) == len(requests) == 10
         finally:
             for frame in payload["frames"].values():
                 frame["image"].close()
@@ -397,30 +429,105 @@ def test_page_renders_with_no_cameras(mode):
     assert image.size == (800, 480)
 
 
-def test_control_room_style_puts_each_still_on_a_crt_monitor_with_recorder_text():
-    from plugins.bay_traffic_cams import crt, render
+def _wall_camera(index, **changes):
+    return {"id": f"TVA{index}", "route": "I-880", "direction": "South", "place": f"Place {index}", "town": "",
+            "image": f"https://cwwp2.dot.ca.gov/{index}.jpg", "history": [], "distance_km": 2.0 + index,
+            "bearing": 200, **changes}
 
-    def camera(index):
-        return {"id": f"TVA{index}", "route": "I-880", "direction": "South", "place": f"Place {index}",
-                "image": f"https://cwwp2.dot.ca.gov/{index}.jpg", "history": [], "distance_km": 2.0 + index,
-                "bearing": 200}
 
-    cameras = [camera(index) for index in range(5)]
-    frames = {item["image"]: {"image": _road(), "taken": (NOW - timedelta(minutes=2)).isoformat()} for item in cameras}
-    payload = {"cameras": cameras, "frames": frames}
+def _flat_wall(count=9, **changes):
+    """Cameras with one flat colour each, so a monitor's picture is known by its pixels."""
+    cameras = [_wall_camera(index) for index in range(count)]
+    frames = {camera["image"]: {"image": Image.new("RGB", (320, 260), (40 + 20 * index, 90, 200 - 20 * index)), "live": True,
+                                "taken": (NOW - timedelta(minutes=2)).isoformat()} for index, camera in enumerate(cameras)}
+    return {"cameras": cameras[:5], "extras": cameras[5:], "frames": frames, **changes}
 
-    # The control room is the default look; "modern" keeps the plain cards.
-    image = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW)
-    plain = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}, "frameStyle": "modern"}, NOW)
 
-    console = render._rgb(crt.PALETTE["paper"])
-    assert image.getpixel((790, 475)) == console and plain.getpixel((790, 475)) == (255, 255, 255)
-    x0, y0, x1, _y1 = render.MAIN
-    assert image.getpixel((x0 + 4, y0 + 60)) == crt.BEZEL
-    # A red REC sits at the top right of the main screen.
-    corner = image.crop((x1 - 80, y0 + 9, x1 - 9, y0 + 34))
-    pixels = [corner.getpixel((x, y)) for x in range(corner.width) for y in range(corner.height)]
-    assert any(pixel[0] > 200 and pixel[1] < 90 and pixel[2] < 90 for pixel in pixels)
+def _record_codes(monkeypatch):
+    from plugins.bay_traffic_cams import wall
+
+    codes, original = [], wall._code
+    monkeypatch.setattr(wall, "_code", lambda canvas, xy, text, *args, **kwargs: codes.append(text) or original(
+        canvas, xy, text, *args, **kwargs))
+    return codes
+
+
+@pytest.mark.parametrize("style", [None, "wall", "crt"])
+def test_the_video_wall_shows_nine_cameras_whole_to_their_edges(monkeypatch, style):
+    from plugins.bay_traffic_cams import wall
+
+    codes = _record_codes(monkeypatch)
+    payload = _flat_wall()
+    image = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}, **({"frameStyle": style} if style else {})}, NOW)
+
+    boxes = [wall.MAIN, *wall.SIDE, *wall.STRIP]
+    assert len(boxes) == 9
+    for index, (left, top, right, bottom) in enumerate(boxes):
+        colour = (40 + 20 * index, 90, 200 - 20 * index)
+        foot = bottom - (wall.MAIN_CAPTION if index == 0 else wall.CAPTION) - 1
+        assert [image.getpixel(spot) for spot in ((left, foot), (right - 1, foot), (right - 1, top))] == [colour] * 3
+    # The monitors fill the page: nothing but seams between them, and none beyond its edge.
+    assert max(box[2] for box in boxes) == 800 and max(box[3] for box in boxes) == 480
+    assert all(first[2] <= second[0] or second[2] <= first[0] or first[3] <= second[1] or second[3] <= first[1]
+               for index, first in enumerate(boxes) for second in boxes[index + 1:])
+    assert [f"{number:02d}" for number in range(1, 10)] == [code for code in codes if len(code) == 2]
+    assert "9/9 ONLINE" in codes
+
+
+def test_a_time_lapse_keeps_the_selected_number_and_one_more_camera_ends_the_row(monkeypatch):
+    payload = _flat_wall(6, lapse=True)
+    history = [f"https://cwwp2.dot.ca.gov/h{hours}.jpg" for hours in (1, 2, 3)]
+    payload["cameras"][0]["history"] = history
+    for hours, url in enumerate(history, 1):
+        payload["frames"][url] = {"image": Image.new("RGB", (320, 260), (0, 0, 60 * hours)),
+                                  "taken": (NOW - timedelta(hours=hours)).isoformat()}
+    from plugins.bay_traffic_cams import wall
+
+    codes = _record_codes(monkeypatch)
+    image = render_page((800, 480), payload, {}, NOW)
+
+    # Oldest first, then camera 06; the past stills are not counted as cameras.
+    assert [image.getpixel((box[0] + 100, box[1] + 60)) for box in wall.STRIP] == [
+        (0, 0, 180), (0, 0, 120), (0, 0, 60), (140, 90, 100)]
+    assert [code for code in codes if len(code) == 2] == ["01", "01", "01", "01", "02", "03", "04", "05", "06"]
+    assert "6/6 ONLINE" in codes
+
+
+def test_the_wall_says_which_cameras_are_not_current(monkeypatch):
+    from plugins.bay_traffic_cams import render, wall
+
+    codes, words = _record_codes(monkeypatch), []
+    original = render.PageCanvas.text
+    monkeypatch.setattr(render.PageCanvas, "text", lambda self, xy, text, *args, **kwargs: words.append(str(text)) or original(
+        self, xy, text, *args, **kwargs))
+    payload = _flat_wall()
+    images = [camera["image"] for camera in payload["cameras"]]
+    del payload["frames"][images[1]]
+    payload["frames"][images[2]]["taken"] = (NOW - timedelta(hours=5)).isoformat()
+    payload["frames"][images[3]]["live"] = False
+    image = render_page((800, 480), payload, {}, NOW)
+
+    assert "NO SIGNAL" in codes and "7/9 ONLINE" in codes
+    # A still from cache is as current as the time it was taken.
+    assert "停更5小时" in words and not any("缓存" in text for text in words)
+    left, top, right, _bottom = wall.SIDE[0]
+    assert image.getpixel((right - 5, top + 5)) == wall.DEAD_SCREEN
+
+
+@pytest.mark.parametrize("place, shown", [
+    ("Mowry Ave", "Mowry Ave"),
+    ("San Mateo Bridge Toll Plaza 以东", "San Mateo Br Toll 以东"),
+    ("Page Mill Road / Oregon Expressw", "Page Mill Rd"),
+    ("N101 Broadway On Off Ramp Northv", "Broadway Ramps"),
+    ("Buchanan Street Offramp South Vi", "Buchanan St Ramp"),
+])
+def test_a_long_place_is_shortened_as_signs_do_and_not_cut(place, shown):
+    from plugins.bay_traffic_cams import wall
+    from utils.page_canvas import PageCanvas
+
+    canvas = PageCanvas(wall.PALETTE)
+    assert wall._caption(canvas, _wall_camera(1, place=place, distance_km=57.3), wall.STRIP[0]) == shown
+    assert wall._caption(canvas, _wall_camera(1, place=place), wall.MAIN, large=True) == place
 
 
 def test_the_patrol_strip_names_its_cameras_on_guide_signs_whole():
@@ -439,7 +546,7 @@ def test_the_patrol_strip_names_its_cameras_on_guide_signs_whole():
         signs.append((text, height)) or original(canvas, text, xy, height, max_width, **kwargs))
     try:
         render_page((800, 480), {"cameras": [lead], "extras": extras, "frames": frames},
-                    {"_inkypi_theme": {"mode": "day"}}, NOW)
+                    {"_inkypi_theme": {"mode": "day"}, "frameStyle": "modern"}, NOW)
     finally:
         render._guide_sign = original
     strip = [text for text, height in signs if height == render.PATROL_SIGN_HEIGHT]

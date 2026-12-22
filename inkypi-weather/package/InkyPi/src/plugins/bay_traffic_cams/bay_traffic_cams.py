@@ -44,8 +44,9 @@ CAMERA_COUNT = 5
 SIDE_COUNT = CAMERA_COUNT - 1
 SPARE_CAMERAS = 4
 PATROL_CANDIDATES = 10
-# Cameras the strip shows instead when the main view has no real time-lapse.
-EXTRA_PATROL = 3
+# The wall's lower row: the main view's time-lapse and one more camera, or this many more cameras
+# when there is no real time-lapse.
+EXTRA_PATROL = 4
 MIN_SECONDS_PER_FRAME = 3.0
 # When the wall is already full of usable fallbacks, bound the work to improve it.
 FRESHNESS_PROBES = 2
@@ -118,6 +119,12 @@ class BayTrafficCams(BasePlugin):
             if -300 <= age <= FRAME_INDEX_SECONDS:
                 recent[name] = entry
         return recent
+
+    def _last_fetch(self, now):
+        """When stills were last fetched, or ``now``: a redraw from cache keeps the patrol of that
+        time, whose stills it has, while the patrol of this moment may have none."""
+        entries = self._recent_meta(self._read_meta(self._frames_dir()), now).values()
+        return max((datetime.fromisoformat(entry["fetched"]) for entry in entries), default=now)
 
     def _load_frames(self, urls, now, *, allow_network, context, want=None, attempted=None):
         """{url: {"image", "taken", "fetched", "live"}} for every still that is fetched or on disk.
@@ -215,7 +222,7 @@ class BayTrafficCams(BasePlugin):
         else:
             # The main view patrols the whole Bay Area; the wall stays the nearest to home.
             leads = [dict(camera, patrol=True) for camera in sources.patrol(
-                data.get("patrol"), now, {camera["id"] for camera in nearby[:SIDE_COUNT]}, PATROL_CANDIDATES)]
+                data.get("patrol"), now if allow_network else self._last_fetch(now), {camera["id"] for camera in nearby[:SIDE_COUNT]}, PATROL_CANDIDATES)]
         attempted = set()
 
         def collect(urls, want=None):
@@ -241,15 +248,26 @@ class BayTrafficCams(BasePlugin):
                 frames.pop(url)["image"].close()
         else:
             chosen = (([lead] if lead else []) + available(nearby))[:CAMERA_COUNT]
-        extras = []
+        extras, lapse = [], False
         if chosen:
             collect(chosen[0].get("history") or [])
-            if chosen[0].get("patrol") and not sources.history_is_fresh(chosen[0], frames, now):
-                # Old reference stills would mislead: the strip patrols more of the Bay Area instead.
-                used = {camera["image"] for camera in chosen}
-                others = [camera for camera in leads if camera["image"] not in used]
-                collect([camera["image"] for camera in others], want=EXTRA_PATROL)
-                extras = available(others)[:EXTRA_PATROL]
+            # Old reference stills would mislead: the row shows more of the Bay Area instead.
+            lapse = sources.history_is_fresh(chosen[0], frames, now)
+            used = {camera["image"] for camera in chosen}
+            # A camera can be on both lists; the wall shows it once.
+            others = list({camera["image"]: camera for camera in [*leads, *nearby] if camera["image"] not in used}.values())
+            more = 1 if lapse else EXTRA_PATROL
+            collect([camera["image"] for camera in others], want=more)
+            # Stills passed over for the main view were let go, but they are on disk: read them back
+            # rather than leave a monitor dark.
+            passed = [camera["image"] for camera in others if camera["image"] in attempted and camera["image"] not in frames]
+            short = more - len(available(others))
+            if passed and short > 0:
+                again = self._load_frames(passed, now, allow_network=False, context=context, want=short)
+                for frame in again.values():
+                    frame["live"] = allow_network and frame.get("fetched") == now.isoformat()
+                frames.update(again)
+            extras = available(others)[:more]
         # What the district's message signs report, for the header's board: an extra, asked last so
         # it never takes a still's time, and never part of the page's health.
         signs = book.load(Source("signs", {"home": [round(home[0], 3), round(home[1], 3)]},
@@ -266,6 +284,7 @@ class BayTrafficCams(BasePlugin):
         else:
             provenance = SourceProvenance.FRESH_CACHE
         return {"cameras": chosen, "extras": extras, "frames": frames, "list_state": cameras["state"],
+                "lapse": lapse,
                 "sign": sign, "signs_state": signs["state"], "provenance": provenance}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
