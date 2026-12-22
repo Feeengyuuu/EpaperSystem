@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -5,7 +6,7 @@ import pytest
 from PIL import Image, ImageColor, ImageDraw
 
 from plugins.tech_deals import tech_deals as deals
-from plugins.tech_deals import render
+from plugins.tech_deals import cutout, render, stage
 from plugins.tech_deals.render import render_page
 from utils.page_canvas import PageCanvas
 from plugins.base_plugin.render_provenance import read_source_provenance
@@ -88,17 +89,95 @@ def test_prices_keep_cents_and_fit_the_column_without_clipping(price, printed, m
     assert labels == [printed, printed]
 
 
-@pytest.mark.parametrize("palette", [render.DAY, render.NIGHT])
-def test_only_connected_white_margins_are_removed(palette):
-    c = PageCanvas(palette, size=(120, 100))
-    c.draw.rectangle((0, 0, 119, 99), fill=c.color("tint"))
-    with c.image, Image.new("RGB", (120, 100), "white") as photo:
+def _shot(size=160):
+    return Image.new("RGB", (size, size), "white")
+
+
+def test_a_white_product_keeps_its_body_on_white():
+    with _shot() as photo:
         d = ImageDraw.Draw(photo)
-        d.ellipse((28, 18, 92, 82), fill="white", outline="navy", width=4)
-        render._photo(c, {"image": "x"}, {"x": photo}, (0, 0, 120, 100))
-        assert c.image.getpixel((1, 1)) == ImageColor.getrgb(c.color("tint"))
-        assert c.image.getpixel((60, 50)) == (255, 255, 255)
-        assert photo.getpixel((0, 0)) == (255, 255, 255)
+        # A lit white body: pure paper outside, a hair of grey inside, no outline.
+        d.ellipse((30, 20, 130, 140), fill=(247, 247, 248))
+        d.ellipse((60, 40, 80, 60), fill=(30, 30, 34))
+        art = cutout.cut_product(photo)
+    assert abs(art.width - 101) <= 2 and abs(art.height - 121) <= 2
+    alpha = art.getchannel("A")
+    assert alpha.getpixel((0, 0)) == 0
+    assert min(alpha.crop((25, 15, 75, 105)).get_flattened_data()) == 255
+
+
+def test_the_opening_of_a_headband_is_ground_and_a_lit_panel_is_not():
+    with _shot() as photo:
+        d = ImageDraw.Draw(photo)
+        d.ellipse((20, 20, 140, 140), fill=(40, 40, 44))
+        d.ellipse((50, 50, 90, 90), fill="white")
+        for x in range(100, 126):
+            d.line((x, 70, x, 95), fill=(251 + x % 3, 252, 250 + x % 4))
+        art = cutout.cut_product(photo)
+    alpha = art.getchannel("A")
+    assert alpha.getpixel((50, 50)) == 0
+    assert alpha.getpixel((93, 62)) == 255
+
+
+def test_noise_round_a_dark_product_leaves_no_white_fringe():
+    with _shot() as photo:
+        d = ImageDraw.Draw(photo)
+        d.rectangle((40, 40, 119, 119), fill=(20, 20, 22))
+        for i in range(36, 124, 3):     # the flicker JPEG leaves beside a hard edge
+            for x, y in ((i, 37), (i, 122), (37, i), (122, i)):
+                photo.putpixel((x, y), (238, 239, 240))
+        d.line((120, 80, 150, 80), fill=(20, 20, 22), width=1)      # a cable one pixel thin
+        art = cutout.cut_product(photo)
+    assert art.height == 80 and art.width > 105
+    assert max(p[0] for p in art.crop((0, 0, 80, 80)).get_flattened_data() if p[3] > 128) < 60
+
+
+def test_scenes_and_covers_lose_only_their_margins():
+    with _shot() as photo:
+        ImageDraw.Draw(photo).rectangle((40, 0, 119, 159), fill=(20, 90, 60))
+        assert cutout.without_margins(photo).size == (80, 160)
+    with Image.new("RGB", (120, 90), (20, 90, 60)) as scene:
+        assert cutout.cut_product(scene) is None
+        assert cutout.without_margins(scene).size == (120, 90)
+    with _shot() as blank:
+        assert cutout.cut_product(blank) is None
+        assert cutout.without_margins(blank).size == (160, 160)
+
+
+def test_only_dark_products_are_raised_at_night():
+    with Image.new("RGBA", (40, 40), (10, 10, 12, 255)) as dark, Image.new("RGBA", (40, 40), (230, 230, 232, 255)) as light:
+        assert min(cutout.raised_darks(dark).getpixel((5, 5))[:3]) >= 45
+        assert cutout.raised_darks(light).getpixel((5, 5)) == (230, 230, 232, 255)
+
+
+@pytest.mark.parametrize("night", [True, False])
+def test_the_stage_fills_its_band_and_mirrors_inside_it(night):
+    with Image.new("RGB", (800, 200), (1, 2, 3)) as page, Image.new("RGBA", (60, 90), (200, 30, 30, 255)) as art:
+        foot = stage.draw_stage(page, 46, 165, night)
+        before = page.copy()
+        stage.stand(page, art, (8, 51, 164, foot))
+        for x in (0, 86, 799):
+            assert page.getpixel((x, 45)) == (1, 2, 3) == page.getpixel((x, 165))
+            assert before.getpixel((x, 46)) != (1, 2, 3) != before.getpixel((x, 164))
+        assert page.getpixel((86, foot - 1)) == (200, 30, 30)
+        assert page.getpixel((86, foot + 2)) != before.getpixel((86, foot + 2))
+
+
+def test_a_long_title_never_breaks_inside_a_chinese_word():
+    c = PageCanvas(render.DAY, size=(640, 80))
+    drawn = []
+    c.text = lambda xy, text, *args, **kwargs: drawn.append(text) or 0
+    with c.image:
+        for width in range(330, 440, 7):
+            drawn.clear()
+            render._title(c, "Bose QuietComfort Ultra 2nd Gen Bluetooth Headphones (Black)", 0, 40, width, featured=True)
+            assert any("蓝牙耳机" in line for line in drawn), (width, drawn)
+
+
+def test_who_may_buy_is_a_condition_not_the_model():
+    title = "Select Micro Center Stores: Apple Mac Studio Desktop: M5 Max, 36GB RAM, 512GB SSD $1800"
+    assert render._product(title)[0].startswith("Apple Mac Studio")
+    assert "限门店" in [name for name, words in deals.CONDITIONS if re.search(words, title, re.I)]
 
 
 def test_alpha_and_full_bleed_photos_survive():

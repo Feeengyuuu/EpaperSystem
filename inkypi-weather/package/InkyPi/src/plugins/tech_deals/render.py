@@ -3,13 +3,16 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image, ImageOps
 
 from plugins.base_plugin.source_book import STALE_CACHE, UNAVAILABLE, parse_utc
 from utils.flat_icons import draw_icon
 from utils.local_wordmark import load_source_logo, paste_local_wordmark
 from utils.page_canvas import PageCanvas
-from utils.picture_grounds import cut_flat_ground, drawn_on_white
+from utils.picture_grounds import cut_flat_ground
+
+from .cutout import cut_product, raised_darks, without_margins
+from .stage import draw_stage, stand
 
 ASSETS = Path(__file__).with_name("assets")
 BRAND = {"Best Buy": "bestbuy", "Walmart": "walmart", "Amazon": "amazon", "Costco": "costco",
@@ -25,7 +28,7 @@ TERMS = (
     ("Built-In", "内置"), ("Retractable Cable", "伸缩线"), ("Car Charger", "车充"), ("Charger", "充电器"),
     ("Foldable Plug", "折叠插头"), ("Magnetic Wireless Power Bank", "磁吸无线充电宝"),
     ("Power Bank", "充电宝"), ("Bluetooth Speaker", "蓝牙音箱"),
-    ("Wireless", "无线"), ("Webcam", "摄像头"), ("Docking Station", "扩展坞"), ("Gaming Headset", "游戏耳机"),
+    ("Wireless Earbuds", "无线耳机"), ("Bluetooth Headphones", "蓝牙耳机"), ("Wireless", "无线"), ("Webcam", "摄像头"), ("Docking Station", "扩展坞"), ("Gaming Headset", "游戏耳机"),
     ("Smart webOS TV", "webOS 智能电视"), ("Laptop PC", "笔记本"), ("Laptop", "笔记本"), (" (Black)", " 黑色"),
     ("Touchscreen", "触控"), ("Digital Picture Frame", "数码相框"), ("Magnetic", "磁吸"),
     (" RAM", " 内存"), ("Triple Display", "三屏"),
@@ -34,6 +37,8 @@ TERMS = (
 
 def _product(title):
     """Separate a feed title into the model and the attributes, keeping model numbers intact."""
+    # Who may buy it is a condition (tech_deals.CONDITIONS), not the model.
+    title = re.sub(r"^(?:Select [\w&' ]{2,30} Stores|[\w&' ]{2,20} Members):\s+", "", title)
     title = re.sub(r"Laptop \+ (M\d+(?: Pro| Max)?) Chip\b", r"\1", title)
     for term, label in TERMS:
         title = title.replace(term, label)
@@ -63,7 +68,12 @@ def _title(c, title, x, y, width, *, featured=False):
     big, small, gap = (23, 16, 24) if featured else (16, 13, 20)
     if c.width(model, big-3) > width:
         lines = c.wrap(model, big-2, width, 2)
-        model, detail = lines[0], " · ".join(filter(None, [*lines[1:], detail]))
+        first, rest = lines[0].rstrip(), " ".join(lines[1:])
+        if len(lines) > 1 and " " in first and not model[len(first):].startswith(" "):
+            # Broken inside a Chinese word: the whole word goes down.
+            first, word = first.rsplit(" ", 1)
+            rest = word + lines[1]
+        model, detail = first, " · ".join(filter(None, [rest, detail]))
     if c.width(detail, small) > width:
         detail = detail.replace(" 内存 · ", " · ").replace(" 英寸", "″")
         detail = detail.replace("W · 磁吸无线充电宝", "W 磁吸充电宝")
@@ -124,7 +134,9 @@ def _merchant(c, x, y, row, width, height):
         key = "sdword" if row["source"] == "Slickdeals" else "dealnews-white" if night else "dealnews"
     mark = _mark(key, height-2, night) if key else None
     if mark is None:
-        c.text((x, y), store or row["source"], 12, "blue", anchor="mm", width=width)
+        name = store or row["source"]
+        size = next((s for s in (12, 11, 10) if c.width(name, s) <= width), 10)
+        c.text((x, y), name, size, "blue", anchor="mm", width=width)
         return
     with mark:
         if key == "sdword":
@@ -135,30 +147,35 @@ def _merchant(c, x, y, row, width, height):
         c.image.paste(mark, (x-mark.width//2, y-mark.height//2), mark)
 
 
+def _art(row, images, side, night):
+    """(picture, cut) of a row's product at most ``side`` px: alone on a clear ground, or a whole photo."""
+    pic = images.get(row.get("image"))
+    if pic is None:
+        return None, False
+    with pic.copy() as small:
+        small.thumbnail((side, side), Image.Resampling.LANCZOS)
+        clear = small.mode == "RGBA" and small.getextrema()[3][0] < 128
+        art = small.crop(small.getbbox()) if clear else cut_product(small)
+        if art is None:
+            return without_margins(small), False
+        return (raised_darks(art) if night else art), True
+
+
 def _photo(c, row, images, box):
     x, y, r, b = box
     w, h = r-x, b-y
-    pic = images.get(row.get("image"))
-    if pic:
-        # Keep native alpha, real scenes and enclosed white product details. Only white
-        # backgrounds connected to the edge of a studio shot should disappear.
-        if pic.mode == "RGBA" and pic.getextrema()[3][0] < 128:
-            art = pic.crop(pic.getbbox())
-        elif drawn_on_white(pic, tolerance=12, share=.75):
-            art = cut_flat_ground(pic, 80, tolerance=12, share=.75)
-        else:
-            art = None
-        with art or pic.convert("RGBA") as source, ImageOps.contain(
-                source, (w-3, h-3), Image.Resampling.LANCZOS) as tile:
-            pos = x+(w-tile.width)//2, y+(h-tile.height)//2
-            if c.palette is NIGHT and tile.getextrema()[3][0] == 0:
-                # Keep the silhouette of black electronics visible against a black panel.
-                with tile.getchannel("A").filter(ImageFilter.MaxFilter(3)) as edge:
-                    c.image.paste(c.color("rule"), (*pos, pos[0]+tile.width, pos[1]+tile.height), edge)
-            c.image.paste(tile, pos, tile)
-    else:
-        edge = min(w,h) // 2
+    art, cut = _art(row, images, 160, c.palette is NIGHT)
+    if art is None:
+        edge = min(w, h) // 2
         draw_icon(c.draw, "tag", (x+(w-edge)//2, y+(h-edge)//2), edge, c.color("blue"), YELLOW)
+        return
+    if cut or art.width > art.height * 1.6:
+        tile = ImageOps.contain(art, (w, h), Image.Resampling.LANCZOS)
+    else:
+        # A cover or a scene fills its square to the edges.
+        tile = ImageOps.fit(art, (min(w, h), min(w, h)), Image.Resampling.LANCZOS, centering=(.5, .35))
+    with tile:
+        c.image.paste(tile, (x+(w-tile.width)//2, y+(h-tile.height)//2), tile if cut else None)
 
 
 def _stamp(now, row):
@@ -175,9 +192,15 @@ def _price(c, amount, xy, *, featured=False):
 
 
 def _featured(c, row, images, now, bottom):
-    c.draw.rectangle((0, 46, 799, bottom), fill=c.color("tint"))
+    night = c.palette is NIGHT
+    foot = draw_stage(c.image, 46, bottom+1, night)
     y = (46+bottom)//2
-    _photo(c, row, images, (9, 51, 161, bottom-5))
+    art, _cut = _art(row, images, 300, night)
+    if art is None:
+        _photo(c, row, images, (9, 51, 161, bottom-5))
+    else:
+        with art.convert("RGBA") as product:
+            stand(c.image, product, (8, 51, 164, foot))
     c.pill((172, y-51), "精选 · "+row["category"], 12, fill="#0054ad", color=WHITE, height=21, pad=9)
     c.text((257, y-40), row["source"]+"  /  "+_stamp(now, row)+" 发布", 12, "muted", anchor="lm")
     if row["score"]:
