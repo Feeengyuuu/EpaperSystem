@@ -1110,6 +1110,45 @@ def test_the_last_days_pictures_stay_on_show_until_the_new_days_refresh(tmp_path
     assert profile["date_key"] == "2026-07-13" and profile["records"] == []
 
 
+@pytest.mark.parametrize("offline", [True, False])
+def test_the_last_days_pictures_stay_on_show_while_the_new_day_has_none(tmp_path, monkeypatch, offline):
+    """The refresh that starts the new day finds Pixiv unreachable, or its ranking empty."""
+    plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
+    settings = bound_settings()
+    monkeypatch.setenv("INKYPI_PIXIV_R18_CACHE", str(tmp_path))
+    warm_bank(tmp_path, date_key="2026-07-12")
+    monkeypatch.setattr(plugin, "_now_utc", lambda: datetime(2026, 7, 13, 6, 0, tzinfo=timezone.utc))
+    state = tmp_path / "presentation-state.json"
+    provenance = plugin._saved_provenance_for_instance("pixiv-instance")
+    items = []
+
+    def resolve(*_args, **_kwargs):
+        if offline and not items:
+            raise RuntimeError("offline")
+        return {**provenance, "healthy_r18": True, "cookie": None, "items": items}
+
+    monkeypatch.setattr(plugin, "_resolve_ranking_with_provenance", resolve)
+    for attempt in ("a", "b"):
+        with pytest.raises(RuntimeError, match="unavailable"):
+            plugin._generate_banked_image(settings, DummyDeviceConfig())
+        prepared = plugin.prepare_presentation(
+            settings, DummyDeviceConfig(), request=presentation_request(attempt * 32), resolved_theme_context=None)
+        assert prepared.changed is True and prepared.image.size == (800, 480)
+        assert plugin._generate_theme_only(settings, DummyDeviceConfig()).size == (800, 480)
+        assert profile_for_instance(json.loads(state.read_text(encoding="utf-8")))["date_key"] == "2026-07-12"
+
+    # Once the new day has a picture it takes over.
+    items.append({"illust_id": "900", "rank": 1})
+    monkeypatch.setattr(plugin, "_is_safe_ranking_item", lambda _raw: True)
+    monkeypatch.setattr(plugin, "_ranking_item_metadata", lambda _raw, _rank: bank_candidate(900))
+    monkeypatch.setattr(plugin, "_download_ranking_item_source_image",
+                        lambda *_args, **_kwargs: Image.new("RGB", (240, 420), (5, 40, 90)))
+    monkeypatch.setattr(plugin, "_fetch_ranking_page_with_deadline", lambda *_args, **_kwargs: [])
+    plugin._generate_banked_image(settings, DummyDeviceConfig())
+    profile = profile_for_instance(json.loads(state.read_text(encoding="utf-8")))
+    assert (profile["date_key"], len(profile["records"])) == ("2026-07-13", 1)
+
+
 def test_pending_survives_restart_theme_and_jst_rollover(tmp_path, monkeypatch):
     plugin = PixivR18Ranking({"id": "pixiv_r18_ranking"})
     settings = bound_settings()
