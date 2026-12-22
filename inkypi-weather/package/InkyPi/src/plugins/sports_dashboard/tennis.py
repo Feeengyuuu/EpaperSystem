@@ -43,10 +43,13 @@ ROUNDS_ZH = {"Round 1": "第一轮", "Round 2": "第二轮", "Round 3": "第三�
              "Group Stage": "小组赛"}
 SLAMS = (("australian open", "澳大利亚网球公开赛"), ("roland garros|french open", "法国网球公开赛"),
          ("wimbledon", "温布尔登网球锦标赛"), ("us open", "美国网球公开赛"))
+# Tour events by their Chinese name where the feed's is too long for the header and the logo too faint.
+TOUR_EVENTS = (("clay court championship", "美国男子红土锦标赛"),)
 FINALS = (("next gen atp finals", "ATP 新生代总决赛"), ("atp finals", "ATP 年终总决赛"), ("wta finals", "WTA 年终总决赛"))
 THOUSANDS = (("indian wells|bnp paribas open", "印第安维尔斯大师赛"), ("miami", "迈阿密大师赛"),
-             ("monte.?carlo", "蒙特卡洛大师赛"), ("madrid", "马德里大师赛"), ("internazionali|rome|italian open", "罗马大师赛"),
-             ("canadian open|national bank|canada", "加拿大大师赛"), ("cincinnati", "辛辛那提大师赛"),
+             ("monte.?carlo", "蒙特卡洛大师赛"), ("mutua madrid|madrid open", "马德里大师赛"),
+             (r"\bbnl\b|d'italia|italian open|rome masters", "罗马大师赛"),
+             ("canadian open|national bank|banque nationale|canada", "加拿大大师赛"), ("cincinnati", "辛辛那提大师赛"),
              ("shanghai", "上海大师赛"), ("paris", "巴黎大师赛"), ("china open|beijing", "中国网球公开赛"),
              ("wuhan", "武汉网球公开赛"), ("qatar|doha", "多哈公开赛"), ("dubai", "迪拜网球锦标赛"))
 
@@ -57,8 +60,8 @@ SLAM_KEYS = (("australian open", "australian_open"), ("roland garros|french open
 ATP_500 = ("rotterdam|abn amro|dallas|rio open|mexican open|acapulco|abierto mexicano|dubai|qatar|doha|barcelona|munich|"
            "bmw open|queen|halle|terra wortmann|hamburg|washington|citi open|china open|beijing|japan open|tokyo|basel|"
            "swiss indoors|vienna|erste bank")
-WTA_1000 = ("qatar|doha|dubai|indian wells|bnp paribas|miami|madrid|internazionali|rome|italian open|canadian|"
-            "national bank|cincinnati|china open|beijing|wuhan")
+WTA_1000 = (r"qatar|doha|dubai|indian wells|bnp paribas|miami|mutua madrid|madrid open|\bbnl\b|d'italia|italian open|"
+            r"rome masters|canadian|national bank|banque nationale|cincinnati|china open|beijing|wuhan")
 WTA_500 = ("brisbane|adelaide|abu dhabi|linz|charleston|credit one|stuttgart|porsche|berlin|queen|bad homburg|eastbourne|"
            "washington|citi open|monterrey|san diego|seoul|korea open|pan pacific|toray|tokyo|ningbo|strasbourg|"
            "guadalajara|zhengzhou")
@@ -174,7 +177,7 @@ def tournament_tier(tournament):
 def tournament_zh(name):
     if re.search(r"\blimoges\b", str(name or ""), re.I):
         return "利摩日公开赛"
-    return _match_name(name, SLAMS) or _match_name(name, FINALS) or _match_name(name, THOUSANDS)
+    return _match_name(name, SLAMS) or _match_name(name, FINALS) or _match_name(name, THOUSANDS + TOUR_EVENTS)
 
 
 def _player(raw):

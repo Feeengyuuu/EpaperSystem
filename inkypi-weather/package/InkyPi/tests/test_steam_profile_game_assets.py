@@ -7,7 +7,7 @@ import os
 import threading
 import time
 
-from PIL import Image, ImageChops
+from PIL import Image
 import pytest
 import requests
 
@@ -333,7 +333,7 @@ def test_a_games_wide_art_is_its_library_hero_kept_small_and_reused(tmp_path):
     assets = SteamGameAssets(tmp_path, session)
 
     art = assets.get_art(APPID, (306, 200), zoom=1.25)
-    assert art.size == (306, 200) and art.getpixel((150, 100))[:3] == (90, 40, 30)
+    assert art.size == (306, 200) and art.getpixel((150, 100))[:3] == (90, 40, 31)  # as its JPEG has it
     assert assets.get_art(APPID, (190, 54)).size == (190, 54)
     assert [url for _method, url, _kwargs in session.calls] == [game_assets.STORE_ITEMS_URL, HERO]
     with Image.open(tmp_path / f"{APPID}-hero.jpg") as saved:
@@ -412,14 +412,12 @@ def test_a_games_title_is_set_on_its_hero_and_both_are_kept_for_an_offline_redra
     assert [url for _method, url, _kwargs in session.calls] == [game_assets.STORE_ITEMS_URL, HERO, LOGO]
     assert art.size == (306, 126)
     colours = {colour for _count, colour in art.getcolors(306 * 126)}
-    assert (90, 40, 30) in colours and (250, 250, 250) in colours
+    assert any(colour[0] == 90 for colour in colours) and (250, 250, 250) in colours
     # Kept without its clear margins, and drawn again without a request.
     with Image.open(tmp_path / f"{APPID}-logo.png") as kept:
         assert kept.mode == "RGBA" and kept.size == (480, 96)
     with SteamGameAssets(tmp_path, read_only=True) as later:
-        # (The kept hero is a JPEG: a shade apart at most.)
-        again = later.get_title_art(APPID, (306, 126))
-        assert max(most for _least, most in ImageChops.difference(again, art).getextrema()) <= 2
+        assert later.get_title_art(APPID, (306, 126)).tobytes() == art.tobytes()
         assert later.diagnostics["requests"] == 0
 
 
@@ -427,12 +425,14 @@ def test_a_games_title_is_set_on_its_hero_and_both_are_kept_for_an_offline_redra
 def test_a_game_without_a_cut_out_title_shows_its_store_header_and_is_not_asked_again_soon(tmp_path, logo):
     session = Session(store_hero(), picture((1920, 620), (90, 40, 30)), logo, details(), picture())
     with SteamGameAssets(tmp_path, session) as provider:
-        assert provider.get_title_art(APPID, (306, 126)).getpixel((150, 60))[:3] == (30, 80, 120)
+        # The whole header at the place's width, whatever its height comes to: no crop takes its title.
+        art = provider.get_title_art(APPID, (306, 126))
+        assert art.size == (306, 143) and art.getpixel((150, 60)) == (30, 80, 120)
     assert [url for _method, url, _kwargs in session.calls][-3:] == [LOGO, game_assets.APPDETAILS_URL, HEADER]
     later = Session()
     with SteamGameAssets(tmp_path, later) as provider:
         assert provider.get_title_art(APPID, (306, 126)) is not None
-        # A flat or tall picture would cut the header's own title: its plain hero art is shown instead.
+        # Too flat or too tall a place for the whole header: the plain hero art is shown there instead.
         assert provider.get_title_art(APPID, (306, 80)) is None and provider.get_title_art(APPID, (306, 190)) is None
         assert provider.get_art(APPID, (306, 80)).getpixel((150, 40))[0] == 90
     assert later.calls == []
@@ -442,3 +442,21 @@ def test_a_game_with_neither_art_nor_title_has_no_title_art(tmp_path):
     with SteamGameAssets(tmp_path, read_only=True) as provider:
         assert provider.get_title_art(APPID, (306, 126)) is None
         assert provider.get_title_art("../1", (306, 126)) is None
+
+
+@pytest.mark.parametrize("appid", sorted(game_assets.OUTDATED_LOGOS))
+def test_a_title_known_to_name_a_past_edition_is_not_used(tmp_path, appid):
+    session = Session(store_hero(), picture((1920, 620), (90, 40, 30)), details(), picture())
+    with SteamGameAssets(tmp_path, session) as provider:
+        provider.get_title_art(appid, (306, 126))
+    assert not [url for _method, url, _kwargs in session.calls if "logo" in url]
+
+
+def test_a_photographic_hero_is_the_same_when_first_shown_and_when_redrawn_from_the_kept_file(tmp_path):
+    noise = Image.effect_noise((1920, 620), 90).convert("RGB")
+    stream = BytesIO()
+    noise.save(stream, "PNG")
+    with SteamGameAssets(tmp_path, Session(store_hero(), Response(stream.getvalue()), cut_out())) as provider:
+        first = provider.get_title_art(APPID, (306, 126))
+    with SteamGameAssets(tmp_path, read_only=True) as later:
+        assert later.get_title_art(APPID, (306, 126)).tobytes() == first.tobytes()

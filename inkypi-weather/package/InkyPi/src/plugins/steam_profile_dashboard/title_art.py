@@ -8,7 +8,7 @@ whole picture is dimmed (or lightened, under a dark title) until the title reads
 Local arithmetic only: no model, no network.
 """
 
-from PIL import Image, ImageFilter, ImageStat
+from PIL import Image, ImageChops, ImageFilter, ImageStat
 
 # The title's share of the picture's area, and its most of the width and of the height.
 TITLE_AREA, TITLE_WIDTH, TITLE_HEIGHT = 0.17, 0.52, 0.60
@@ -18,10 +18,14 @@ MARGIN = 0.045
 COVERED_COST, CLEARANCE = 4.0, 5
 # An edge counts no more than this (0-1): a figure's outline weighs more than one bright spark.
 EDGE_MOST = 0.35
-# A title's pixel reads when the art behind it is this much lighter or darker (0-255), and the title
-# reads when this share of it does.
-LEGIBLE_STEP, LEGIBLE_SHARE = 58, 0.6
-DIMMED = (1.0, 0.85, 0.7, 0.58, 0.46, 0.36)
+# Where a title would hide the subject it may be smaller; each step down costs this much of the score.
+SMALLER, SMALLER_COST = (1.0, 0.8, 0.65), 0.15
+# A title's pixel reads when the art behind it is this much lighter or darker (0-255) or differs this
+# much in red or green (never blue alone: yellow on white), or when the title has this much contrast
+# of its own right there (an outline, a plate). The title reads when this share of it does.
+LEGIBLE_STEP, LEGIBLE_COLOUR, LEGIBLE_OWN, LEGIBLE_SHARE = 58, 110, 90, 0.75
+# The art keeps at least this much of itself: it is never dimmed to a black field.
+DIMMED = (0.85, 0.7, 0.58)
 LIGHTENED = (0.2, 0.35, 0.5)
 _MAP_WIDTH = 160
 
@@ -35,8 +39,8 @@ def trimmed(logo):
     return logo.crop(box)
 
 
-def _sized(logo, size):
-    scale = min((size[0] * size[1] * TITLE_AREA / (logo.width * logo.height)) ** 0.5,
+def _sized(logo, size, share=1.0):
+    scale = share * min((size[0] * size[1] * TITLE_AREA / (logo.width * logo.height)) ** 0.5,
                 size[0] * TITLE_WIDTH / logo.width, size[1] * TITLE_HEIGHT / logo.height)
     wanted = max(1, round(logo.width * scale)), max(1, round(logo.height * scale))
     # Averaged with its alpha, so an edge does not darken.
@@ -76,8 +80,9 @@ def _places(size, title):
             for column, x in enumerate(across) for row, y in enumerate(down)]
 
 
-def _arrange(hero, size, title):
-    """(the hero's box to show, the title's corner) that keep the most of the subject in sight."""
+def _arrange(hero, size, titles):
+    """(the hero's box to show, the title's corner, which of ``titles`` (sizes, the largest first)) that
+    keep the most of the subject in sight."""
     scale = max(size[0] / hero.width, size[1] / hero.height)
     view = min(hero.width, size[0] / scale), min(hero.height, size[1] / scale)
     small = _MAP_WIDTH / hero.width
@@ -86,33 +91,42 @@ def _arrange(hero, size, title):
     span = min(width, round(view[0] * small)), min(height, round(view[1] * small))
     cell = scale / small
     best = None
-    steps = 16
+    steps = 16 if width > span[0] else 0
     for step in range(steps + 1):
-        left, top = (width - span[0]) * step / steps, (height - span[1]) / 2
+        left, top = (width - span[0]) * step / max(1, steps), (height - span[1]) / 2
         seen = _within(table, int(left), int(top), int(left) + span[0], int(top) + span[1])
-        for x, y, aside in _places(size, title):
-            box = [max(0, int(left + (x - CLEARANCE) / cell)), max(0, int(top + (y - CLEARANCE) / cell)),
-                   min(width, round(left + (x + title[0] + CLEARANCE) / cell)),
-                   min(height, round(top + (y + title[1] + CLEARANCE) / cell))]
-            covered = _within(table, *box) if box[2] > box[0] and box[3] > box[1] else 0.0
-            score = (seen - COVERED_COST * covered) / whole - aside
-            if best is None or score > best[0] + 1e-9:
-                best = score, step, (x, y)
-        if width == span[0]:
-            break
-    _score, step, corner = best
-    left, top = (hero.width - view[0]) * step / steps, (hero.height - view[1]) / 2
-    return (left, top, left + view[0], top + view[1]), corner
+        for index, title in enumerate(titles):
+            for x, y, aside in _places(size, title):
+                box = [max(0, int(left + (x - CLEARANCE) / cell)), max(0, int(top + (y - CLEARANCE) / cell)),
+                       min(width, round(left + (x + title[0] + CLEARANCE) / cell)),
+                       min(height, round(top + (y + title[1] + CLEARANCE) / cell))]
+                covered = _within(table, *box) if box[2] > box[0] and box[3] > box[1] else 0.0
+                score = (seen - COVERED_COST * covered) / whole - aside - SMALLER_COST * index
+                if best is None or score > best[0] + 1e-9:
+                    best = score, step, (x, y), index
+    _score, step, corner, index = best
+    left, top = (hero.width - view[0]) * step / max(1, steps), (hero.height - view[1]) / 2
+    return (left, top, left + view[0], top + view[1]), corner, index
 
 
 def _legible(art, logo, corner):
-    """The share of the title that stands clear of the art behind it in lightness."""
-    behind = art.convert("L").crop((*corner, corner[0] + logo.width, corner[1] + logo.height))
-    title, alpha = logo.convert("L").tobytes(), logo.getchannel("A").tobytes()
-    solid = [(front, back) for front, back, cover in zip(title, behind.tobytes(), alpha) if cover >= 160]
-    if not solid:
+    """The share of the title that stands clear of the art behind it, or of its own outline or plate."""
+    def over(image, least):
+        return image.point(lambda value: 255 if value >= least else 0)
+
+    solid = over(logo.getchannel("A"), 160)
+    count = solid.histogram()[255]
+    if not count:
         return 1.0
-    return sum(abs(front - back) >= LEGIBLE_STEP for front, back in solid) / len(solid)
+    behind = art.crop((*corner, corner[0] + logo.width, corner[1] + logo.height))
+    light = logo.convert("L")
+    red, green, _blue = ImageChops.difference(logo.convert("RGB"), behind).split()
+    reads = ImageChops.lighter(over(ImageChops.difference(light, behind.convert("L")), LEGIBLE_STEP),
+                               over(ImageChops.lighter(red, green), LEGIBLE_COLOUR))
+    most = Image.composite(light, Image.new("L", light.size, 0), solid).filter(ImageFilter.MaxFilter(5))
+    least = Image.composite(light, Image.new("L", light.size, 255), solid).filter(ImageFilter.MinFilter(5))
+    reads = ImageChops.lighter(reads, over(ImageChops.subtract(most, least), LEGIBLE_OWN))
+    return ImageChops.multiply(reads, solid).histogram()[255] / count
 
 
 def _toned(art, logo, corner):
@@ -120,11 +134,11 @@ def _toned(art, logo, corner):
     if _legible(art, logo, corner) >= LEGIBLE_SHARE:
         return art
     mask = logo.getchannel("A").point(lambda value: 255 if value >= 160 else 0)
-    light = ImageStat.Stat(logo.convert("L"), mask=mask).mean[0] if mask.getbbox() else 255
+    light = ImageStat.Stat(logo.convert("L"), mask=mask).mean[0]
     black, white = Image.new("RGB", art.size), Image.new("RGB", art.size, (255, 255, 255))
-    dimmed = [Image.blend(black, art, strength) for strength in DIMMED[1:]]
-    lightened = [Image.blend(art, white, strength) for strength in LIGHTENED]
-    choices = dimmed if light >= 96 else [*lightened, *dimmed]
+    choices = [Image.blend(black, art, strength) for strength in DIMMED]
+    if light < 96:
+        choices = [Image.blend(art, white, strength) for strength in LIGHTENED] + choices
     shares = []
     for choice in choices:
         shares.append(_legible(choice, logo, corner))
@@ -135,8 +149,9 @@ def _toned(art, logo, corner):
 
 def title_art(hero, logo, size):
     """``size`` of the hero's art, filled to its edges, with the title set where it hides least."""
-    logo = _sized(logo, size)
-    box, corner = _arrange(hero, size, logo.size)
+    titles = [_sized(logo, size, share) for share in SMALLER]
+    box, corner, index = _arrange(hero, size, [title.size for title in titles])
+    logo = titles[index]
     art = hero.convert("RGB").resize(size, Image.Resampling.LANCZOS, box=box)
     art = _toned(art, logo, corner)
     art.paste(logo, corner, logo)

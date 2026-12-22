@@ -59,6 +59,7 @@ FRIEND_COLUMN = (586, 796)
 # The focus game's art: left, top, right; it ends this far above the title, which stands on the page.
 GAME_ART = (0, 218, 306)
 GAME_ART_GAP = 9
+GAME_ART_SHARED = 0.85
 # A hero without its title is moved in on by this much: its subject would stand small otherwise.
 GAME_ART_ZOOM = 1.25
 GAME_ICON = 46
@@ -611,6 +612,10 @@ class _Console:
             art = self.plugin._game_title_art(data, appid, art_size)
             if art is None:
                 art = self.plugin._game_background(data, appid, art_size, zoom=GAME_ART_ZOOM)
+            else:
+                # A store header is shown whole: the lines under it share what it is taller or shorter by.
+                moved = round((art.height - art_size[1]) * GAME_ART_SHARED)
+                first_y, status_y = first_y + moved, status_y + moved
         if art is not None:
             self.picture(art, (x, y))
         else:

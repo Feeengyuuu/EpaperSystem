@@ -741,3 +741,26 @@ def test_equipped_mini_profile_background_is_preferred():
         "mini_profile_background": {"image_large": "https://evil.example/x.jpg"},
     }})
     assert fallback["slot"] == "profile_background"
+
+
+@pytest.mark.parametrize("more", [17, -26])
+def test_a_store_header_shown_whole_moves_the_lines_under_it(plugin, data, drawn, monkeypatch, more):
+    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+    sizes = []
+
+    def page(extra):
+        drawn.clear()
+        monkeypatch.setattr(plugin, "_game_title_art", lambda _data, _appid, size: (
+            sizes.append(size) or Image.new("RGB", (size[0], size[1] + extra), (235, 235, 225))))
+        image = render_console(plugin, data, (800, 480))
+        title, = [line for line in drawn if line.value == "Project Zomboid" and line.size >= 20]
+        return image, title, max(line.box[3] for line in drawn if line.box[0] < 300)
+
+    _image, before, _foot = page(0)
+    image, title, foot = page(more)
+    left, top, right = console_renderer.GAME_ART
+    # The whole picture is there, and the name and all under it stand clear of it and of the page's foot.
+    height = sizes[0][1] + more
+    assert image.crop((left, top, right, top + height)).getcolors() == [(right * height, (235, 235, 225))]
+    assert top + height + 2 <= title.box[1] <= top + height + 16 and foot <= 476
+    assert (title.box[1] > before.box[1]) is (more > 0)

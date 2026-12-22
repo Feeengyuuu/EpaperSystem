@@ -348,3 +348,44 @@ def test_an_event_without_a_logo_keeps_its_whole_name_before_its_venue(monkeypat
     event = {"tour": "WTA", "name": "Open Angers Loire", "city": "Riverside Court"}
     _loaded, drawn, _pasted, icons = _render_header(monkeypatch, event, DAY_COLORS)
     assert drawn == ["Open Angers Loire", "女单"] and icons == []
+
+
+@pytest.mark.parametrize("tour, name, city", [
+    ("ATP", "EFG Swiss Open Gstaad", "Gstaad"), ("ATP", "Winston-Salem Open", "Winston-Salem"),
+    ("ATP", "Barcelona Open Banc Sabadell", "Barcelona"), ("WTA", "MSC Hamburg Ladies Open", "Hamburg")])
+def test_a_faint_logo_keeps_the_events_name_beside_it(monkeypatch, tour, name, city):
+    tournament = {"tour": tour, "name": name, "city": city, "place": city}
+    _loaded, drawn, pasted, _icons = _render_header(monkeypatch, tournament, DAY_COLORS)
+    assert drawn[0] == name and len(pasted) >= 1
+
+
+def test_a_name_that_would_be_cut_either_way_keeps_its_venue(monkeypatch):
+    event = {"tour": "WTA", "name": "Vanda Pharmaceuticals Hellenic Championships of the Year", "city": "Riverside Court"}
+    _loaded, drawn, _pasted, icons = _render_header(monkeypatch, event, DAY_COLORS)
+    assert drawn[0].endswith("...") and drawn[1] == "女单" and len(drawn) == 3 and len(icons) == 1
+
+
+def test_a_sponsors_tail_is_left_out_of_the_name(monkeypatch):
+    event = {"tour": "WTA", "name": "Parma Open powered by Iren", "city": "Riverside Court"}
+    _loaded, drawn, _pasted, _icons = _render_header(monkeypatch, event, DAY_COLORS)
+    assert drawn[0] == "Parma Open"
+
+
+@pytest.mark.parametrize("name, city", [("ATV Bancomat Tennis Open", "Rome"), ("Internazionali Femminili Di Brescia", "Brescia"),
+                                        ("Grand Prix Open Villa de Madrid by Silverway", "Madrid")])
+def test_a_small_event_in_a_big_events_city_is_not_shown_as_it(name, city):
+    from plugins.sports_dashboard import tennis, tennis_events
+    small = {"tour": "WTA", "name": name, "city": city, "place": f"{city}, X"}
+    assert tennis_events.event_for(small) is None
+    assert not tennis.tournament_zh(name) and tennis.tournament_category(small) != "1000"
+
+
+@pytest.mark.parametrize("name, city, key, chinese", [
+    ("Internazionali BNL d'Italia", "Rome", "rome", "罗马大师赛"), ("Mutua Madrid Open", "Madrid", "madrid", "马德里大师赛"),
+    ("Omnium Banque Nationale présenté par Rogers", "Montreal", None, "加拿大大师赛")])
+@pytest.mark.parametrize("tour", ["ATP", "WTA"])
+def test_the_big_events_are_still_known_by_their_names(tour, name, city, key, chinese):
+    from plugins.sports_dashboard import tennis, tennis_events
+    event = {"tour": tour, "name": name, "city": city, "place": f"{city}, X"}
+    assert tennis.tournament_zh(name) == chinese and tennis.tournament_category(event) == "1000"
+    assert key is None or tennis_events.event_for(event)["key"] == key

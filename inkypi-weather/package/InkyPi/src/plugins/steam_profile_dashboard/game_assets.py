@@ -33,11 +33,15 @@ STORE_ITEMS_URL = "https://api.steampowered.com/IStoreBrowseService/GetItems/v1/
 ITEM_ASSET_URL = "https://shared.akamai.steamstatic.com/store_item_assets/"
 ICON_URL = "https://shared.fastly.steamstatic.com/community_assets/images/apps/{appid}/{icon_hash}.jpg"
 # A game's title as a cut-out, which Steam's library sets on its hero art. The item API does not name
-# it; a game whose title is not at this address (some new ones) has it in its store header.
+# it. Some new games have none at this address, and in some of those that moved their art to hashed
+# addresses an old one stays behind (their number tells nothing: most are still right): the ones known
+# to name a past season or edition are left out. Either has its title in its store header.
 LOGO_URL = ITEM_ASSET_URL + "steam/apps/{appid}/logo.png"
-# A store header stands in for the two only where at least this share of it shows: more cut would
-# take the title with it.
-HEADER_KEPT = 0.8
+# Overwatch (2 no longer), Civilization VI (Leader Pass), HELLDIVERS 2 (Omens of Tyranny).
+OUTDATED_LOGOS = frozenset({"2357570", "289070", "553850"})
+# A store header stands in for the two whole, since any crop may take its title: across the place's
+# width, where its height comes out at most this much below or above the place's.
+HEADER_GIVE = (26, 17)
 METADATA_TTL = 7 * 24 * 60 * 60
 IMAGE_TTL = 30 * 24 * 60 * 60
 NEGATIVE_TTL = 6 * 60 * 60
@@ -237,8 +241,8 @@ class SteamGameAssets:
         return art if art is not None else self.get_background(appid, size, record)
 
     def get_title_art(self, appid, size, record=None):
-        """The hero art with the game's title logo on it; without either, the store header, which
-        carries the title, where most of it fits; else None."""
+        """The hero art with the game's title logo on it in ``size``; without either, the store header,
+        which carries the title, whole at that width and near that height (HEADER_GIVE); else None."""
         appid = _appid(appid)
         with self._lock:
             hero = self._picture(appid, size, "hero", record)
@@ -248,10 +252,10 @@ class SteamGameAssets:
             header = self._picture(appid, size, "background", record)
             if header is None:
                 return None
-            shape, wanted = header.width / header.height, size[0] / size[1]
-            if min(shape, wanted) / max(shape, wanted) < HEADER_KEPT:
+            height = round(header.height * size[0] / header.width)
+            if not size[1] - HEADER_GIVE[0] <= height <= size[1] + HEADER_GIVE[1]:
                 return None
-            return self.get_background(appid, size, record)
+            return header.convert("RGB").resize((size[0], height), Image.Resampling.LANCZOS)
 
     def get_background(self, appid, size, record=None):
         return self._get(appid, size, "background", record)
@@ -399,7 +403,8 @@ class SteamGameAssets:
             self._save_metadata(meta)
             self.diagnostics["downloaded"] += 1
             self.sources[f"{appid}:{kind}"] = {"source": "download", "url": url}
-            return downloaded
+            # The page is the same now and when it is next drawn from the kept file (the hero is a JPEG).
+            return safe_open_image(path, limits=ASSET_LIMITS).convert("RGBA")
         except (OSError, ValueError, RuntimeError) as error:
             self._failed(meta, f"{kind}_image", error)
             # API icon hashes occasionally lag behind the AppHub. Resolve its
@@ -454,7 +459,7 @@ class SteamGameAssets:
 
     def _resolve_url(self, appid, kind, record, meta, now):
         if kind == "logo":
-            return LOGO_URL.format(appid=appid)
+            return None if appid in OUTDATED_LOGOS else LOGO_URL.format(appid=appid)
         url = _asset_url(meta.get(f"{kind}_url"), appid, kind)
         if kind == "icon" and isinstance(record, dict) and _appid(record.get("appid")) == appid:
             icon_hash = str(record.get("img_icon_url") or "")

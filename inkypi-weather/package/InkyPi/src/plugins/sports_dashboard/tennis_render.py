@@ -5,6 +5,7 @@ When both sides are quoted, a single decimal odds column follows the set scores.
 """
 
 from datetime import datetime
+import re
 
 from .common import *
 from . import tennis, tennis_events, tennis_photos
@@ -40,6 +41,10 @@ VENUE_ICON_WIDTH, VENUE_ICON_HEIGHT, VENUE_ICON_GAP = 15, 11, 3
 # The draw a column shows, after the tournament's name: a joint event's two columns read alike without it.
 DRAW_ZH = {"ATP": "男单", "WTA": "女单"}
 DRAW_GAP = 6
+# Events whose own logo does not say their name at the header's size (a wreath, a crest, a past
+# sponsor): the name in words stays beside it.
+FAINT_MARKS = {"gstaad", "estoril", "winston_salem", "barcelona", "acapulco", "houston", "wta_hamburg"}
+SPONSOR_TAIL = re.compile(r"\s+(?:presented|powered|présenté|presentado)\s+(?:by|par|por)\s.*", re.I)
 
 
 def match_state_label(match, now):
@@ -109,7 +114,7 @@ class TennisRenderMixin:
         ESPN names one, last year's champion."""
         x1, y1, x2, y2 = [int(value) for value in box]
         title_font = self._tennis_font(tour, 12, True)
-        title = "更多对阵"
+        title = f"更多{DRAW_ZH[tour]}对阵"
         self._draw_text_in_box(draw, (x1 + 8, y1, x2 - 8, y2), title, title_font, COLORS["text"])
         champion = str(tournament.get("champion") or "")
         if not champion:
@@ -174,15 +179,18 @@ class TennisRenderMixin:
             city, city_font = self._tennis_fit(draw, city, (x2 - x1) * VENUE_SHARE - icon_room,
                                               9, tour, min_size=8)
         city_w = place.width if place is not None else (self._text_width(draw, city, city_font) + icon_room if city else 0)
-        whole = str(name)
+        whole = SPONSOR_TAIL.sub("", str(name))
         name, name_font, draw_w = self._tennis_title_fit(draw, whole, x2 - x - city_w - 14, tour)
-        if name != whole and mark and key and key == event.get("mark"):
+        named = mark and key and key == event.get("mark") and event["key"] not in FAINT_MARKS
+        if name != whole and named:
             # The event's own logo already names it; a cut name beside it would add nothing.
             name, name_font = "", self._tennis_font(tour, 14, True)
-        elif name != whole and city:
-            # The tournament's whole name comes before its venue in words.
-            city, city_w = "", 0
-            name, name_font, draw_w = self._tennis_title_fit(draw, whole, x2 - x - 14, tour)
+        elif name != whole and city_w:
+            # The tournament's whole name comes before its place, if that is what it takes.
+            alone = self._tennis_title_fit(draw, whole, x2 - x - 14, tour)
+            if alone[0] == whole:
+                city, city_w, place = "", 0, None
+                name, name_font, draw_w = alone
         end = x2 - city_w - 10
         if name:
             self._draw_text_in_box(draw, (x, y1, end - draw_w - DRAW_GAP, y1 + HEAD_HEIGHT), name, name_font, COLORS["text"])

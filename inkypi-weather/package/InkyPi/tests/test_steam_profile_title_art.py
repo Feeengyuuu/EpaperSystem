@@ -25,8 +25,9 @@ def title(colour=(255, 255, 255), size=(400, 90)):
 
 
 def placed(art, logo):
-    sized = subject._sized(logo, SIZE)
-    return subject._arrange(art, SIZE, sized.size), sized.size
+    sizes = [subject._sized(logo, SIZE, share).size for share in subject.SMALLER]
+    box, corner, index = subject._arrange(art, SIZE, sizes)
+    return (box, corner), sizes[index]
 
 
 @pytest.mark.parametrize("figure, side", [((690, 940), "left"), ((20, 270), "right")])
@@ -54,6 +55,36 @@ def test_the_picture_is_filled_to_its_edges_and_holds_the_whole_title(size, logo
 def test_art_the_title_reads_on_is_left_as_it_is():
     result = subject.title_art(Image.new("RGB", (960, 310), (40, 60, 90)), title(), SIZE)
     assert {colour for _count, colour in result.getcolors(SIZE[0] * SIZE[1])} == {(40, 60, 90), (255, 255, 255)}
+
+
+@pytest.mark.parametrize("ink, ground", [((170, 15, 20), (10, 10, 10)), ((255, 255, 255), (40, 60, 90))])
+def test_a_title_that_differs_in_colour_leaves_dark_art_dark(ink, ground):
+    result = subject.title_art(Image.new("RGB", (960, 310), ground), title(ink), SIZE)
+    assert {colour for _count, colour in result.getcolors(SIZE[0] * SIZE[1])} == {ground, ink}
+
+
+def test_a_title_with_its_own_outline_leaves_the_art_as_it_is():
+    # Mid-grey letters on mid-grey art, each with a black edge and a white one of its own.
+    logo = Image.new("RGBA", (400, 90), (128, 128, 128, 255))
+    pen = ImageDraw.Draw(logo)
+    for x in range(0, 400, 12):
+        pen.rectangle((x, 0, x + 3, 90), fill=(0, 0, 0, 255))
+        pen.rectangle((x + 6, 0, x + 9, 90), fill=(255, 255, 255, 255))
+    result = subject.title_art(Image.new("RGB", (960, 310), (128, 120, 128)), logo, SIZE)
+    assert result.getpixel((2, 2)) == result.getpixel((303, 123)) == (128, 120, 128)
+
+
+def test_a_title_with_no_free_side_is_set_smaller_rather_than_over_the_subject():
+    (_box, _corner), wide = placed(hero((20, 270)), title())
+    (_box, _corner), crowded = placed(hero((250, 710)), title(size=(400, 300)))
+    full = subject._sized(title(size=(400, 300)), SIZE).size
+    assert wide == subject._sized(title(), SIZE).size and crowded[0] < full[0]
+
+
+def test_art_is_never_dimmed_to_a_black_field():
+    grey = title((128, 128, 128))
+    result = subject.title_art(Image.new("RGB", (960, 310), (128, 128, 128)), grey, SIZE)
+    assert result.getpixel((2, 2))[0] >= 0.55 * 128
 
 
 @pytest.mark.parametrize("ink, ground, darker", [((250, 240, 20), (245, 235, 10), True), ((20, 20, 24), (40, 40, 44), False)])
