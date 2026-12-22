@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
+import logging
 from pathlib import Path
 from urllib.parse import unquote, urlencode, urlsplit
 
@@ -18,6 +19,7 @@ from .names import ChineseNameCache, chinese_title
 from .sale_ends import current_offers, sale_ends, sale_window
 
 
+logger = logging.getLogger(__name__)
 API_URL = "https://www.cheapshark.com/api/1.0/deals"
 USER_AGENT = "EpaperSystem-GameDeals/1.0 (personal e-paper dashboard; https://github.com/Feeengyuuu/EpaperSystem)"
 REFRESH_SECONDS = 7200
@@ -89,22 +91,37 @@ def safe_thumbnail_url(value):
     return value
 
 
+def _offer(row):
+    """A row's (title, deal id, game id, store id, sale price, normal price), all valid."""
+    if not isinstance(row, dict):
+        raise ValueError("invalid CheapShark deal row")
+    title = row.get("title")
+    deal_id, game_id, store_id = (str(row.get(key) or "") for key in ("dealID", "gameID", "storeID"))
+    if (not isinstance(title, str) or not title.strip() or len(title) > 300
+            or not deal_id or len(deal_id) > 256
+            or not game_id.isdecimal() or not store_id.isdecimal()):
+        raise ValueError("invalid CheapShark deal identity")
+    return title, deal_id, game_id, store_id, _money(row.get("salePrice")), _money(row.get("normalPrice"))
+
+
 def normalize_deals(payload, *, scope="steam", store_names=None):
+    """The offers worth showing. A malformed row is left out; a response of nothing else is refused."""
     if not isinstance(payload, list) or len(payload) > 60:
         raise ValueError("CheapShark deals response must be a bounded list")
-    deals, seen = [], set()
+    offers, refused = [], None
     for row in payload:
-        if not isinstance(row, dict):
-            raise ValueError("invalid CheapShark deal row")
-        title = row.get("title")
-        deal_id, game_id, store_id = (str(row.get(key) or "") for key in ("dealID", "gameID", "storeID"))
-        if (not isinstance(title, str) or not title.strip() or len(title) > 300
-                or not deal_id or len(deal_id) > 256
-                or not game_id.isdecimal() or not store_id.isdecimal()):
-            raise ValueError("invalid CheapShark deal identity")
+        try:
+            offers.append((row, *_offer(row)))
+        except ValueError as error:
+            refused = error
+    if refused is not None:
+        if not offers:
+            raise refused
+        logger.warning("Skipped %d malformed CheapShark rows: %s", len(payload) - len(offers), refused)
+    deals, seen = [], set()
+    for row, title, deal_id, game_id, store_id, sale, normal in offers:
         if scope == "steam" and store_id != "1":
             continue
-        sale, normal = _money(row.get("salePrice")), _money(row.get("normalPrice"))
         if normal <= 0 or sale >= normal:
             continue
         if game_id in seen:

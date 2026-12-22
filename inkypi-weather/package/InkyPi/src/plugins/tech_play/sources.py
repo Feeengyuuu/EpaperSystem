@@ -329,7 +329,9 @@ def fetch_igdb(client_id, client_secret, now, context):
     access = str((token or {}).get("access_token") or "")
     if not access:
         raise ValueError("Twitch returned no access token")
-    start = int(now.timestamp())
+    # A release day is stamped 00:00 UTC of its date, so today's games are asked for from there.
+    today = now.astimezone(PACIFIC).date()
+    start = int(datetime(today.year, today.month, today.day, tzinfo=timezone.utc).timestamp())
     fields = "name,first_release_date,hypes,cover.image_id,screenshots.image_id,platforms.abbreviation"
     where = (f" where first_release_date >= {start} & first_release_date < {start + 60 * 86400} & hypes > 0;"
              " sort hypes desc; limit 12;")
@@ -356,11 +358,19 @@ def fetch_igdb(client_id, client_secret, now, context):
         platforms = [str(item.get("abbreviation")) for item in row.get("platforms") or []
                      if isinstance(item, dict) and item.get("abbreviation")]
         items.append({"name": _clean(row["name"], 60), "appid": igdb_steam_appid(row),
-                      "date": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
+                      "date": igdb_release_date(stamp),
                       "date_text": None, "hype": int(row.get("hypes") or 0),
                       "platforms": platforms[:4], "image": safe_image_url(image)})
     items = sorted(items[:MAX_UPCOMING], key=lambda item: item["date"])
     return {"source": "IGDB", "items": items}
+
+
+def igdb_release_date(stamp):
+    """A stamp of 00:00 UTC names a day: noon Pacific that day, as Steam's dates; else the moment."""
+    moment = datetime.fromtimestamp(stamp, timezone.utc)
+    if stamp % 86400 == 0:
+        moment = datetime(moment.year, moment.month, moment.day, 12, tzinfo=PACIFIC)
+    return moment.isoformat()
 
 
 def igdb_steam_appid(row):

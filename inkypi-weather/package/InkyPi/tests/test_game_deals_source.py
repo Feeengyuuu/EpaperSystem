@@ -54,6 +54,12 @@ def test_invalid_price_is_not_rendered_as_a_free_deal(price):
         normalize_deals([row(salePrice=price)])
 
 
+@pytest.mark.parametrize("bad", [{"title": None}, {"title": ""}, {"gameID": None}, {"salePrice": None}])
+def test_one_malformed_row_costs_only_itself(bad):
+    deals = normalize_deals([row(gameID="1", title="First"), row(**bad), row(gameID="2", title="Second")])
+    assert [deal["title"] for deal in deals] == ["First", "Second"]
+
+
 def test_deduplicates_games_and_filters_other_stores_or_ended_sales():
     deals = normalize_deals([row(storeID="2"), row(salePrice="29.99"), row(), row(dealID="other")])
     assert len(deals) == 1

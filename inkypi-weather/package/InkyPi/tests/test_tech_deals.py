@@ -61,6 +61,29 @@ def test_render_no_pictures(size, mode):
         assert image.size == (800, 480) and image.mode == "RGB"
 
 
+def test_the_leads_source_stands_clear_of_its_category_pill(monkeypatch):
+    item = deals.parse_feed(XML.encode(), "Slickdeals")["items"][0]
+    ends, starts = [], []
+    pill, text = PageCanvas.pill, PageCanvas.text
+
+    def record_pill(self, xy, value, *args, **kwargs):
+        width = pill(self, xy, value, *args, **kwargs)
+        ends.append((value, xy[0] + width))
+        return width
+
+    def record_text(self, xy, value, *args, **kwargs):
+        starts.append((value, xy[0]))
+        return text(self, xy, value, *args, **kwargs)
+
+    monkeypatch.setattr(PageCanvas, "pill", record_pill)
+    monkeypatch.setattr(PageCanvas, "text", record_text)
+    render_page([item], {}, NOW, {"themeMode": "day"}, {}).close()
+
+    end = next(edge for value, edge in ends if value.startswith("精选"))
+    start = next(x for value, x in starts if value.startswith("Slickdeals  /"))
+    assert start - end >= 6
+
+
 @pytest.mark.parametrize("title, name, specs", [
     ('Apple MacBook Air Laptop + M5 Chip (2026): 13.6", 16GB RAM, 512GB SSD',
      "Apple MacBook Air M5", "2026 款 · 13.6 英寸 · 16GB 内存 · 512GB SSD"),
@@ -117,6 +140,21 @@ def test_the_opening_of_a_headband_is_ground_and_a_lit_panel_is_not():
     alpha = art.getchannel("A")
     assert alpha.getpixel((50, 50)) == 0
     assert alpha.getpixel((93, 62)) == 255
+
+
+def test_a_neckbands_wide_opening_is_ground_and_a_white_screen_is_not():
+    with _shot() as photo:
+        d = ImageDraw.Draw(photo)
+        d.ellipse((10, 20, 149, 139), fill=(20, 20, 22))
+        d.ellipse((35, 35, 124, 114), fill="white")      # four tenths of the shape is its opening
+        art = cutout.cut_product(photo)
+    assert art.getchannel("A").getpixel((art.width//2, art.height//2)) == 0
+    with _shot() as photo:
+        d = ImageDraw.Draw(photo)
+        d.rectangle((10, 30, 149, 129), fill=(20, 20, 22))
+        d.rectangle((18, 38, 141, 121), fill="white")
+        art = cutout.cut_product(photo)
+    assert art.getchannel("A").getpixel((art.width//2, art.height//2)) == 255
 
 
 def test_noise_round_a_dark_product_leaves_no_white_fringe():
