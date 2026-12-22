@@ -295,6 +295,9 @@ class Config:
     CONFIG_COMMIT_ATTEMPTS = 4
     # One immediate reload clears a momentary card error; the second waits briefly.
     CONFIG_FENCE_RELOAD_DELAYS = (0.0, 0.25)
+    # Startup migrations fail the start on an uncertain commit; only a running service,
+    # which nothing else would unlock, reconciles by itself.
+    _fence_recovery_enabled = False
 
     # Base path for the project directory
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -386,6 +389,7 @@ class Config:
         self._add_composite_pages()
         self._retire_composite_pages()
         self._approve_five_page_trial()
+        self._fence_recovery_enabled = True
 
     def _approve_five_page_trial(self):
         from five_pages_trial_migration import apply_five_pages_approval
@@ -1620,6 +1624,8 @@ class Config:
         try:
             return store.commit(expected_version, candidate)
         except (ConfigStoreFencedError, ConfigCommitUncertainError) as error:
+            if not self._fence_recovery_enabled:
+                raise
             fence = error
         for delay in self.CONFIG_FENCE_RELOAD_DELAYS:
             if delay > 0:
