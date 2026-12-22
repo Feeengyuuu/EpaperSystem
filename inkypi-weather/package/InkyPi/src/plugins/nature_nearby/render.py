@@ -78,7 +78,7 @@ FOOT_AVATAR = 26
 # Quiet nature doodles in each card's colour under its content, by the card's icon: leaves,
 # birds and butterflies, or the naturalist's binoculars, notebook and lens.
 DOODLES = {icon: Path(__file__).resolve().parent / "assets" / "doodles" / f"{name}.png"
-           for icon, name in (("leaf", "wildlife"), ("trophy", "fieldwork"), ("binoculars", "wildlife"),
+           for icon, name in (("leaf", "wildlife"), ("trophy", "fieldwork"), ("bird", "wildlife"), ("alert", "wildlife"),
                               ("clock", "fieldwork"))}
 
 
@@ -215,7 +215,7 @@ def _card(canvas, box, bar, icon, title, detail=""):
     width = canvas.serif.text((left + 34, top + 16), title, 16, anchor="lm")
     if detail:
         canvas.text((right - 8, top + 16), detail, 11, "muted", anchor="rm", bold=False,
-                    width=right - left - width - 60)
+                    width=right - left - width - 46)
     canvas.rule((left + 8, top + HEADER, right - 8, top + HEADER), colour)
 
 

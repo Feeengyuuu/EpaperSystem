@@ -850,3 +850,19 @@ def test_without_birds_or_threatened_species_the_ranking_takes_the_whole_row(mon
     monkeypatch.setattr(render, "_card", lambda canvas, box, *args: (boxes.append(box), original(canvas, box, *args)))
     render_page((800, 480), _payload(), {"_inkypi_theme": {"mode": "day"}}, NOW, {})
     assert (render.SPECIES_CARD[0], 58, 788, 250) in boxes and render.WATCH_CARD not in boxes
+
+
+def test_the_card_beside_the_ranking_keeps_four_digit_counts_whole(monkeypatch):
+    from plugins.nature_nearby import render
+
+    drawn, fitted = _recorded(monkeypatch), []
+    original = render.PageCanvas.fit
+    monkeypatch.setattr(render.PageCanvas, "fit",
+                        lambda self, *args: (fitted.append(original(self, *args)), fitted[-1])[1])
+    payload = _rich_payload()
+    payload["species"]["data"]["total"] = 1033
+    payload["threatened"] = {"state": "live", "data": {**THREATENED, "total": 142, "partial": True}}
+    render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW, {})
+    assert "7 天 1,033 种" in drawn and {"7 天 1,033 种", "本周 142+ 种"} <= set(fitted)
+    # Every card has its quiet doodles.
+    assert {"leaf", "trophy", "bird", "alert", "clock"} == set(render.DOODLES)
