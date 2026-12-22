@@ -3,12 +3,15 @@
 The statuses, headlines and seasons are ESPN's own (January, June and December 2026)."""
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from plugins.sports_dashboard import csl, event_ranking, hockey, offseason_hub
+from PIL import Image, ImageDraw
+
+from plugins.sports_dashboard import csl, event_ranking, hockey, nba_calendar, offseason_hub
 from plugins.sports_dashboard.espn_status import called_off
 from plugins.sports_dashboard.sports_dashboard import SportsDashboard
 from runtime.refresh_contracts import TaskCancelled
@@ -45,6 +48,31 @@ def football(event, sport="NFL"):
     return SportsDashboard._parse_football_event(event, LA, sport)
 
 
+def panel_words(sport, board, now):
+    """Every text a league's panel sets for this board."""
+    plugin, words = SportsDashboard({"id": "sports_dashboard"}), []
+    for name in ("_fit_text", "_draw_text_in_box", "_draw_centered_in_box"):
+        def recorded(*args, _draw=getattr(plugin, name), **kwargs):
+            words.extend(value for value in args if isinstance(value, str))
+            return _draw(*args, **kwargs)
+
+        setattr(plugin, name, recorded)
+    tiles = plugin._draw_kit_tiles
+    plugin._draw_kit_tiles = lambda draw, box, items, *args, **kwargs: (
+        words.extend(value for _label, value in items), tiles(draw, box, items, *args, **kwargs))[1]
+    image = Image.new("RGB", (552, 268), "white")
+    draw, box = ImageDraw.Draw(image), (0, 0, 551, 267)
+    if sport == "NBA":
+        events = SportsDashboard._parse_nba_espn_events(board, LA)
+        plugin._draw_nba_compact_panel(image, draw, box, SportsDashboard._select_nba_events(events, now), "ESPN LIVE", now)
+        return words
+    parsed = (hockey.parse_scoreboard(SportsDashboard, board, LA) if sport == "NHL"
+              else SportsDashboard._parse_football_scoreboard(board, LA, sport))
+    card = SportsDashboard._offseason_hub_card(sport, parsed, now)
+    getattr(plugin, f"_draw_{sport.lower()}_standalone_panel")(image, draw, box, card, "HUB LIVE", now)
+    return words
+
+
 # Games called off ----------------------------------------------------------------
 
 
@@ -60,6 +88,8 @@ def test_a_game_called_off_is_never_a_finished_goalless_game(kind):
     assert [event["event_id"] for event in SportsDashboard._parse_worldcup_espn_events(board, LA)] == ["2"]
     assert [event["event_id"] for event in csl.CSLMixin._parse_csl_espn_events(board, LA)] == ["2"]
     assert [event["provider_event_id"] for event in SportsDashboard._parse_club_espn_events("PL", board, LA)] == ["2"]
+    status = {"type": {**kind, "completed": False}}
+    assert csl.CSLMixin._csl_espn_event_state(status) == SportsDashboard._worldcup_espn_event_state({"status": status}, {}) == "POSTPONED"
 
 
 def test_a_postponed_playoff_game_takes_no_place_in_the_series():
@@ -71,6 +101,11 @@ def test_a_postponed_playoff_game_takes_no_place_in_the_series():
         played("1", final(), ("80", "70")), played("2", POSTPONED, ("0", "0")), played("3", SCHEDULED, ("0", "0"))]}]}, "3")
 
     assert [item["id"] for item in series["games"]] == ["1", "3"]
+
+    # All seven games keep their place beside one that was called off.
+    events = [played("0", POSTPONED, ("0", "0")), *(played(str(number), final(), ("80", "70")) for number in range(1, 8))]
+    series = SportsDashboard._compact_wnba_series({"seasonseries": [{"type": "playoff", "events": events}]}, "7")
+    assert [item["id"] for item in series["games"]] == ["1", "2", "3", "4", "5", "6", "7"]
 
 
 def test_the_schedule_provider_leaves_out_its_postponed_matches_too():
@@ -137,12 +172,59 @@ def test_a_game_without_a_set_time_shows_its_eastern_day_and_no_time():
     assert SportsDashboard._kit_day_slot(event, now) == ("SAT", "TBD")
     assert SportsDashboard._nfl_scoreboard_state_labels(event, now)[:2] == ("SAT", "TBD")
     assert SportsDashboard._nfl_scoreboard_state_labels(event, now + timedelta(days=4))[0] == "TBD"
+    spec = SportsDashboard({"id": "sports_dashboard"})._football_spec("NFL")
+    assert SportsDashboard._kit_ticker_clock(event, now + timedelta(days=4), spec)[0] == "TBD"
     basketball = SportsDashboard._parse_nba_espn_events({"events": [raw]}, LA)[0]
     assert SportsDashboard._basketball_pill_label(basketball, now) == "SAT TBD"
 
     timed = football(game("2", SCHEDULED, "2027-01-16T05:00Z", timeValid=True))
     assert timed["time_tbd"] is False
     assert SportsDashboard._nfl_status_pill_label(timed, now) == "FRI 9:00 PM"
+
+
+@pytest.mark.parametrize("sport", ["NFL", "NCAA", "NBA", "NHL"])
+def test_no_panel_draws_a_time_for_games_that_have_none(sport):
+    board = {"events": [game(str(number), SCHEDULED, "2027-01-16T05:00Z", season=3, week=1, timeValid=False, codes=codes)
+                        for number, codes in enumerate((("BOS", "NYI"), ("DAL", "PHI"), ("CHI", "BUF")), start=1)]}
+    words = panel_words(sport, board, datetime(2027, 1, 14, 9, 0, tzinfo=LA))
+
+    assert "SAT TBD" in words
+    assert [word for word in words if re.search(r"\d:\d\d|IN \d", word)] == []
+
+
+def test_the_offseason_opener_without_a_set_time_shows_its_day_only():
+    board = {"events": [game("1", final(), "2026-06-14T00:30Z", season=3, scores=("94", "90")),
+                        game("2", SCHEDULED, "2026-10-20T04:00Z", timeValid=False)]}
+    words = panel_words("NBA", board, datetime(2026, 7, 20, 9, 0, tzinfo=LA))
+
+    assert "10/20 TBD" in words
+
+
+def test_the_kept_nba_schedule_still_knows_a_game_has_no_set_time():
+    raw = game("1", SCHEDULED, "2027-01-16T05:00Z", timeValid=False)
+    kept = json.loads(json.dumps(nba_calendar._compact(raw)))
+
+    assert SportsDashboard._parse_nba_espn_events({"events": [kept]}, LA)[0]["time_tbd"] is True
+
+
+def test_a_series_game_without_a_set_time_shows_none_in_its_slot(monkeypatch):
+    raw = {"id": "2", "date": "2026-10-23T04:00Z", "timeValid": False, "statusType": SCHEDULED,
+           "competitors": [{"team": {"abbreviation": code}, "score": "0"} for code in ("GS", "ATL")]}
+    series = SportsDashboard._compact_wnba_series({"seasonseries": [{"type": "playoff", "events": [raw]}]}, "2")
+    kept = SportsDashboard._parse_wnba_series(series, LA)[0]
+    assert kept["time_tbd"] is True and kept["start"].date().isoformat() == "2026-10-23"
+
+    board = {"events": [game("2", SCHEDULED, "2026-10-23T04:00Z", headline="WNBA Finals - Game 2", codes=("GS", "ATL"),
+                             timeValid=False)]}
+    event = SportsDashboard._parse_wnba_scoreboard(board, LA)["events"][0]
+    plugin, drawn = SportsDashboard({"id": "sports_dashboard"}), []
+    monkeypatch.setattr(plugin, "_draw_centered_in_box", lambda _draw, _box, text, *_args: drawn.append(text))
+    image = Image.new("RGB", (400, 80), "white")
+    for history in ({}, {2: kept}):
+        drawn.clear()
+        plugin._draw_basketball_series_slots(image, ImageDraw.Draw(image), (0, 0, 399, 60), event, [event], 3,
+                                             plugin._basketball_spec("WNBA"), history=history, now=NOW)
+        assert "TBD" in drawn and "11:59" not in drawn and "10/23" in drawn
 
 
 def test_other_games_are_tonight_only_when_one_is():
@@ -199,6 +281,12 @@ def test_a_shootout_final_says_so_and_a_double_overtime_final_does_not():
     assert SportsDashboard._basketball_pill_label(double_overtime, NOW) == "FINAL/OT"
     assert SportsDashboard._basketball_period_label(shootout, 5) == "SO"
     assert SportsDashboard._basketball_period_label(double_overtime, 5) == "2OT"
+
+    board = {"events": [game("1", final("Final/SO"), "2026-12-22T01:00Z", period=5, scores=("3", "2"), codes=("BOS", "NYI"))]}
+    for competitor in board["events"][0]["competitions"][0]["competitors"]:
+        competitor["linescores"] = [{"value": 1.0}, {"value": 0.0}, {"value": 1.0}, {"value": 0.0}, {"value": 0.0}]
+    words = panel_words("NHL", board, NOW)
+    assert "SO" in words and "2OT" not in words
 
 
 @pytest.mark.parametrize("season, headline, tier", [
@@ -293,8 +381,12 @@ def test_when_every_source_fails_the_old_board_stays_as_a_stale_one(hub):
     down = ("nfl", "ncaa", "nhl", "wnba", "pga", "mlb")
     assert hub.load(61, down=down) == (["nfl", "ncaa", "nhl"], "HUB STALE", True)
     assert json.loads(hub._offseason_hub_cache_path().read_text(encoding="utf-8"))["errors"] == {}
-    # The next page asks again instead of keeping a made-up board for an hour.
-    assert hub.load(62) == (["nfl", "ncaa", "nhl"], "HUB LIVE", True)
+    # A live game's page redraws every minute: without a network it asks no more than the others do.
+    assert hub.load(62) == (["nfl", "ncaa", "nhl"], "HUB STALE", False)
+    assert hub.load(63, settings={"forceRefresh": True}, down=down) == (["nfl", "ncaa", "nhl"], "HUB STALE", True)
+    assert json.loads(hub._offseason_hub_state_path().read_text(encoding="utf-8"))["count"] == 3
+    # Then it asks again, instead of keeping a made-up board for an hour.
+    assert hub.load(79) == (["nfl", "ncaa", "nhl"], "HUB LIVE", True)
 
 
 def test_a_missing_hockey_day_is_filled_from_the_board_before(hub):

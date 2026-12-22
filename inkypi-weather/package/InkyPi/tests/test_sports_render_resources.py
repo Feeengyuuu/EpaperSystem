@@ -82,7 +82,9 @@ def test_hub_drops_old_payload_before_refresh_and_checks_fallback_again(monkeypa
     class Old(dict):
         pass
 
-    def read(_path):
+    def read(path):
+        if path != plugin._offseason_hub_cache_path():
+            return {}
         item = Old(cache_key="key", payloads={}, fetched_at="2026-01-01T00:00:00Z")
         refs.append(weakref.ref(item))
         return item

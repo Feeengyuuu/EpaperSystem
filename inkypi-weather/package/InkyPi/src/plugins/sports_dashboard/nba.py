@@ -68,18 +68,16 @@ class NBAMixin:
             if (series or {}).get("type") != "playoff" or not any(str(event.get("id")) == event_id for event in events):
                 continue
             games = []
-            for event in events[:7]:
+            for event in [event for event in events if not called_off({"type": event.get("statusType")})][:7]:
                 teams = []
                 for competitor in event.get("competitors") or []:
                     if isinstance(competitor, Mapping):
                         team = competitor.get("team") or {}
                         teams.append({"code": str(team.get("abbreviation") or ""), "name": str(team.get("displayName") or ""),
                                       "score": str(competitor.get("score") or ""), "winner": competitor.get("winner") is True})
-                if called_off({"type": event.get("statusType")}):
-                    continue
                 games.append({"id": str(event.get("id") or ""), "date": str(event.get("date") or ""),
                               "state": str((event.get("statusType") or {}).get("state") or event.get("status") or ""),
-                              "teams": teams[:2]})
+                              "teams": teams[:2], **({"timeValid": False} if event.get("timeValid") is False else {})})
             return {"title": str(series.get("title") or ""), "summary": str(series.get("summary") or ""), "games": games}
         return {}
 
@@ -90,13 +88,13 @@ class NBAMixin:
         parsed = []
         for number, game in enumerate((series or {}).get("games") or [], start=1):
             teams = [team for team in (game or {}).get("teams") or [] if isinstance(team, Mapping)]
-            start = SportsDashboard._parse_start_time(game.get("date"), timezone_info) if isinstance(game, Mapping) else None
+            start, time_tbd = SportsDashboard._espn_game_start(game, game, timezone_info) if isinstance(game, Mapping) else (None, False)
             if not start or len(teams) != 2:
                 continue
             state = {"post": "final", "in": "live"}.get(str(game.get("state") or ""), "scheduled")
             codes = [SportsDashboard._wnba_normalized_team_code(team.get("code"), team.get("name")) for team in teams]
             parsed.append({
-                "number": number, "event_id": str(game.get("id") or ""), "start": start, "state": state, "codes": codes,
+                "number": number, "event_id": str(game.get("id") or ""), "start": start, "time_tbd": time_tbd, "state": state, "codes": codes,
                 "scores": ({code: SportsDashboard._lpl_int_value(team.get("score")) for code, team in zip(codes, teams)}
                            if state != "scheduled" else {}),
                 "winner": next((code for code, team in zip(codes, teams) if team.get("winner")), "") if state == "final" else "",

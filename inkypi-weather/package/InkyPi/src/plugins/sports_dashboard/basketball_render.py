@@ -832,7 +832,7 @@ class BasketballRenderMixin:
                 detail = "-".join(str(scores.get(str(main.get(f"team_{key}_code") or ""), "")) for key in ("a", "b"))
             elif dated:
                 status = "今天" if now is not None and start.date() == now.date() else "周" + "一二三四五六日"[start.weekday()]
-                detail = f"{start.hour % 12 or 12}:{start:%M}"
+                detail = "TBD" if game.get("time_tbd") else f"{start.hour % 12 or 12}:{start:%M}"
             else:
                 status, detail = "", "—"
             self._draw_game_jersey(image, draw, label_box[:2], GAME_JERSEY_SLOT_SIZE, number, COLORS["panel"],
@@ -861,7 +861,7 @@ class BasketballRenderMixin:
             state = SportsDashboard._hub_event_state(event)
             side = SportsDashboard._nba_winner_side(event) if state == "final" else ""
             codes = {key: str(event.get(f"team_{key}_code") or "") for key in ("a", "b")}
-            slots[number] = {"state": state, "start": event.get("start"), "winner": codes.get(side, ""),
+            slots[number] = {"state": state, "start": event.get("start"), "time_tbd": event.get("time_tbd"), "winner": codes.get(side, ""),
                              "scores": {codes[key]: SportsDashboard._lpl_int_value(event.get(f"wins_{key}")) for key in ("a", "b")}}
         return slots
 

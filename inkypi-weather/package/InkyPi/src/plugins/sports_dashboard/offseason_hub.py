@@ -22,7 +22,8 @@ MLB_PITCHER_HYDRATE = "stats(group=[pitching],type=[season],gameType=[R,P])"
 MLB_PITCHER_GAMES = 3
 
 # A feed that fails is asked again after a quarter of an hour, and its last good answer stays on the
-# page meanwhile; one still failing after three hours goes, and waits for the ordinary refresh.
+# page meanwhile; one still failing after three hours goes, and waits for the ordinary refresh. When
+# all fail together (no network), none is asked for that quarter of an hour, a live game's page included.
 HUB_FAILURE_RETRY_SECONDS = 15 * 60
 HUB_FAILURE_WINDOW = timedelta(hours=3)
 # (words of ESPN's headline, the label of that round), the first match wins.
@@ -78,7 +79,9 @@ class OffseasonHubMixin:
                 return cache, "HUB STALE", cache.get("fetched_at")
             return {}, "HUB NO DATA", None
 
-        if not force_refresh and self._offseason_hub_calls_left(settings, now_utc) <= 0:
+        if not force_refresh and (
+            self._offseason_hub_calls_left(settings, now_utc) <= 0 or self._offseason_hub_just_failed(now_utc)
+        ):
             if has_compatible_cache:
                 return cache, "HUB STALE", cache.get("fetched_at")
             return {}, "HUB LIMIT", None
@@ -226,6 +229,7 @@ class OffseasonHubMixin:
         finally:
             self._record_offseason_hub_call(settings, now_utc)
         if not boards and all(key in errors for key, _url, _params in endpoints):
+            self._record_offseason_hub_call(settings, now_utc, failed=True)
             raise RuntimeError(f"every source failed ({next(iter(errors.values()))})")
         return {
             "version": OFFSEASON_HUB_STATE_VERSION,
@@ -336,7 +340,12 @@ class OffseasonHubMixin:
             count = 0
         return max(0, limit - count)
 
-    def _record_offseason_hub_call(self, settings, now_utc):
+    def _offseason_hub_just_failed(self, now_utc):
+        failed = self._parse_cached_utc(self._read_json_file(self._offseason_hub_state_path()).get("failed_at"))
+        return failed is not None and timedelta(0) <= now_utc - failed < timedelta(seconds=HUB_FAILURE_RETRY_SECONDS)
+
+    def _record_offseason_hub_call(self, settings, now_utc, failed=False):
+        """Count one round of requests; ``failed`` marks the round already counted as one nothing answered."""
         path = self._offseason_hub_state_path()
         state = self._read_json_file(path)
         today = now_utc.date().isoformat()
@@ -352,8 +361,9 @@ class OffseasonHubMixin:
                 {
                     "version": OFFSEASON_HUB_STATE_VERSION,
                     "date": today,
-                    "count": count + 1,
+                    "count": count if failed else count + 1,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
+                    **({"failed_at": now_utc.isoformat()} if failed else {}),
                 },
             )
         except OSError as exc:
