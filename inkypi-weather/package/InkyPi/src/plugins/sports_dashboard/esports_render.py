@@ -577,7 +577,7 @@ class EsportsRenderMixin:
                 bold=True,
                 min_size=6,
             )
-            self._draw_text_in_box(draw, date_box, date_label, date_font, COLORS["muted"], align="right")
+            self._draw_text_in_box(draw, date_box, date_label, date_font, COLORS["text"], align="right")
             subtitle_box = (card_x1 + 19, y + 70, card_x2 - 88, y + 81)
             source = str(event.get("source") or primary.get("source") or "Valve")
             subtitle = self._valve_source_attribution(source)
@@ -594,26 +594,27 @@ class EsportsRenderMixin:
             meta_x1 = card_x1 + 104
             meta_x2 = card_x2 - 16
             date_box = (meta_x1, y + 6, meta_x1 + 39, y + 31)
-            match_date_label, date_font = self._fit_text_ellipsis(
-                draw,
-                match_date_label,
-                date_box[2] - date_box[0],
-                10,
-                bold=True,
-                min_size=9,
-            )
-            self._draw_text_in_box(
-                draw,
-                date_box,
-                match_date_label,
-                date_font,
-                COLORS["text"],
-                align="center",
-            )
+            if match_time_label:
+                match_date_label, date_font = self._fit_text_ellipsis(
+                    draw,
+                    match_date_label,
+                    date_box[2] - date_box[0],
+                    10,
+                    bold=True,
+                    min_size=9,
+                )
+                self._draw_text_in_box(
+                    draw,
+                    date_box,
+                    match_date_label,
+                    date_font,
+                    COLORS["text"],
+                    align="center",
+                )
             self._draw_valve_match_time_badge(
                 draw,
                 (meta_x1 + 43, y + 5, meta_x2, y + 31),
-                match_time_label,
+                match_time_label or match_date_label,
                 accent,
                 max_size=16,
                 min_size=14,
@@ -660,7 +661,7 @@ class EsportsRenderMixin:
             self._draw_text_in_box(draw, (tag_box[0] + 6, tag_box[1], tag_box[2] - 6, tag_box[3]), tag_text, tag_font, COLORS["text"])
             date_box = header["date_box"]
             date_label, date_font = self._fit_text_ellipsis(draw, date_label, date_box[2] - date_box[0], 9, bold=True, min_size=7)
-            self._draw_text_in_box(draw, date_box, date_label, date_font, COLORS["muted"], align="right")
+            self._draw_text_in_box(draw, date_box, date_label, date_font, COLORS["text"], align="right")
             title = str((primary or {}).get("event_name") or "Valve Event").strip() or "Valve Event"
             title_box = header["title_box"]
             title, title_font = self._fit_text_ellipsis(draw, title, title_box[2] - title_box[0], 18, bold=True, min_size=11)
@@ -697,7 +698,7 @@ class EsportsRenderMixin:
         if score_kind and score.upper() != "VS":
             kind_text, kind_font = self._fit_text_ellipsis(draw, score_kind, 40, 8, bold=True, min_size=6)
             self._draw_esports_match_text(draw, (center_x - 20, logo_y + logo_size - 6, center_x + 20, logo_y + logo_size + 5),
-                                          kind_text, kind_font, COLORS["muted"])
+                                          kind_text, kind_font, COLORS["text"])
 
         names_y = logo_y + logo_size + 4
         for side, (name_x1, name_x2) in (("a", left_area), ("b", right_area)):
@@ -1229,14 +1230,15 @@ class EsportsRenderMixin:
             COLORS["text"],
             align="center",
         )
-        self._draw_valve_match_time_badge(
-            draw,
-            (row_x2 - 63, y + 2, row_x2 - 8, y + 20),
-            time_label,
-            accent,
-            max_size=12,
-            min_size=11,
-        )
+        if time_label:
+            self._draw_valve_match_time_badge(
+                draw,
+                (row_x2 - 63, y + 2, row_x2 - 8, y + 20),
+                time_label,
+                accent,
+                max_size=12,
+                min_size=11,
+            )
         score = self._valve_score_label(event)
         if not event.get("feed_fresh", True):
             score = "STALE"
@@ -1279,9 +1281,12 @@ class EsportsRenderMixin:
 
     @staticmethod
     def _valve_match_datetime_labels(event, fallback_start=None):
+        """(date, start time) of a match; no time when its feed does not give the start."""
         start = (event or {}).get("start") or fallback_start
         if not isinstance(start, datetime):
             return "--/--", "--:--"
+        if not (event or {}).get("start_known", True):
+            return start.strftime("%m/%d"), ""
         return start.strftime("%m/%d"), start.strftime("%H:%M")
 
     @staticmethod
@@ -1456,6 +1461,13 @@ class EsportsRenderMixin:
             pill_text = self._lpl_focus_status(main_event, now, False)
         self._draw_status_pill(draw, right_x + right_w - 88, header_y + 8, pill_text, bool(live))
         draw.line((right_x + 14, 66, right_x + right_w - 14, 66), fill=COLORS["border"], width=1)
+        if config["key"] == "VCT" and vct_event:
+            # One header stands over every VCT league's matches: a row from another league says which.
+            header_slug = str(vct_event.get("league_slug") or "").strip().lower()
+            remaining_upcoming, recent = (
+                [{**event, "row_league": self._vct_row_league(event, header_slug)} for event in events]
+                for events in (remaining_upcoming, recent[:2])
+            )
 
         if featured_event_page:
             self._draw_lpl_featured_event_panel(image, draw, right_x, right_w, 78, height - 1, selected, now)
@@ -1486,6 +1498,20 @@ class EsportsRenderMixin:
         else:
             self._draw_lpl_recent_rows(image, draw, right_x, right_w, 374, recent[:2], league_key=league_key)
         paint_list_backdrop(image, (right_x + 2, 240, width - 2, height - 2), "esports", COLORS["panel"], (COLORS["paper"], COLORS["panel"]))
+
+    @staticmethod
+    def _vct_row_league(event, header_slug):
+        slug = str(event.get("league_slug") or "").strip().lower()
+        return "" if slug == header_slug else VCT_LEAGUE_LABELS.get(slug, "")
+
+    def _draw_row_league(self, draw, box, event):
+        """The league of a VCT row outside the header's league, centred between its date and time."""
+        x1, y1, x2, y2 = [int(value) for value in box]
+        label = (event or {}).get("row_league")
+        if not label or x2 - x1 < 20:
+            return
+        label, font = self._fit_text_ellipsis(draw, label, x2 - x1, 9, bold=True, min_size=7)
+        self._draw_esports_match_text(draw, (x1, y1, x2, y2), label, font, COLORS["text"])
 
     def _draw_vct_header(self, image, draw, box, league_slug, config):
         """The VCT card's header: its leading match's league by Riot's official wordmark (an
@@ -1567,9 +1593,10 @@ class EsportsRenderMixin:
         logo_path = logo_path or LOCAL_LPL_LOGO_PATH
         logo = self._load_local_logo(logo_path, (width, height), alpha_threshold=8)
         if logo:
-            if logo_path == LOCAL_WORLDS_LOGO_PATH:
-                # The Worlds emblem is a one-color mask: draw it in the theme ink
-                # so it stays visible on the deep-night panel.
+            dark = sum(COLORS["panel"]) < sum(COLORS["text"])
+            if logo_path == LOCAL_WORLDS_LOGO_PATH or (dark and logo_path in {LOCAL_LCK_LOGO_PATH, LOCAL_MSI_LOGO_PATH}):
+                # The Worlds emblem is a one-color mask, and so are the near-black LCK and MSI
+                # marks: the theme ink keeps them visible on the deep-night panel.
                 tinted = Image.new("RGBA", logo.size, tuple(COLORS["text"][:3]) + (255,))
                 tinted.putalpha(logo.getchannel("A"))
                 logo = tinted
@@ -1933,7 +1960,7 @@ class EsportsRenderMixin:
             return
         # The game in progress, under the series score: "本局 0-0".
         line, line_font = self._fit_text(draw, f"本局 {score}", 64, 10, bold=True, min_size=7)
-        self._draw_esports_match_text(draw, (center_x - 32, y + 90, center_x + 32, y + 102), line, line_font, COLORS["amber"])
+        self._draw_esports_match_text(draw, (center_x - 32, y + 90, center_x + 32, y + 102), line, line_font, COLORS["text"])
 
     @staticmethod
     def _lpl_countdown_label(start, now):
@@ -1988,6 +2015,7 @@ class EsportsRenderMixin:
                 0,
                 msi_next_filler=msi_next_filler,
                 msi_next_start=msi_next_start,
+                league_key=league_key,
             )
             return
         row_y = y + 30
@@ -2114,6 +2142,7 @@ class EsportsRenderMixin:
             date_right = row_x1 + 12 + self._text_width(draw, date_text, date_font)
             time_left = row_x2 - 10 - self._text_width(draw, time_text, time_font)
             self._draw_worlds_venue(image, (date_right + 6, y + 1, time_left - 8, y + 15), event, align="left")
+        self._draw_row_league(draw, (row_x1 + 50, y + 1, row_x2 - 68, y + 14), event)
 
         # The logos stand 26 px tall beside the names and odds, under the date.
         logo_size = 26
@@ -2186,6 +2215,7 @@ class EsportsRenderMixin:
         self._draw_esports_match_text(draw, (row_x1 + 10, y, row_x1 + 56, y + 11), date, self._font(9, True), COLORS["muted"], align="left")
         time, time_font = self._fit_text(draw, self._format_time(event["start"]), 76, 9, bold=True, min_size=7)
         self._draw_esports_match_text(draw, (row_x2 - 86, y, row_x2 - 10, y + 11), time, time_font, COLORS["muted"], align="right")
+        self._draw_row_league(draw, (row_x1 + 50, y, row_x2 - 68, y + 11), event)
         logo_size = 20
         score_w = 34
         score_x = int((row_x1 + row_x2) / 2 - score_w / 2)
