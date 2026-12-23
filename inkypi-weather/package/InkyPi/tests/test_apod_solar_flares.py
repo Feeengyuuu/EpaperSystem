@@ -5,11 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from plugins.apod import apod_page, solar_flares  # noqa: E402
+from plugins.apod import solar_flares, weather_column  # noqa: E402
 from plugins.apod.space_weather import SpaceWeatherRepository, refresh_space_weather  # noqa: E402
 from runtime.refresh_contracts import TaskCancelled  # noqa: E402
 
@@ -185,40 +184,19 @@ class _Repository:
         return self.flares.refresh_flares(**kwargs)
 
 
-def test_snapshot_carries_the_flares_and_the_page_draws_them(tmp_path, monkeypatch):
+def test_snapshot_carries_the_flares_and_the_page_tells_them(tmp_path):
     snapshot = refresh_space_weather(_Repository(tmp_path, _flare_http()), nasa_api_key="k", now_utc=NOW,
                                      context=None)
     assert snapshot.xray["current_class"] == "B3.2" and snapshot.xray["peak_class"] == "B8.0"
     assert list(snapshot.flare_probabilities["m"]) == [5, 10, 10]
     assert snapshot.sources["xray"].state == "live"
 
-    drawn = []
-    original = ImageDraw.ImageDraw.text
-
-    def capture(draw, xy, text, *args, **kwargs):
-        drawn.append(str(text))
-        return original(draw, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
-    canvas = Image.new("RGB", apod_page.PAGE_SIZE, apod_page.PAGE_COLOR)
-    draw = apod_page.MixedDraw(ImageDraw.Draw(canvas))
-    apod_page._draw_metrics_panel(canvas, draw, snapshot, apod_page._load_fonts())
-    text = " ".join(drawn)
-    for expected in ("B3.2", "24h", "B8.0", "1-3d", "30%", "5%", "1%", "Bt"):
-        assert expected in text, expected
-    assert "48h" not in text
+    assert weather_column.flare_copy(snapshot) == ("B8.0", "大耀斑机会 1%")
 
 
-def test_without_flare_data_the_metrics_keep_their_four_cells(tmp_path, monkeypatch):
+def test_without_flare_data_the_page_shows_a_dash(tmp_path):
     snapshot = refresh_space_weather(_Repository(tmp_path, FakeHttp({})), nasa_api_key="k", now_utc=NOW,
                                      context=None)
     assert dict(snapshot.xray) == {} and dict(snapshot.flare_probabilities) == {}
 
-    drawn = []
-    original = ImageDraw.ImageDraw.text
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text",
-                        lambda draw, xy, text, *a, **k: (drawn.append(str(text)), original(draw, xy, text, *a, **k)))
-    canvas = Image.new("RGB", apod_page.PAGE_SIZE, apod_page.PAGE_COLOR)
-    apod_page._draw_metrics_panel(canvas, apod_page.MixedDraw(ImageDraw.Draw(canvas)), snapshot,
-                                  apod_page._load_fonts())
-    assert "48h" in drawn and "1-3d" not in drawn
+    assert weather_column.flare_copy(snapshot)[0] == "—"

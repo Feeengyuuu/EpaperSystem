@@ -3,12 +3,14 @@
 Left: the busiest question of the day with its outcomes' whole race since trading opened, each outcome's
 odds now and against a week and a year (or month) ago; beneath it the busiest question of politics,
 geopolitics, tech and culture with its month. Right: the questions whose odds moved most in a month. Each
-question stands on its own picture (backdrops), which fills its box to the edges; the type on it is ink.
+question stands on its own picture (backdrops), which fills its box to the edges; the type on it is ink. Every
+question and every outcome has its own mark beside it (marks).
 """
 
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 from PIL import Image
@@ -17,7 +19,7 @@ from plugins.base_plugin.source_book import parse_utc
 from utils.ledger_page import FIGURE, PLAIN, LedgerCanvas, is_night
 from utils.local_wordmark import load_source_logo, paste_local_wordmark
 
-from . import backdrops, marks, sources
+from . import backdrops, marks, sources, subjects
 
 
 # Each subject's line icon and colour.
@@ -44,11 +46,16 @@ TABLE_LEFT = 330
 TILE_TOP, TILE_PITCH, TILE_WIDTH = 302, 88, 238
 MOVERS_BOX = (520, 62, 788)
 MOVER_PITCH = 76
+# A question's mark, and the room it takes from the words beside it: in a tile, in a mover's row.
+TILE_MARK, TILE_INDENT = (32, 32), 40
+MOVER_MARK, MOVER_INDENT = (38, 46), 47
 DAY = 86400
 LATE = timedelta(hours=6)
 # How far back each table column may look: (heading, days, the history needed).
 PASTS = (("比去年", 365, 340), ("比上月", 30, 28))
 WEEKDAYS = "一二三四五六日"
+# A deadline's month, cut to three letters where its year has to fit beside it.
+LONG_MONTH = re.compile(r"^(Jan|Feb|Aug|Sep|Oct|Nov|Dec)[a-z]+ (?=\d{1,2}, \d{4}$)")
 
 
 def money_text(value):
@@ -283,30 +290,39 @@ def _tiles(canvas, payload, images):
         x, y = LEFT + (index % 2) * 250, TILE_TOP + (index // 2) * TILE_PITCH
         (left, right), (top, bottom) = TILE_COLUMNS[index % 2], TILE_ROWS[index // 2]
         _backdrop(canvas, (left, top, right, bottom), event["category"], _pictures(images, event, 2))
-        _tile(canvas, event, histories.get(event["outcomes"][0].get("token")) or [], x, y)
+        _tile(canvas, event, histories.get(event["outcomes"][0].get("token")) or [], images, x, y)
 
 
-def _tile(canvas, event, points, x, y):
+def _tile(canvas, event, points, images, x, y):
     right = x + TILE_WIDTH
-    icon, colour = _kind(event["category"])
-    canvas.icon(icon, right - 16, y + 8, 16, colour)
-    # The subject stands in the first line's corner; the second has the whole width.
-    lines = canvas.lines(event["title"], 14, right - x - 22, 2)
-    if len(lines) == 2:
-        lines[1] = canvas.shorten(event["title"][len(lines[0]):].strip(), 14, right - x)
+    _icon, colour = _kind(event["category"])
+    marks.question_mark(canvas, event, _art(images, event.get("image")), x, y + 17, *TILE_MARK,
+                        subjects.CATEGORY_TOPICS.get(event["category"], "vote"))
+    for size in (14, 13, 12):
+        lines = canvas.lines(event["title"], size, right - x - TILE_INDENT, 2)
+        if not lines[-1].endswith("…"):
+            break
     for number, line in enumerate(lines):
-        canvas.write(x, y + 8 + number * 18, line, 14)
-    for number, outcome in enumerate(event["outcomes"][:2]):
-        line_y = y + 48 + number * 18
-        canvas.write(x, line_y, outcome["name"], _fitted(canvas, outcome["name"], (12, 11, 10), 116), width=116)
-        canvas.write(x + 157, line_y, chance_text(outcome["chance"]), 16 if number == 0 else 13, FIGURE,
+        canvas.write(x + TILE_INDENT, y + (17 if len(lines) == 1 else 8 + number * 18), line, size)
+    shown = event["outcomes"][:2]
+    names = [LONG_MONTH.sub(r"\1 ", outcome["name"]) for outcome in shown]
+    size = min(_fitted(canvas, name, (12, 11, 10), 105) for name in names)
+    for number, (outcome, name) in enumerate(zip(shown, names)):
+        line_y = y + 48 + number * 19
+        art = _art(images, outcome.get("image"))
+        if art is not None and outcome.get("poster"):
+            marks.poster_mark(canvas, art, x, line_y, 18)
+        else:
+            marks.outcome_mark(canvas, outcome["name"], art, x, line_y, 17, canvas.color(colour))
+        canvas.write(x + 22, line_y, name, size, width=105)
+        canvas.write(x + 162, line_y, chance_text(outcome["chance"]), 16 if number == 0 else 13, FIGURE,
                      _figure(canvas, colour) if number == 0 else "ink", "right")
         change = outcome.get("change")
         if number == 0 and change is not None and points_between(outcome["chance"] - change, outcome["chance"]):
-            _move(canvas, x + 162, line_y, outcome["chance"] - change, outcome["chance"], 12)
+            _move(canvas, x + 166, line_y, outcome["chance"] - change, outcome["chance"], 12)
     if len(points) > 1:
         chances = [chance for _stamp, chance in points]
-        canvas.line((x + 196, y + 42, right - 5, y + 57), chances, colour)
+        canvas.line((x + 200, y + 42, right - 5, y + 57), chances, colour)
         days = max(1, round((points[-1][0] - points[0][0]) / DAY))
         canvas.write(right, y + 68, f"{days}天 {min(chances) * 100:.0f}–{max(chances) * 100:.0f}%", 11, align="right")
 
@@ -326,19 +342,21 @@ def _movers(canvas, payload, images):
         art = _art(images, mover.get("image"))
         _backdrop(canvas, (MOVERS_LEFT, row, 800, 480 if index == len(movers) - 1 == 4 else row + MOVER_PITCH - 1), mover["category"],
                   [art] if art is not None else [])
-        icon, colour = _kind(mover["category"])
-        for size in (13, 12, 11):
-            lines = canvas.lines(mover["title"], size, right - left, 2)
+        _icon, colour = _kind(mover["category"])
+        marks.question_mark(canvas, mover, art, left, row + (MOVER_PITCH - 1) / 2, *MOVER_MARK,
+                            subjects.CATEGORY_TOPICS.get(mover["category"], "vote"))
+        x = left + MOVER_INDENT
+        for size in (13, 12, 11, 10):
+            lines = canvas.lines(mover["title"], size, right - x, 2)
             if not lines[-1].endswith("…"):
                 break
         for number, line in enumerate(lines):
-            canvas.write(left, y + 8 + number * 17, line, size)
+            canvas.write(x, y + 8 + number * 17, line, size)
         line_y, before = y + 54, mover["chance"] - mover["month"]
-        canvas.icon(icon, left, line_y, 17, colour)
-        canvas.write(left + 26, line_y, chance_text(before), 14)
+        canvas.write(x, line_y, chance_text(before), 14)
         chances = [chance for _stamp, chance in histories.get(mover.get("token")) or []]
-        canvas.line((left + 68, line_y - 10, left + 148, line_y + 10), chances, colour, dot=4, low=0, high=1)
-        canvas.write(left + 162, line_y, chance_text(mover["chance"]), 20, FIGURE, _figure(canvas, colour))
+        canvas.line((x + 40, line_y - 10, x + 108, line_y + 10), chances, colour, dot=4, low=0, high=1)
+        canvas.write(x + 120, line_y, chance_text(mover["chance"]), 20, FIGURE, _figure(canvas, colour))
         _move(canvas, right, line_y, before, mover["chance"], 15, "right")
 
 

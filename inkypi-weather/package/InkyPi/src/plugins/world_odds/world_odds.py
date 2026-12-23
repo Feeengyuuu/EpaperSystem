@@ -38,6 +38,7 @@ USABLE_SECONDS = 2 * 86400
 # The daily histories gain one point a day.
 HISTORY_FRESH_SECONDS = 3 * 3600
 MOVERS_FRESH_SECONDS = 3600
+COVERS_FRESH_SECONDS = 7 * 86400
 # The pictures fill the questions' boxes, the lead's 510 px wide; a page holds about two dozen.
 PICTURE_PIXELS = (512, 512)
 PICTURE_BUDGET = CacheBudget(max_bytes=12 * 1024 * 1024, max_files=72, max_age_seconds=14 * 86400)
@@ -98,6 +99,15 @@ class WorldOdds(BasePlugin):
             points = (result.get("data") or {}).get("points")
             if points:
                 histories[token] = points
+        works = sources.works_named([lead, *tiles], 2)
+        if works:
+            found = load("covers", {"names": works}, lambda ctx: sources.fetch_covers(works, ctx), COVERS_FRESH_SECONDS,
+                         sources.valid_covers, 8)
+            covers = (found.get("data") or {}).get("covers") or {}
+            for event in [lead, *tiles]:
+                for outcome in (event or {}).get("outcomes") or []:
+                    if not outcome.get("image") and outcome["name"] in covers:
+                        outcome.update(image=covers[outcome["name"]], poster=True)
         return {"polymarket": polymarket, "lead": lead, "tiles": tiles, "movers": movers, "histories": histories,
                 "provenance": combined_provenance([polymarket])}
 
@@ -115,23 +125,23 @@ class WorldOdds(BasePlugin):
                                    http=get_http_client(), context=context, safe_url=safe_url, budget=PICTURE_BUDGET,
                                    user_agent=sources.USER_AGENT, keep_alpha=True)
 
-        copies = {url: sources.small_copy_url(url) for url in urls}
+        copies = {url: copy for url in urls if (copy := sources.small_copy_url(url))}
         # An original once found too large is not asked for again while its copy is kept.
         small = load(copies.values(), sources.safe_copy_url, True)
         images = {}
         try:
-            images = load([url for url in urls if copies[url] not in small], sources.safe_image_url, not allow_network)
+            images = load([url for url in urls if copies.get(url) not in small], sources.safe_image_url, not allow_network)
             left = [url for url in urls if url not in images]
             if allow_network and left:
                 for picture in small.values():
                     picture.close()
                 small = {}
-                small = load([copies[url] for url in left], sources.safe_copy_url, False)
+                small = load([copies[url] for url in left if url in copies], sources.safe_copy_url, False)
         except BaseException:
             for picture in [*images.values(), *small.values()]:
                 picture.close()
             raise
-        return {**images, **{url: small[copies[url]] for url in urls if url not in images and copies[url] in small}}
+        return {**images, **{url: small[copies[url]] for url in urls if url not in images and copies.get(url) in small}}
 
     def render_cached_display(self, settings, device_config, *, resolved_theme_context):
         return self.render_themed_image(settings, device_config, theme_render_only=True,

@@ -3,7 +3,7 @@
     python tools/build_ledger_icons.py
 
 Tabler Icons (https://tabler.io/icons, MIT licence), fetched, drawn and recorded the way
-build_apod_icons.py does for its page, saved by their Tabler names in utils/assets/line_icons.
+tabler_icons.py says, saved by their Tabler names in utils/assets/line_icons.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 
-import build_apod_icons as tabler
+import tabler_icons as tabler
 
 
 OUT = tabler.REPO_ROOT / "inkypi-weather" / "package" / "InkyPi" / "src" / "utils" / "assets" / "line_icons"

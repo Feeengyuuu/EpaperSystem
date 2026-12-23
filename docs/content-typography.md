@@ -71,7 +71,8 @@ for each new pair and do not retain native font objects.
 
 | Plugins | Existing typography and decision |
 | --- | --- |
-| `apod`, `orbital_signal`, `planet_now` | `utils/space_typography.py` already separates Inter headings, Public Sans body and DM Mono telemetry with CJK fallback. Keep. |
+| `apod` | One Inter + Noto family through `utils.content_fonts` (`news` profile): its small digits read best at 11-13 px on black. |
+| `orbital_signal`, `planet_now` | `utils/space_typography.py` already separates Inter headings, Public Sans body and DM Mono telemetry with CJK fallback. Keep. |
 | `bay_commute` | Space Grotesk/Inter readings, Hind transit labels and RG2014 road-sign roles already match different transport modes. Keep. |
 | `bay_traffic_cams` | Video wall: DM Mono for channel tags and clock, RG2014 road lettering for plaques and places. Keep. |
 | `flight_radar` | Inter airport codes and clear shared Chinese city labels. Keep. |

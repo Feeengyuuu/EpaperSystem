@@ -1,5 +1,6 @@
-"""How 世界赔率榜 marks an event and its outcomes: a portrait or logo, else a tick or cross, the flags of
-the states an outcome names, a calendar page for a deadline, or its initial."""
+"""How 世界赔率榜 marks a question and its outcomes. A question: the logos, flags or drawing of its subject
+(subjects), else its own picture. An outcome: a portrait or logo, else a tick or cross, the flags of the states it
+names, a calendar page for a deadline, its company's logo or country's flag, or its initial."""
 
 from __future__ import annotations
 
@@ -11,10 +12,14 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from utils.picture_grounds import cut_flat_ground, light_on_dark
 
+from . import subjects
+
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 # A logo made for the other paper is drawn in its negative once this share of it would be lost.
 LOST_SHARE = 0.25
+# A logo wider than this many times its height cannot be read in a mark's square.
+THINNEST = 5
 # The US states whose flags are bundled (assets/state_flags, by postal code) mark an outcome naming them.
 US_STATES = frozenset(path.stem.upper() for path in (ASSETS / "state_flags").glob("*.png"))
 WHITE, DARK = (255, 255, 255), (0x12, 0x1A, 0x20)
@@ -127,6 +132,47 @@ def _state_flags(canvas, states, x, middle, side):
         canvas.draw.rectangle((left, top, left + flag.width - 1, top + flag.height - 1), outline=canvas.color("rule"))
 
 
+def _put(canvas, kind, name, x, middle, width, height):
+    """One logo, flag or drawing (subjects.art) centred in ``width`` x ``height``; False when its file is gone."""
+    art = subjects.art(kind, name)
+    if art is None:
+        return False
+    art = subjects.contained(art, width, height)
+    left, top = round(x + (width - art.width) / 2), round(middle - art.height / 2)
+    if kind == "logo" and _lost(art, canvas.night):
+        art = _negative(art)
+    if canvas.night and kind != "flag":
+        art = _lifted(art)
+    canvas.image.paste(art, (left, top), art)
+    if kind == "flag":
+        canvas.draw.rectangle((left, top, left + art.width - 1, top + art.height - 1), outline=canvas.color("rule"))
+    return True
+
+
+def question_mark(canvas, question, art, x, middle, width, height, fallback):
+    """What the question is about, in ``width`` x ``height`` from ``x``: its subject (two companies or countries
+    one over the other), else its own picture ``art``, else the drawing named ``fallback``."""
+    kind, names = subjects.subject(question["title"]) or (None, ())
+    if len(names) == 2:
+        half = (height - 4) / 2
+        drawn = [_put(canvas, kind, name, x, middle + step * (half + 4) / 2, width, half) for name, step in zip(names, (-1, 1))]
+    else:
+        drawn = [_put(canvas, kind, name, x, middle, width, height) for name in names]
+    if any(drawn):
+        return
+    if art is not None:
+        side = min(width, height)
+        outcome_mark(canvas, "", art, x + (width - side) / 2, middle, side, canvas.color("ink"))
+    else:
+        _put(canvas, "topic", fallback, x, middle, width, height)
+
+
+def poster_mark(canvas, art, x, middle, side):
+    """A film's poster or an album's cover, whole, ``side`` px tall or wide."""
+    art = ImageOps.contain(art.convert("RGB"), (side, side), Image.Resampling.LANCZOS)
+    canvas.image.paste(art, (round(x + (side - art.width) / 2), round(middle - art.height / 2)))
+
+
 def outcome_mark(canvas, name, art, x, middle, side, color):
     """The outcome's mark centred in a ``side`` square from ``x``: its own picture, else by its kind."""
     top = round(middle - side / 2)
@@ -139,6 +185,10 @@ def outcome_mark(canvas, name, art, x, middle, side, color):
             picture(canvas, art, (x, top, x + side, top + side), radius=side // 2)
         else:
             logo = ImageOps.contain(logo, (side, side), Image.Resampling.LANCZOS)
+            if logo.width > THINNEST * logo.height:
+                # A word that long would be a hairline here.
+                canvas.write(x + side / 2, middle, _initial(name), side - 4, color=color, align="middle")
+                return
             if not _drawn_for(art, canvas.night) and _lost(logo, canvas.night):
                 logo = _negative(logo)
             if canvas.night:
@@ -168,5 +218,7 @@ def outcome_mark(canvas, name, art, x, middle, side, color):
         canvas.draw.rectangle((x, top + band - 2, x + side, top + band), fill=color)
         canvas.write(x + side / 2 + 0.5, top + band + (side - band) / 2, str(kind[1]), max(7, side - band - 3), color=DARK,
                      align="middle")
+    elif (named := subjects.outcome_subject(name)) and _put(canvas, named[0], named[1][0], x, middle, side, side):
+        pass
     else:
         canvas.write(x + side / 2, middle, _initial(name), side - 4, color=color, align="middle")
