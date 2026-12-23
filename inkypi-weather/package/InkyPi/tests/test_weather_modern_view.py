@@ -58,7 +58,7 @@ def test_view_reads_conditions_answers_and_gauges():
 
     assert view["date"] == "10月24日 周六"
     assert view["condition"] == "晴" and view["scene"] == "clear-day"
-    assert view["scene_image"].endswith("clear-day.jpg") and "\\" not in view["scene_image"]
+    assert view["scene_image"].endswith("art/clear-day-2.jpg") and "\\" not in view["scene_image"]
     # What to wear, whether to carry an umbrella, and the strong sun before what the day suits.
     assert _words(view) == [("coat", "厚外套", "体感 9°"), ("umbrella-closed", "不用带伞", "24 小时无雨"),
                             ("sun-care", "注意防晒", "紫外线强")]
@@ -108,10 +108,10 @@ def test_night_uses_the_night_scene_the_moon_and_night_icons():
     view = build_view(params, now, art_dir=str(ART_DIR))
 
     assert view["sun"]["night"] is True
-    assert view["scene"] == "cloudy-night" and view["scene_image"].endswith("cloudy-night.jpg")
+    assert view["scene"] == "cloudy-night" and view["scene_image"].endswith("art/cloudy-night.jpg")
     assert view["moon"]["name"] == "盈凸月"
     points, bands = view["hourly"]["points"], view["hourly"]["night_bands"]
-    assert bands and bands[0]["x"] == 0.0
+    assert bands and bands[0]["x"] == modern_view.CHART_LEFT
     # Night from 21:00 until the next sunrise at 07:25, then day.
     assert points[0]["night"] and not points[12]["night"]
     assert points[0]["icon"].endswith("sky/mostly-clear-night.png") and points[12]["icon"].endswith("sky/partly-cloudy.png")
@@ -128,14 +128,14 @@ def test_hourly_curve_and_week_bars_stay_in_their_boxes():
     # A dry day lets the curve take the rain bars' band as well.
     assert hourly["curve_bottom"] == modern_view.DRY_CURVE_BOTTOM
     for point in hourly["points"]:
-        assert 0 <= point["x"] <= hourly["width"]
+        assert modern_view.CHART_LEFT < point["x"] <= hourly["width"]
         assert modern_view.CURVE_TOP <= point["y"] <= hourly["curve_bottom"]
     assert build_view(_params(now, rain=0.5), now)["hourly"]["curve_bottom"] == modern_view.CURVE_BOTTOM
     assert [point["label"] for point in hourly["points"][:4]] == [True, False, False, True]
     # The first hour is now: it carries the reading shown large, not the forecast's.
     assert hourly["points"][0]["temperature"] == 11 and hourly["points"][0]["axis"] == "现在"
     week = view["week"]
-    assert [day["name"] for day in week[:2]] == ["明天", "周一"] and len(week) == 7
+    assert [day["name"] for day in week[:3]] == ["今天", "明天", "周一"] and len(week) == 8
     for day in week:
         assert day["bar_top"] >= 0 and day["bar_height"] >= modern_view.WEEK_MIN_BAR
         assert day["bar_top"] + day["bar_height"] <= modern_view.WEEK_BAR_SPAN + 0.1
@@ -152,6 +152,7 @@ def test_every_scene_and_icon_is_installed_with_its_record():
     life = {icon for _limit, _words, icon in modern_view.CLOTHES}
     life |= {"umbrella", "umbrella-closed", "run", "laundry", "car", "outdoor", "home", "mask", "wind", "water", "sun-care"}
     files = {f"{name}.jpg" for name in scenes} | {f"sky/{name}.png" for name in skies} | {f"life/{name}.png" for name in life}
+    files |= {f"{name}-2.jpg" for name in modern_view.PAIRED_PICTURES} | {f"{name}.jpg" for name in modern_view.DAY_PICTURES}
     assert files == set(record)
     assert set(modern_view.SKY_ICONS) == set(modern_view.CONDITIONS)
     for name in files:
@@ -163,8 +164,8 @@ def test_modern_template_renders_every_section():
     params = _params(now)
     html = _html(params, build_view(params, now, art_dir=str(ART_DIR)), displayRefreshTime="true")
 
-    for text in ("07:25", "18:18", "距日落", "西南风 3 级", "空气中等", "紫外线强", "湿度舒适", "能见度很好", "气压正常", "24 小时",
-                 "未来 7 天", "厚外套", "08:42", "scale(1.0)", "art/clear-day.jpg", "art/life/coat.png", "art/sky/clear.png"):
+    for text in ("07:25", "18:18", "距日落", "西南风 3 级", "空气中等", "紫外线强", "湿度舒适", "能见度很好", "气压正常", ">24<", ">小时<",
+                 "未来<br>8 天", "厚外套", "08:42", "scale(1.0)", "art/clear-day-2.jpg", "art/life/coat.png", "art/sky/clear.png"):
         assert text in html, text
     # Microsoft YaHei Bold draws U+00B7 as a box in Chromium.
     assert "·" not in html
@@ -285,26 +286,96 @@ def test_nowcast_shows_only_when_rain_is_likely_within_two_hours():
     assert "mw-nowcast" in html and "mw-nowcast" not in _html(dry, build_view(dry, now))
 
 
-def test_daily_peaks_show_on_the_uv_wind_and_week_readings():
+def test_daily_peaks_stand_with_the_uv_and_wind_readings():
     now = LA.localize(datetime(2026, 10, 24, 9, 0))
     params = _params(now)
     params["data_points"] = [dict(point, measurement=1.2) if point["label"] == "UV Index" else point
                              for point in params["data_points"]]
     params["forecast"][0].update(uv_max=4.6, gust_max=9.3)
-    params["forecast"][2].update(rain_hours=3.0)
     view = build_view(params, now)
-
     assert view["uv"]["peak"] == "5" and view["wind"]["gust"] == "9.3"
-    assert [day["rain_hours"] for day in view["week"]][:3] == ["", "3h", ""]
-    assert view["week_rain"] is True
-    html = _html(params, view)
-    for text in ("最高 5", "阵风 9.3", "3h", "mw-day-rain"):
-        assert text in html, text
-
-    # Without the daily figures those lines go.
+    assert "阵风 9.3" in _html(params, view)
     plain = build_view(_params(now), now)
-    assert plain["uv"]["peak"] == "" and plain["wind"]["gust"] == "" and plain["week_rain"] is False
-    assert "mw-day-rain" not in _html(_params(now), plain)
+    assert plain["uv"]["peak"] == "" and plain["wind"]["gust"] == ""
+
+
+def test_the_tables_show_rain_wind_and_uv_by_the_hour_and_by_the_day():
+    now = LA.localize(datetime(2026, 10, 24, 9, 0))
+    params = _params(now, rain=0.6)
+    for row in params["hourly_forecast"]:
+        row.update(wind_speed=4.2, wind_degrees=225)
+    for index, day in enumerate(params["forecast"]):
+        day.update(rain_chance=10.0 * index, rain_amount=(0.0, 0.4, 12.3, 0.04)[index % 4], wind_speed=9.0,
+                   wind_degrees=0, uv_max=float(index))
+    view = build_view(params, now)
+    week = view["week"]
+
+    assert view["week_rows"] == {"chance": True, "amount": True, "wind": True, "uv": True}
+    assert [day["chance"] for day in week[:3]] == ["0%", "10%", "20%"]
+    # Less than a gauge shows is left out; larger falls lose the decimal.
+    assert [day["amount"] for day in week[:4]] == ["", "0.4", "12", ""]
+    # The arrow points where the wind blows to: south for a north wind.
+    assert week[0]["wind"] == {"force": 5, "heading": 180}
+    assert [day["uv"]["value"] for day in week[:2]] == ["0", "1"]
+    assert view["hourly"]["windy"] and view["hourly"]["points"][0]["wind"] == {"force": 3, "heading": 45}
+    html = _html(params, view)
+    for text in ("雨量", "紫外线", "12<small>mm</small>", ">3级<", "5级"):
+        assert text in html, text
+    # The tables carry the wind and the UV index, so their dials go.
+    assert html.count('class="mw-reading"') == 4 and "西南风 3 级" not in html
+
+    # Miles an hour and inches read as the same forces and as inches.
+    inches = build_view({**params, "units": "imperial"}, now)
+    assert inches["week"][0]["wind"]["force"] == 3 and inches["week"][1]["amount"] == "0.40" and inches["rain_unit"] == "in"
+
+    # Without the figures the rows go and the dials stay; a dry week has no amounts.
+    plain = _params(now)
+    bare = _html(plain, build_view(plain, now))
+    assert bare.count('class="mw-reading"') == 6 and "雨量" not in bare and "风力" not in bare
+    dry = {**params, "forecast": [dict(day, rain_amount=0.0) for day in params["forecast"]]}
+    assert build_view(dry, now)["week_rows"]["amount"] is False
+
+
+def test_the_picture_follows_the_weather_and_changes_with_the_day():
+    def picture(now, condition_id=None, **changes):
+        points = changes.pop("points", {})
+        params = {**_params(now, **changes), "condition_id": condition_id}
+        params["data_points"] = [dict(point, **points.get(point["label"], {})) for point in params["data_points"]]
+        return Path(build_view(params, now, art_dir=str(ART_DIR))["scene_image"]).stem
+
+    noon = LA.localize(datetime(2026, 10, 24, 12, 0))
+    night = LA.localize(datetime(2026, 10, 24, 22, 0))
+    next_day = noon + timedelta(days=1)
+    assert {picture(noon), picture(next_day)} == {"clear-day", "clear-day-2"}
+    assert {picture(noon, icon="10d"), picture(next_day, icon="10d")} == {"rain", "rain-2"}
+    assert picture(noon, icon="73d") == picture(next_day, icon="73d") == "snow"
+    # By day the air, then the heat, then the wind takes the picture; at night the night stays.
+    gale = {"Wind": {"measurement": 13.0}}
+    assert picture(noon, points=gale) == "windy"
+    assert picture(noon, points=gale, feels="36") == "hot"
+    assert picture(noon, points=gale, feels="36", aqi_level=3) == "smog"
+    assert picture(night, points=gale, aqi_level=3).startswith("clear-night")
+    assert picture(noon, points=gale, icon="11d") == "thunder"
+    # Smoke comes with the fog's icon, a squall too.
+    assert picture(noon, 711, icon="50d") == "smog" and picture(noon, 771, icon="50d") == "windy"
+    assert picture(noon, 741, icon="50d") == "fog"
+
+
+def test_openweather_gives_the_tables_the_same_figures():
+    now = LA.localize(datetime(2026, 12, 22, 14, 0))
+    data = _openweather(now, high=18, low=7, current=18)
+    for day in data["daily"]:
+        day.update(pop=0.45, rain=2.54, wind_speed=6.0, wind_deg=90, uvi=3.2)
+    for hour in data["hourly"]:
+        hour.update(wind_speed=2.0, wind_deg=180)
+    plugin = Weather({"id": "weather"})
+    day = build_view(plugin.parse_weather_data(data, {}, LA, "metric", "24h", 37.5), now)
+    assert day["week"][0]["chance"] == "45%" and day["week"][0]["amount"] == "2.5"
+    assert day["week"][0]["wind"] == {"force": 4, "heading": 270} and day["week"][0]["uv"]["value"] == "3"
+    assert day["hourly"]["points"][0]["wind"] == {"force": 2, "heading": 0}
+    # OpenWeather's rain is in millimetres whatever the units.
+    inches = build_view(plugin.parse_weather_data(data, {}, LA, "imperial", "24h", 37.5), now)
+    assert inches["week"][0]["amount"] == "0.10"
 
 
 def _openweather(now, *, high, low, current, condition=None):
@@ -326,7 +397,7 @@ def test_every_temperature_on_the_page_is_rounded_the_same_way():
 
     assert params["current_temperature"] == "19"
     assert (view["high"], view["low"]) == (19, -1)
-    assert (view["week"][0]["high"], view["week"][0]["low"]) == (19, -1)
+    assert (view["week"][1]["high"], view["week"][1]["low"]) == (19, -1)
     assert view["hourly"]["points"][0]["temperature"] == 19
 
     hours = [f"2026-12-22T{hour:02d}:00" for hour in range(24)]

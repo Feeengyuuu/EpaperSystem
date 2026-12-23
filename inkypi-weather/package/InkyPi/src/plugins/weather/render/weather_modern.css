@@ -15,8 +15,6 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden; }
 /* Scene ---------------------------------------------------------------------------- */
 .mw-scene { position: absolute; left: 0; top: 0; width: 296px; height: 480px; overflow: hidden; background: #1c4fa8; color: #fff; text-shadow: 0 1px 4px rgba(6, 20, 52, 0.6); }
 .mw-scene-art { position: absolute; left: 0; top: 0; width: 296px; height: 480px; object-fit: cover; }
-/* Snow is white down to the slope's foot: a dusk over it carries the times. */
-.mw-scene-snow::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 130px; background: linear-gradient(transparent, #123a6b 55%); }
 .mw-top { position: absolute; left: 20px; right: 16px; top: 16px; }
 .mw-place-mark { display: block; height: 26px; width: auto; }
 .mw-place { font-size: 21px; font-weight: 700; line-height: 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -39,14 +37,16 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden; }
 .mw-sky { position: absolute; left: 0; top: 0; width: 296px; height: 480px; }
 .mw-travelled { fill: none; stroke: #ffd24a; stroke-width: 3; }
 .mw-ahead { fill: none; stroke: #fff; stroke-width: 2.5; stroke-dasharray: 1 8; stroke-linecap: round; }
-.mw-sun-times { position: absolute; z-index: 1; left: 16px; right: 16px; bottom: 12px; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; line-height: 17px; text-align: center; white-space: nowrap; }
+.mw-sun-times { position: absolute; z-index: 1; left: 16px; right: 16px; bottom: 6px; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; line-height: 17px; text-align: center; white-space: nowrap; }
 .mw-sun-times b { display: block; font-size: 16px; line-height: 21px; }
 
 /* Data ----------------------------------------------------------------------------- */
-.mw-data { position: absolute; left: 296px; top: 0; width: 504px; height: 480px; }
-.mw h2 { margin: 0; font-size: 15px; font-weight: 700; line-height: 20px; display: flex; align-items: center; justify-content: space-between; }
+/* The sections share out what height the rows shown leave. */
+.mw-data { position: absolute; left: 296px; top: 0; width: 504px; height: 480px; padding: 12px 8px 13px 14px; display: flex; flex-direction: column; justify-content: space-between; }
+/* A table's name stands in its first column, over the rows' names. */
+.mw h2 { margin: 0; font-size: 15px; font-weight: 700; line-height: 19px; text-align: left; }
 
-.mw-advice { position: absolute; left: 16px; right: 8px; top: 13px; height: 46px; display: grid; grid-template-columns: 144px 160px 1fr; }
+.mw-advice { height: 46px; display: grid; grid-template-columns: 144px 160px 1fr; }
 .mw-tip { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .mw-tip img { width: 44px; height: 44px; flex: none; object-fit: contain; }
 .mw-tip-title { font-size: 18px; font-weight: 700; line-height: 25px; }
@@ -58,10 +58,10 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden; }
 .mw-nc-rain { fill: var(--blue); }
 .mw-nc-heavy { fill: var(--navy); }
 
-.mw-hours { position: absolute; left: 14px; top: 67px; width: 476px; }
-.mw-best { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.mw-hours { width: 480px; }
+.mw-best { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-bottom: -4px; font-size: 13px; font-weight: 700; line-height: 18px; }
 .mw-best::before { content: ""; width: 18px; height: 6px; border-radius: 3px; background: var(--green); }
-.mw-chart { width: 476px; height: 138px; display: block; margin-top: 2px; overflow: visible; }
+.mw-chart { width: 480px; display: block; overflow: visible; }
 .mw-warm { stop-color: var(--warm); }
 .mw-cool { stop-color: var(--blue); }
 .mw-curve { fill: none; stroke: url(#mw-warmth); stroke-width: 4; stroke-linecap: round; }
@@ -69,23 +69,34 @@ html, body { margin: 0 !important; padding: 0 !important; overflow: hidden; }
 .mw-point { fill: var(--bg); stroke: var(--ink); stroke-width: 2; }
 .mw-point-now { fill: var(--warm); }
 .mw-hour-temp { font-family: Jost, "Microsoft YaHei", sans-serif; font-size: 16px; font-weight: 600; text-anchor: middle; fill: var(--ink); paint-order: stroke; stroke: var(--bg); stroke-width: 3px; stroke-linejoin: round; }
-.mw-hour { font-size: 12px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
+.mw-hour, .mw-cell, .mw-row { font-size: 12px; font-weight: 700; text-anchor: middle; fill: var(--ink); }
+.mw-cell { font-size: 13px; }
+.mw-row { text-anchor: start; }
+.mw-title { font-size: 15px; font-weight: 700; fill: var(--ink); }
+.mw-arrow { fill: var(--ink); }
 .mw-daylight { fill: var(--gold); }
 .mw-night { fill: var(--navy); }
 .mw-best-hours { fill: var(--green); }
 
-.mw-week { position: absolute; left: 14px; top: 236px; width: 476px; }
-.mw-days { display: grid; grid-template-columns: repeat(7, 1fr); margin-top: 1px; }
-.mw-day { text-align: center; font-weight: 700; }
-.mw-day-name { font-size: 13px; line-height: 17px; }
-.mw-day img { display: block; width: 33px; height: 33px; margin: 0 auto; object-fit: contain; }
+/* A hairline above the days and above the readings. */
+.mw-week, .mw-readings { position: relative; }
+.mw-week::before, .mw-readings::before { content: ""; position: absolute; left: 0; right: 2px; top: -7px; height: 1px; background: var(--ink); }
+/* The columns stand under the hours' (FIRST_HOUR_X and LABEL_STEP in modern_view.py). */
+.mw-line { display: grid; grid-template-columns: 43.5px repeat(8, 52.96px); align-items: center; text-align: center; font-size: 13px; font-weight: 700; line-height: 16px; }
+.mw-line > b { font-size: 12px; text-align: left; }
+.mw-day-name { line-height: 17px; }
+.mw-days img { display: block; width: 30px; height: 30px; margin: 0 auto; object-fit: contain; }
+.mw-temps { align-items: start; margin-bottom: 2px; }
+.mw-temps > b { align-self: center; }
 .mw-day-range { font-family: Jost, "Microsoft YaHei", sans-serif; font-size: 15px; font-weight: 600; line-height: 16px; }
 .mw-day-range div { font-family: inherit; }
 .mw-day-range i { display: block; width: 8px; margin: 1px auto; border-radius: 4px; background: linear-gradient(var(--warm), var(--blue)); }
-.mw-day-rain { display: flex; align-items: center; justify-content: center; gap: 3px; height: 15px; margin-bottom: 1px; font-size: 12px; line-height: 15px; }
-.mw-day-rain svg { width: 8px; height: 10px; fill: var(--blue); }
+.mw-amount svg { width: 8px; height: 10px; margin-right: 2px; fill: var(--blue); vertical-align: -1px; }
+.mw-amount small { font-size: 10px; margin-left: 1px; }
+.mw-day-arrow { width: 14px; height: 14px; margin-right: 3px; vertical-align: -3px; }
+.mw-uv { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }
 
-.mw-readings { position: absolute; left: 16px; right: 6px; top: 389px; display: grid; grid-template-columns: repeat(3, 1fr); row-gap: 5px; }
+.mw-readings { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 8px; }
 .mw-reading { display: flex; align-items: center; gap: 8px; height: 39px; white-space: nowrap; }
 .mw-reading > svg { width: 36px; height: 36px; flex: none; fill: none; }
 .mw-figure { font-family: Jost, "Microsoft YaHei", sans-serif; font-size: 21px; font-weight: 600; line-height: 21px; }
