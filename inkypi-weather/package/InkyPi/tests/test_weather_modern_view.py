@@ -153,6 +153,7 @@ def test_every_scene_and_icon_is_installed_with_its_record():
     life |= {"umbrella", "umbrella-closed", "run", "laundry", "car", "outdoor", "home", "mask", "wind", "water", "sun-care"}
     files = {f"{name}.jpg" for name in scenes} | {f"sky/{name}.png" for name in skies} | {f"life/{name}.png" for name in life}
     files |= {f"{name}-2.jpg" for name in modern_view.PAIRED_PICTURES} | {f"{name}.jpg" for name in modern_view.DAY_PICTURES}
+    files |= {f"bands/{name}-{part}.png" for name in modern_view.BANDS for part in ("day", "night")}
     assert files == set(record)
     assert set(modern_view.SKY_ICONS) == set(modern_view.CONDITIONS)
     for name in files:
@@ -359,6 +360,18 @@ def test_the_picture_follows_the_weather_and_changes_with_the_day():
     # Smoke comes with the fog's icon, a squall too.
     assert picture(noon, 711, icon="50d") == "smog" and picture(noon, 771, icon="50d") == "windy"
     assert picture(noon, 741, icon="50d") == "fog"
+
+
+def test_each_band_of_the_right_side_lies_on_its_own_picture():
+    now = LA.localize(datetime(2026, 10, 24, 12, 50))
+    params = _params(now)
+    view = build_view(params, now, art_dir=str(ART_DIR))
+    html = _html(params, view)
+    for name in ("advice", "hours", "week", "readings"):
+        assert f"art/bands/{name}-day.png')" in html, name
+        assert view["bands"][name]["night"].endswith(f"art/bands/{name}-night.png")
+    # Without the art the bands stand on the plain page.
+    assert "background-image" not in _html(params, build_view(params, now))
 
 
 def test_openweather_gives_the_tables_the_same_figures():

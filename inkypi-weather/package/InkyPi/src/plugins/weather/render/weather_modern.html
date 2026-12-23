@@ -45,9 +45,11 @@
       {% endif %}
     </section>
 
+    {# The right side's four bands, each on its own quiet picture so that they read apart. #}
+    {% macro band(name) %}{% set picture = v.bands[name][theme.mode|default('day')] %}{% if picture %} style="background-image: url('{{ picture }}')"{% endif %}{% endmacro %}
     <main class="mw-data">
       {# What to wear, whether to carry an umbrella, what the day suits. #}
-      <section class="mw-advice">
+      <section class="mw-zone mw-advice"{{ band("advice") }}>
         {% for item in v.advice %}
         <div class="mw-tip">
           {% if item.image %}<img src="{{ item.image }}" alt="">{% endif %}
@@ -57,7 +59,7 @@
         {% endfor %}
       </section>
 
-      <section class="mw-hours">
+      <section class="mw-zone mw-hours"{{ band("hours") }}>
         {% if v.best %}<div class="mw-best">{{ v.best.day }}{{ v.best.start }}–{{ v.best.end }} 最舒服</div>{% endif %}
         {% if v.hourly.points %}
         {# The wind's row goes without its figures. #}
@@ -85,7 +87,7 @@
 
       {# Today and the week after it, a column a day under the hours' columns. #}
       {% if v.week %}
-      <section class="mw-week">
+      <section class="mw-zone mw-week"{{ band("week") }}>
         <div class="mw-line mw-days"><h2>未来<br>{{ v.week|length }} 天</h2>{% for day in v.week %}<div><div class="mw-day-name">{{ day.name }}</div><img src="{{ day.icon }}" alt=""></div>{% endfor %}</div>
         <div class="mw-line mw-temps"><b>气温</b>{% for day in v.week %}<div class="mw-day-range" style="padding-top: {{ day.bar_top }}px"><div>{{ day.high }}{{ deg }}</div><i style="height: {{ day.bar_height }}px"></i><div>{{ day.low }}{{ deg }}</div></div>{% endfor %}</div>
         {% if v.week_rows.chance %}<div class="mw-line"><b>降雨</b>{% for day in v.week %}<div>{{ day.chance }}</div>{% endfor %}</div>{% endif %}
@@ -97,7 +99,7 @@
 
       {# The readings: each a small dial that shows it, its figure and what it means. The wind and the
          UV index stand here only while the tables lack them. #}
-      <section class="mw-readings">
+      <section class="mw-zone mw-readings"{{ band("readings") }}>
         {% if v.wind and not v.hourly.windy %}<div class="mw-reading">
           <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17.5" class="mw-dial"/><path d="M20 2.500v5M20 32.500v5M2.5 20h5M32.5 20h5" class="mw-ticks"/><path d="M20 7l7.5 22L20 24.5 12.5 29z" transform="rotate({{ v.wind.heading }} 20 20)" fill="#d8324a"/></svg>
           <div><div class="mw-figure">{{ v.wind.speed }}<small>{{ v.wind.unit }}</small></div><div class="mw-means">{{ v.wind.name }}{% if v.wind.gust %} 阵风 {{ v.wind.gust }}{% endif %}</div></div>

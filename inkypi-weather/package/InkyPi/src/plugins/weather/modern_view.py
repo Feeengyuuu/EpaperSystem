@@ -29,6 +29,8 @@ SCENES_WITH_NIGHT = {"clear", "cloudy"}
 # wind and bad air have their own.
 PAIRED_PICTURES = {"clear-day", "clear-night", "cloudy-day", "rain"}
 DAY_PICTURES = {"smog", "hot", "windy"}
+# The right side's bands from the top, each on its own quiet picture (art/bands/<name>-<day|night>.png).
+BANDS = ("advice", "hours", "week", "readings")
 # Each condition's icon (art/sky/<name>.png, one generated set), and the ones drawn for the night.
 SKY_ICONS = {
     "01": "clear", "02": "partly-cloudy", "022": "mostly-clear", "03": "partly-cloudy", "04": "overcast",
@@ -141,6 +143,8 @@ def build_view(params, now, *, art_dir=None):
         point["icon"] = _sky_icon(art_dir, point["icon"], point["night"])
     for day in view["week"]:
         day["icon"] = _sky_icon(art_dir, day["icon"], False)
+    view["bands"] = {name: {part: _art_path(art_dir, "bands", f"{name}-{part}.png") for part in ("day", "night")}
+                     for name in BANDS}
     view["place_mark"] = _place_mark(art_dir, params.get("title"))
     return view
 
