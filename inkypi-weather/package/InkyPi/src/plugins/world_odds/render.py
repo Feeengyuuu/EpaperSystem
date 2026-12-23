@@ -40,6 +40,8 @@ LEFT, LEAD_RIGHT = 12, 500
 LEAD_GROUND = (0, 54, 510, 290)
 TILE_COLUMNS, TILE_ROWS = ((0, 255), (256, 510)), ((291, 384), (385, 480))
 MOVERS_LEFT, MOVER_TOP = 511, 92
+# The race in the header stands on its rule, clear of the words on either side.
+RACE_HEIGHT, RACE_FOOT, RACE_GAP = 50, 52, 12
 PLOT = (14, 146, 318, 268)
 FACTS_Y = 124
 TABLE_LEFT = 330
@@ -368,16 +370,26 @@ def _reading_note(payload, now):
     return "概率 = 预测市场的成交价"
 
 
+def _header_race(canvas, left, right):
+    """The world's runners racing to the fortune teller, midway between ``left`` and ``right``."""
+    race = subjects.art("header", "world_odds/assets/header_race")
+    if race is None:
+        return
+    race = subjects.contained(race, right - left - 2 * RACE_GAP, RACE_HEIGHT)
+    canvas.image.paste(race, (round((left + right - race.width) / 2), RACE_FOOT - race.height), race)
+
+
 def render_page(dimensions, payload, settings, now, images):
     now = sources.local_now(now)
     canvas = LedgerCanvas(is_night(settings), family=(settings or {}).get("fontFamily"),
                           palette=ON_PICTURES[is_night(settings)])
     placed = paste_local_wordmark(canvas.image, marks.ASSETS / "title_wordmark.png", (12, 4, 236, 50), align="left")
     x = placed[2] if placed else 14 + canvas.write(14, 26, "世界赔率榜", 28)
-    canvas.put(load_source_logo(marks.ASSETS / "logos" / "polymarket.png", 18, canvas.color("ink") if canvas.night else None),
-               x + 18, 27)
-    canvas.write(788, 19, f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, FIGURE, align="right")
-    canvas.write(788, 40, _reading_note(payload, now), 11, PLAIN, "muted", "right")
+    x += 18 + canvas.put(load_source_logo(marks.ASSETS / "logos" / "polymarket.png", 18, canvas.color("ink") if canvas.night else None),
+                         x + 18, 27)
+    words = max(canvas.write(788, 19, f"{now:%m.%d} 周{WEEKDAYS[now.weekday()]} {now:%H:%M}", 16, FIGURE, align="right"),
+                canvas.write(788, 40, _reading_note(payload, now), 11, PLAIN, "muted", "right"))
+    _header_race(canvas, x, 788 - words)
     canvas.across(12, 788, 52, "ink", 2)
     _lead(canvas, payload, images, now)
     _tiles(canvas, payload, images)
