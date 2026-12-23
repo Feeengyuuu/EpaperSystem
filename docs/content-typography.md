@@ -41,7 +41,7 @@ matched to the old UI face using `8H`; nominal font size alone is misleading.
 | `ai_papers` | Restored the existing Microsoft YaHei regular/bold chain through `PageCanvas` at the owner's request | Original English, Chinese translation, abstract, figures, image ranks and explicit nondefault `fontFamily` |
 | `tech_play` | Restored the existing Microsoft YaHei chain through `PageCanvas` at the owner's request; body and small labels retain bold | Service state, game/paper blocks, image ranks and explicit nondefault `fontFamily` |
 | `telegram_digest` | News pair at the existing `_font` boundary | Curation, source/age fields, lead/list wrapping and picture placement |
-| `bambu_monitor` | News labels plus instrument face for large readings | Status semantics, fitted percentage, job filename, camera and AMS cards |
+| `bambu_monitor` | News labels plus instrument face for large readings | Edge-to-edge camera with a progress bar at its foot, state or percentage headline, faults in Bambu Lab's words, filament rings |
 | `vehicle_status` | News labels plus instrument face for large readings | Vehicle art, existing model badge, battery/range geometry and units |
 | `steam_charts` | Steam pair in native overview/fallback; equivalent local faces in HTML | Installed Motiva priority, original logos, game data, tables and old UI fallback |
 

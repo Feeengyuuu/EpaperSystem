@@ -1,185 +1,37 @@
 {
- "generator": "Creative Claw image/gpt-image-2.5-sunburst (1024x1024, transparent)",
- "job_id": "c2da91ae-f71c-4b31-ab4d-8dddabe69899",
- "prompt": "16 matching vintage-comic print icons, thick black outlines, flat fills in the page's cinnabar/orange/gold/malachite/cobalt/cream, transparent, 4x4 grid",
- "processing": "cut into 4x4 cells, alpha below 24 cleared, cropped to the alpha box, scaled to 96 px max",
- "source_sha256": "a8efd6772b808a2ec58dd400a7280339221fefedf66edf27dc293f768be8723d",
+ "source": "Material Design Icons 7.4.47 (https://pictogrammers.com), from https://cdn.jsdelivr.net/npm/@mdi/svg@7.4.47/svg/",
+ "licence": "Apache-2.0, MDI-LICENSE.txt",
+ "rendered": "PyMuPDF, white on transparent, 96 px",
  "icons": {
-  "remaining": {
-   "cell": [
-    0,
-    0
-   ],
-   "size": [
-    69,
-    96
-   ],
-   "sha256": "ce07444d5aa2186a016c779b1e012350c28e9c463e81de96c8196416c3b4ed74"
-  },
-  "finish": {
-   "cell": [
-    0,
-    1
-   ],
-   "size": [
-    87,
-    96
-   ],
-   "sha256": "8744e469f4131dec1a9d5f5432ecfe6750d783eab6a6a11c4d760645bc175c40"
-  },
-  "job": {
-   "cell": [
-    0,
-    2
-   ],
-   "size": [
-    96,
-    83
-   ],
-   "sha256": "6d9c26ebd4d22aec0261a0d3facaf0489484b972da3669fcaccbcad7df3523c4"
-  },
-  "layers": {
-   "cell": [
-    0,
-    3
-   ],
-   "size": [
-    96,
-    96
-   ],
-   "sha256": "f5fa48715a046e578c33b3f9ecdfe1fc873c8a08a25b3222000407a4301d6881"
-  },
   "nozzle": {
-   "cell": [
-    1,
-    0
-   ],
-   "size": [
-    60,
-    96
-   ],
-   "sha256": "e1bd09f5013aa723da4900edca44f366c95ff367f6949dbfa716222fe9c02ff8"
+   "mdi": "printer-3d-nozzle",
+   "svg_sha256": "c8271bc24d455b23e6050f10f291c71c55fc8604f0c1180e9ecb016792fe2159",
+   "sha256": "d7151e6d8345b752d857289ba019e8f43950970bb2a132ea982e7bff08c98f25"
   },
   "bed": {
-   "cell": [
-    1,
-    1
-   ],
-   "size": [
-    96,
-    75
-   ],
-   "sha256": "b77c076053b3902fda4e1bc4676958089861ece500271378b967825ee96ac98e"
-  },
-  "speed": {
-   "cell": [
-    1,
-    2
-   ],
-   "size": [
-    96,
-    69
-   ],
-   "sha256": "5e7202341704b2bc0720dc9ea0a8278b15b550e4e9b1007d0012713171d60e7b"
+   "mdi": "radiator",
+   "svg_sha256": "44a1c1ad19cadcedc53e9bd5fbd1b95f3eb044fd554b4aca77680c09c84d1c0a",
+   "sha256": "3c340b71fa29a0ad4d18be7da02b9be4e2cb6949c90b1bc7dd3bbbb74809d84b"
   },
   "fan": {
-   "cell": [
-    1,
-    3
-   ],
-   "size": [
-    96,
-    95
-   ],
-   "sha256": "5e2e21b329b2c6560c2082326591bfdc8f65705a67855da3332760b236f7ab8d"
+   "mdi": "fan",
+   "svg_sha256": "0356e7d7a0d494c501ace8c124f740953d37a79e35af20e7c15c6498726b676c",
+   "sha256": "d68488109df74511cd4a90b370d2ff63126d6df82073014e1794f7c37e6b2e05"
   },
-  "ams": {
-   "cell": [
-    2,
-    0
-   ],
-   "size": [
-    92,
-    96
-   ],
-   "sha256": "6d22a79dd701481e6e4db9704dc059a663633b4c433bbad1f11214fcdefc3aec"
+  "speed": {
+   "mdi": "speedometer",
+   "svg_sha256": "2afe54cae9e3ba852159123aff252e0631953dd6fa3611d0763ef17762d57d44",
+   "sha256": "3f186e5c4fb0351c8ae24dd26ab324e57da81b730d668c37ae84789f95248774"
   },
-  "stage": {
-   "cell": [
-    2,
-    1
-   ],
-   "size": [
-    96,
-    96
-   ],
-   "sha256": "084284433583c633a9d4ad5aa40454c2a6aa90dd76ec97cbfb1c0393a59f22c8"
+  "alert": {
+   "mdi": "alert-circle",
+   "svg_sha256": "456be22991b64ff41c532a36fbe6d705364676430120f2c9ca1af4642cad8dad",
+   "sha256": "8461aa146715084c7e0afeb84a8cddd922f65e8c74e2dd879577b6e4776af140"
   },
-  "camera": {
-   "cell": [
-    2,
-    2
-   ],
-   "size": [
-    96,
-    69
-   ],
-   "sha256": "56d3596178881de15036ebd6e33c56333b918fdf944a5111c499eb3dca1af7f3"
-  },
-  "error": {
-   "cell": [
-    2,
-    3
-   ],
-   "size": [
-    96,
-    84
-   ],
-   "sha256": "83d37bac8f307d388f7d3c57fa722ac4348be0eb42d397d02aa4aa03b8c88b83"
-  },
-  "idle": {
-   "cell": [
-    3,
-    0
-   ],
-   "size": [
-    96,
-    96
-   ],
-   "sha256": "ed539c8aea305c0b65a95f798a9f7b4e35f8e9db4ce5b3dde2a45cc685512f37"
-  },
-  "heating": {
-   "cell": [
-    3,
-    1
-   ],
-   "size": [
-    49,
-    96
-   ],
-   "sha256": "771ab47a4be7e30a9c0f62040023e2af248c0676540b29d066dc794fb32f61b8"
-  },
-  "leveling": {
-   "cell": [
-    3,
-    2
-   ],
-   "size": [
-    96,
-    33
-   ],
-   "sha256": "eb5fcd0a1309886cdc9122bf93ec7d3c6aba1807d2470baa1a69c65d6afd60aa"
-  },
-  "paused": {
-   "cell": [
-    3,
-    3
-   ],
-   "size": [
-    96,
-    96
-   ],
-   "sha256": "41975fcec7d3aabca7434c6ffaa8243b25024567601a46e6d8ca2958549bbbe1"
+  "no_camera": {
+   "mdi": "video-off",
+   "svg_sha256": "71bdf53ce53647e086ef8b0021c0dc424b9b997ad81bbd514be3022c2c17e75d",
+   "sha256": "741254e29267c1e97f66b16e7d95b04471108ffe424e9ee9f486255a0f416bfc"
   }
  }
 }
