@@ -8,7 +8,7 @@ from PIL import Image
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1] / "src"), str(Path(__file__).resolve().parents[1])]
 
-from plugins.apod import apod_page, sky_watch  # noqa: E402
+from plugins.apod import apod_page, sky_watch, weather_column  # noqa: E402
 from plugins.sports_dashboard import hockey  # noqa: E402
 from plugins.tech_pulse import openrouter  # noqa: E402
 
@@ -25,8 +25,8 @@ def test_neos_are_nearest_first_with_lunar_distances_and_sizes():
     assert [neo["name"] for neo in neos["objects"]] == ["2026 UE2", "2025 UK9"]
     assert round(neos["objects"][0]["lunar"], 2) == 0.32
     assert 3 < neos["objects"][0]["size_m"] < 7
-    name, detail = apod_page.neo_copy(neos["objects"][0])
-    assert name == "2026 UE2" and detail.startswith("0.32 LD  10/28 18:26")
+    name, detail = weather_column.asteroid_copy(neos["objects"][0], weather_column.local(NOW))
+    assert name == "小行星 2026 UE2" and detail.startswith("0.3 倍月球距离  今天 18:26  约 ")
 
 
 def test_tonights_planet_is_its_highest_dark_hour():
@@ -59,9 +59,9 @@ def test_apod_page_draws_the_sky_watch_and_tonights_planets():
     without = apod_page.render_apod_page(**args)
 
     assert with_sky.size == (800, 480)
-    region = apod_page.NEO_RECT
+    region = (weather_column.LEFT, 330, 800, 460)
     assert with_sky.crop(region).tobytes() != without.crop(region).tobytes()
-    assert apod_page.planets_copy(sky) == "今夜可见 木星 东南 06时"
+    assert weather_column.tonight_planets(sky) == [("木星", "东南 6时")]
 
 
 def test_openrouter_keeps_the_newest_distinct_models_and_counts_the_week():

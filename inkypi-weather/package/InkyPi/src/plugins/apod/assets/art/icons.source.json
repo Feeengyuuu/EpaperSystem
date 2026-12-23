@@ -1,0 +1,92 @@
+{
+  "generator": "image/gpt-image-2.6-sunburst (Creative Claw)",
+  "generated": "2026-12-23",
+  "use": "the NASA page's space-weather column",
+  "processing": "trimmed to alpha above 24, centred in 128 x 128 (tools/build_topic_icons.py)",
+  "assets": {
+    "calm.png": {
+      "source": "icons-space.png",
+      "cell": 0,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "3e18bd7a8c282b596570ec0b115c534dcacfa6f37ba4f73d437a53526dd3d66d"
+    },
+    "aurora.png": {
+      "source": "icons-space.png",
+      "cell": 1,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "f77eeb8ad2acf731c7ded48d6a5b5cf0c31461f1123141b23841805288915bc7"
+    },
+    "storm.png": {
+      "source": "icons-space.png",
+      "cell": 2,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "6847fdded68bcd6d2075584f119a1813ef42195ec53ed8831df628435e8631da"
+    },
+    "wind.png": {
+      "source": "icons-space.png",
+      "cell": 3,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "21e3d5a9ff689d93a13ba73179ddfb3cc735a38c7878b7f3a59226c3107773d5"
+    },
+    "field.png": {
+      "source": "icons-space.png",
+      "cell": 4,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "d7e197b7e6af696b7d46c0e0edfed59f5daeccf50ca1f7cd3fccd201a2b6f587"
+    },
+    "flare.png": {
+      "source": "icons-space.png",
+      "cell": 5,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "0278a880a5c273469b08b410eb45439c76cd0e09444df06024063f8b74ffe58b"
+    },
+    "radio.png": {
+      "source": "icons-space.png",
+      "cell": 6,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "5834e20f6680f54a768f994265c6697ae5b7c292e57987761e4ec04571ef8707"
+    },
+    "satellite.png": {
+      "source": "icons-space.png",
+      "cell": 7,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "25762b6e09afae06cb3386ff97e216e315523d5700f67c34974f31ee52c1b4c4"
+    },
+    "asteroid.png": {
+      "source": "icons-space.png",
+      "cell": 8,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "e41cd8eeeb7456d83fbc317c95524897fec11df194766c02db74da8d3fe82fad"
+    },
+    "telescope.png": {
+      "source": "icons-space.png",
+      "cell": 9,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "c1e27995cd77d3ef113bc7d490b8b3063d1a76cfde434502c63b7d8c806d49c6"
+    },
+    "warning.png": {
+      "source": "icons-space.png",
+      "cell": 10,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "40164e6d93c312060f6971c6b11ac222496a8cc5e383883878c4a0a4757f57b0"
+    },
+    "moon.png": {
+      "source": "icons-space.png",
+      "cell": 11,
+      "job_id": "ea4ec149-96db-4e6f-90fd-d4debb3e808d",
+      "source_sha256": "47328367a3590f0914ab6f4d28fa2780c74b4f3ea625f2afc4b61041102017b7",
+      "sha256": "fcb744c0f884b995a4bdfa1af8b6fbd3013617dacf1827d0a4551dc4ab615232"
+    }
+  }
+}

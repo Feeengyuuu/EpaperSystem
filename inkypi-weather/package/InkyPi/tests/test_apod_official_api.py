@@ -267,15 +267,9 @@ def test_a_video_day_with_a_still_frame_is_shown_by_that_still():
 
 
 def test_the_page_marks_a_video_still_in_its_kicker():
-    from PIL import Image, ImageDraw
-
     from plugins.apod import apod_page
 
     record, _ = _fetch(_payload(media_type="video", hdurl=(
         "https://assets.science.nasa.gov/dynamicimage/assets/science/cds/apod/apod/2026/october/occultation.jpeg")))
-    draw = apod_page.MixedDraw(ImageDraw.Draw(Image.new("RGB", (1, 1))))
-    layout = apod_page._layout_caption(
-        draw=draw, title_en=record.title_en, title_zh="木卫三与木卫一的互掩", translation_unavailable=False,
-        copyright=record.copyright, apod_date=record.date,
-        warning=record.warning or (apod_page.VIDEO_STILL_KICKER if record.video_still else None))
-    assert layout.kicker_copy == apod_page.VIDEO_STILL_KICKER
+    caption = apod_page.measure_apod_page(apod=record, title_zh="木卫三与木卫一的互掩", translation_unavailable=False).caption
+    assert caption.copy("kicker") == ("NASA 每日天文视频的截帧 | 2026年9月30日",)

@@ -22,6 +22,7 @@ from plugins.apod.apod_page import (
 )
 from plugins.apod import nasa_recent, sky_watch
 from plugins.apod.apod_payload import normalize_official_payload
+from plugins.apod.picture_notes import picture_notes
 from plugins.base_plugin.source_book import Source, SourceBook
 from plugins.apod.space_weather import (
     SpaceWeatherRepository, refresh_space_weather, require_current_core,
@@ -182,6 +183,9 @@ class ApodRecord:
     # Not an APOD at all: a new picture from NASA's image library standing in for a day whose
     # APOD is not there to show. Its date is the picture's own.
     stand_in: bool = False
+    # What the picture shows, in a sentence or two of Chinese (picture_notes). It lives in that
+    # module's own cache, not in the saved state.
+    summary_zh: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1523,6 +1527,15 @@ def _read_translation_cache(
     return translated
 
 
+def _anthropic_key(device_config: Any) -> str:
+    try:
+        return str(device_config.load_env_key("ANTHROPIC_API_KEY") or "").strip()
+    except _ABORT_EXCEPTIONS:
+        raise
+    except Exception:
+        return ""
+
+
 def _translation_content(response: Any) -> str:
     raw = response.data
     if not isinstance(raw, Mapping):
@@ -2273,18 +2286,19 @@ class Apod(BasePlugin):
 
     def _prepare_record(self, record, *, paths, device_config, context):
         _task_checkpoint(context)
-        cached = _read_translation_cache(
-            paths=paths,
-            apod_date=record.date,
-            title=record.title_en,
-        )
-        title_zh, unavailable = (cached, False) if cached is not None else _translate_title(
-            title=record.title_en,
-            apod_date=record.date,
-            paths=paths,
-            device_config=device_config,
-            context=context,
-        )
+        notes = picture_notes(paths.cache, record, _anthropic_key(device_config), context)
+        if notes is not None:
+            title_zh, unavailable = notes.title, False
+            cached = notes.title if notes.cached else None
+        else:
+            cached = _read_translation_cache(paths=paths, apod_date=record.date, title=record.title_en)
+            title_zh, unavailable = (cached, False) if cached is not None else _translate_title(
+                title=record.title_en,
+                apod_date=record.date,
+                paths=paths,
+                device_config=device_config,
+                context=context,
+            )
         translation_state = (
             "unavailable"
             if unavailable
@@ -2294,6 +2308,7 @@ class Apod(BasePlugin):
             record,
             title_zh=title_zh,
             translation_state=translation_state,
+            summary_zh=notes.summary if notes is not None else None,
         )
         _task_checkpoint(context)
         try:
@@ -2316,7 +2331,7 @@ class Apod(BasePlugin):
             logger.info("APOD caption fallback translation=%s translation_retained=%s", translation_state, retained)
             unavailable = True
             prepared = replace(
-                record,
+                prepared,
                 title_zh=None,
                 translation_state="unavailable",
             )
