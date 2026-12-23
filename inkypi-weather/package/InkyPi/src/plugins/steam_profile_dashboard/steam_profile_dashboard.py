@@ -36,8 +36,9 @@ STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
 STEAM_COMMUNITY_PROFILE_URL = "https://steamcommunity.com/profiles/{steam_id}/"
 DEFAULT_STEAM_ID = "76561198176386838"
 STEAM_NAME_DISPLAY_VERSION = "zh-store-full-single-fetch-v1"
-STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-title-on-hero-v56"
+STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-larger-avatar-v57"
 STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES = (
+    "midnight-console-title-on-hero-v56",
     "midnight-console-listed-game-art-v55",
     "midnight-console-profile-banner-v54",
     "midnight-console-hero-foot-v53",

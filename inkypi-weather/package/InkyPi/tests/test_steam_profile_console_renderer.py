@@ -13,8 +13,8 @@ from plugins.steam_profile_dashboard import avatar_frame, console_renderer
 from plugins.steam_profile_dashboard.avatar_frame import AVATAR_SIZE, load_avatar_frame
 from plugins.steam_profile_dashboard.console_renderer import (
     _Console,
-    AVATAR_ORIGIN,
-    AVATAR_TILE,
+    AVATAR_ROOM,
+    AVATAR_SIDES,
     AWAY,
     DEFAULT_PALETTE,
     FRIEND_COLUMN,
@@ -22,9 +22,11 @@ from plugins.steam_profile_dashboard.console_renderer import (
     GREEN,
     HOURS_ART,
     HOURS_COLUMN,
+    EMBLEM_ORIGIN,
     MEDALS,
     STEAM_ONLINE,
     WHITE,
+    avatar_place,
     render_console,
 )
 from plugins.steam_profile_dashboard.steam_profile_dashboard import SteamProfileDashboard
@@ -287,26 +289,15 @@ def test_level_zero_is_a_level_and_the_last_tier_has_no_next(plugin, data, drawn
     assert "9000" in words(drawn) and not any(value.startswith("距") for value in words(drawn))
 
 
-def test_persona_name_is_outlined_white_on_a_stroke_in_the_pages_hue(plugin, data, drawn, monkeypatch):
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-    image = render_console(plugin, data, (800, 480))
-    x, y, right, bottom = console_renderer.NAME_STROKE_BOX
+def test_the_persona_name_is_plain_white_type(plugin, data, drawn):
+    render_console(plugin, data, (800, 480))
     name, = [line for line in drawn if line.value == "AshenOne"]
-    assert x < name.box[0] and name.box[2] < right and y < name.box[1] and name.box[3] <= bottom
-    assert name.fill == WHITE and name.outline
-    vivid = [colorsys.rgb_to_hsv(*(channel / 255 for channel in image.getpixel((px, py))))
-             for px in range(x, name.box[2], 2) for py in range(y, bottom, 2)]
-    vivid = [round(h, 2) for h, s, v in vivid if s >= 0.5 and v >= 0.6]
-    assert len(vivid) > 200
-    assert abs(Counter(vivid).most_common(1)[0][0] - hue(DEFAULT_PALETTE["paint"])) < 0.05
-
-
-def test_the_game_picks_the_stroke_shape(plugin, data, monkeypatch):
-    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
-    box = console_renderer.NAME_STROKE_BOX
-    first, other = (render_console(plugin, dict(data, profile=dict(data["profile"], gameid=appid)), (800, 480))
-                    for appid in ("108600", "108601"))
-    assert ImageChops.difference(first.crop(box), other.crop(box)).getbbox() is not None
+    assert name.fill == WHITE and not name.outline and name.size >= 33
+    assert name.box[0] >= AVATAR_ROOM[0] and name.box[2] <= EMBLEM_ORIGIN[0]
+    # The banner behind it is the page's own: only the type's shades of grey stand there.
+    before = Counter(render_console(plugin, dict(data, profile=dict(data["profile"], personaname="I")), (800, 480)).crop(
+        (name.box[0] + 20, *name.box[1:])).tobytes()[::3])
+    assert len(before) == 1
 
 
 def test_the_profile_background_stands_behind_the_banner_only(plugin, data, monkeypatch):
@@ -331,22 +322,44 @@ def test_the_profile_background_stands_behind_the_banner_only(plugin, data, monk
     assert ImageChops.difference(image.crop(below), plain.crop(below)).getbbox() is None
 
 
-def test_the_avatar_frame_is_whole_and_nothing_covers_it(plugin, data, monkeypatch):
-    frame = load_avatar_frame("90")
+def _avatar_tile(plugin, data, monkeypatch, frame):
+    """The page, and the avatar's tile with the corner it was put at."""
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: frame)
     tiles = []
     original = _Console.paste
-    monkeypatch.setattr(_Console, "paste", lambda self, tile, xy: (
-        tiles.append(tile) if xy == AVATAR_ORIGIN else None, original(self, tile, xy)))
+    monkeypatch.setattr(_Console, "paste", lambda self, tile, xy: (tiles.append((tile, xy)), original(self, tile, xy)))
+    plugin.asset_calls.clear()
     image = render_console(plugin, data, (800, 480))
+    monkeypatch.setattr(_Console, "paste", original)
+    return image, *tiles[0]
 
-    assert next(call for call in plugin.asset_calls if call[0] == "avatar") == ("avatar", "", AVATAR_SIZE)
-    tile, = tiles
-    assert tile.size == (AVATAR_TILE, AVATAR_TILE)
-    solid = [(x, y) for x in range(AVATAR_TILE) for y in range(AVATAR_TILE) if tile.getpixel((x, y))[3] == 255]
+
+def test_the_avatar_is_large_and_nothing_covers_its_frame(plugin, data, monkeypatch):
+    image, tile, (left, top) = _avatar_tile(plugin, data, monkeypatch, load_avatar_frame("90"))
+    side = next(call for call in plugin.asset_calls if call[0] == "avatar")[2]
+    assert AVATAR_SIDES[0] <= side <= AVATAR_SIDES[1]
+    solid = [(x, y) for x in range(tile.width) for y in range(tile.height) if tile.getpixel((x, y))[3] == 255]
     assert len(solid) > 5000
-    assert all(image.getpixel((AVATAR_ORIGIN[0] + x, AVATAR_ORIGIN[1] + y)) == tile.getpixel((x, y))[:3]
-               for x, y in solid)
+    assert all(image.getpixel((left + x, top + y)) == tile.getpixel((x, y))[:3] for x, y in solid)
+
+
+def test_every_frame_keeps_to_the_banner_and_off_the_name():
+    for frame_id, _title in avatar_frame.frame_catalog():
+        frame = load_avatar_frame(frame_id)
+        side, (x, y) = avatar_place(frame)
+        scale = side / AVATAR_SIZE
+        ink = frame.image.getchannel("A").point(lambda alpha: 255 if alpha > 40 else 0).getbbox()
+        assert AVATAR_SIDES[0] <= side <= AVATAR_SIDES[1], frame_id
+        assert x + ink[2] * scale <= AVATAR_ROOM[0] + 1, frame_id
+        # What the opening shows of the photo is on the screen whole, and an edge the art is cut at is never seen.
+        left, top, _right, bottom = ((16 + edge) * scale for edge in frame.mask.point(lambda alpha: 255 if alpha > 40 else 0).getbbox())
+        assert x + left >= -1 and y + top >= -1 and y + bottom <= AVATAR_ROOM[1] + 1, frame_id
+        assert (ink[0] > 0 or x <= 0) and (ink[1] > 0 or y <= 0), frame_id
+
+
+def test_without_a_frame_the_photo_fills_the_banners_corner(plugin, data, monkeypatch):
+    image, tile, corner = _avatar_tile(plugin, data, monkeypatch, None)
+    assert corner == (0, 0) and tile.size == (186, 186) and image.getpixel((185, 185)) == FACE
 
 
 def test_consecutive_renders_change_the_avatar_frame(plugin, data, monkeypatch):
@@ -367,7 +380,7 @@ def test_consecutive_renders_change_the_avatar_frame(plugin, data, monkeypatch):
 def test_the_avatar_stands_alone_when_no_frame_loads(plugin, data, monkeypatch):
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: None)
     image = render_console(plugin, data, (800, 480))
-    assert image.getpixel((AVATAR_ORIGIN[0] + 75, AVATAR_ORIGIN[1] + 75)) == FACE
+    assert image.getpixel((75, 75)) == FACE
 
 
 # --- the page's colours ----------------------------------------------------------------------
@@ -378,7 +391,7 @@ def test_game_palette_takes_the_hue_of_the_art_and_skips_grey_art():
     assert console_renderer.game_palette(None) is None
     for colour in ((200, 40, 30), (40, 150, 140)):
         palette = console_renderer.game_palette(Image.new("RGB", (96, 54), colour))
-        for role in ("surface", "line", "accent", "paint"):
+        for role in ("surface", "line", "accent"):
             assert abs(hue(palette[role]) - hue(colour)) < 0.03, role
         # A dark page under light accents, so white text still reads.
         assert max(palette["canvas"]) < 20 and max(palette["surface"]) < 60
@@ -703,11 +716,11 @@ def test_style_version_moves_on_while_previous_cache_stays_compatible():
         STEAM_DASHBOARD_STYLE_VERSION,
     )
 
-    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-title-on-hero-v56"
+    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-larger-avatar-v57"
     # The device redraws from what the released version saved until its next refresh.
     assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:3] == (
-        "midnight-console-listed-game-art-v55", "midnight-console-profile-banner-v54",
-        "midnight-console-hero-foot-v53")
+        "midnight-console-title-on-hero-v56", "midnight-console-listed-game-art-v55",
+        "midnight-console-profile-banner-v54")
     assert STEAM_DASHBOARD_STYLE_VERSION not in STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES
 
 

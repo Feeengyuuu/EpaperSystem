@@ -20,7 +20,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 from plugins.steam_profile_dashboard.avatar_frame import AVATAR_BOX, AVATAR_SIZE, OVERLAY_SIZE
 from plugins.steam_profile_dashboard.friend_avatars import MOSAIC_PORTRAITS, load_mosaic_avatars
 from plugins.steam_profile_dashboard.rank_ladder import TIERS, rank_border, rank_for
-from plugins.steam_profile_dashboard.sidebar_assets import STROKE_COUNT, name_stroke, sidebar_asset
+from plugins.steam_profile_dashboard.sidebar_assets import sidebar_asset
 
 
 SIZE = (800, 480)
@@ -40,13 +40,13 @@ PLAIN = (222, 214, 206)
 BANNER_BOX = (0, 0, 800, 186)
 BANNER_STRENGTH = 0.42
 BANNER_LIGHT = 40
-# The avatar and its frame are one tile (avatar_frame's overlay canvas) drawn this size here. A
-# heavy frame runs off the tile's top and left, so those edges are the screen's own.
-AVATAR_ORIGIN = (0, 0)
-AVATAR_TILE = 184
-# The hand-painted swipe under the name runs from here, past the name's end, to the emblem at most.
-NAME_STROKE_BOX = (186, 14, 520, 62)
-NAME_X, NAME_RIGHT = 200, 504
+# The avatar with its frame fills this much of the banner; the photo's own side stays in this range,
+# so a heavy frame does not shrink it and a slight one does not outgrow the photo.
+AVATAR_ROOM = (204, 186)
+AVATAR_SIDES = (150, 172)
+NAME_X, NAME_RIGHT, NAME_Y = 212, 520, 37
+# From one of the six figures to the next.
+FIGURE_PITCH = 105
 EMBLEM_ORIGIN, EMBLEM_SIZE = (526, 2), 142
 RANK_X, RANK_RIGHT = 676, 788
 LADDER_BOX = (545, 780, 151)
@@ -98,13 +98,13 @@ FRIEND_BACKDROP_STRENGTH = 0.55
 
 
 def _palette(hue):
-    """The page's colours in one hue: a near-black canvas, two quiet surfaces, a light accent for
-    headings and bars, and the strong paint of the name's brush stroke."""
+    """The page's colours in one hue: a near-black canvas, two quiet surfaces, and a light accent for
+    headings and bars."""
     def tone(saturation, value):
         return tuple(round(channel * 255) for channel in colorsys.hsv_to_rgb(hue, saturation, value))
 
     return {"canvas": tone(0.45, 0.06), "surface": tone(0.42, 0.16), "line": tone(0.42, 0.36),
-            "accent": tone(0.48, 1.0), "paint": tone(0.82, 0.93)}
+            "accent": tone(0.48, 1.0)}
 
 
 # Steam's blue; a game's own hue replaces it when its artwork has one (game_palette).
@@ -310,6 +310,26 @@ def _friend_plan(count, more, height):
     return 0, 0, height // line_height, faces
 
 
+def avatar_place(frame):
+    """(the photo's side, the tile's corner) that show ``frame`` as large as AVATAR_ROOM and AVATAR_SIDES
+    allow. A frame drawn as cut by the screen's left or top edge stays on that edge; else it stands midway."""
+    shown = Image.new("L", OVERLAY_SIZE)
+    shown.paste(frame.mask, AVATAR_BOX[:2])
+    left, top, right, bottom = ImageChops.lighter(shown, frame.image.getchannel("A")).point(
+        lambda alpha: 255 if alpha > 40 else 0).getbbox()
+    fitting = min(AVATAR_ROOM[0] / (right - left), AVATAR_ROOM[1] / (bottom - top))
+    side = round(min(max(AVATAR_SIDES[0], AVATAR_SIZE * fitting), AVATAR_SIDES[1]))
+    scale = side / AVATAR_SIZE
+
+    def corner(start, end, room):
+        spare = room - (end - start) * scale
+        return round(0 if start == 0 and spare >= 0 else spare / 2 - start * scale)
+
+    # A frame too wide even so runs off the screen's edge, never into the name.
+    x = corner(left, right, AVATAR_ROOM[0])
+    return side, (min(x, round(AVATAR_ROOM[0] - right * scale)) if left == 0 else x, corner(top, bottom, AVATAR_ROOM[1]))
+
+
 def _strength(image, light, most):
     """How strong ``image`` may stand on the dark page for an average lightness of ``light``."""
     mean = ImageStat.Stat(image.convert("L")).mean[0]
@@ -445,9 +465,9 @@ class _Console:
         profile = self.data.get("profile") or {}
         self.profile_backdrop()
         self.framed_avatar(profile.get("avatarfull") or profile.get("avatarmedium") or profile.get("avatar"))
-        self.name(profile.get("personaname") or "Steam User", focus["appid"])
-        self.symbol("steam", 202, 74, 15, WHITE)
-        self.text((223, 74), "STEAM PLAYER", 12)
+        self.name(profile.get("personaname") or "Steam User")
+        self.symbol("steam", NAME_X + 2, 74, 15, WHITE)
+        self.text((NAME_X + 23, 74), "STEAM PLAYER", 12)
         self.figures()
         self.rank()
 
@@ -465,36 +485,32 @@ class _Console:
         self.picture(art, BANNER_BOX, _strength(art, BANNER_LIGHT, BANNER_STRENGTH))
 
     def framed_avatar(self, url):
-        """The avatar in the next frame of the rotation, the frame drawn whole."""
+        """The avatar in the next frame of the rotation, as large as the banner takes the frame whole."""
         avatar_method = getattr(self.plugin, "_profile_avatar_image", self.plugin._avatar_image)
         next_frame = getattr(self.plugin, "_next_avatar_frame", None)
         frame = next_frame() if next_frame is not None else None
-        avatar = avatar_method(url, AVATAR_SIZE)
-        tile = Image.new("RGBA", OVERLAY_SIZE)
+        if frame is None:
+            avatar = avatar_method(url, AVATAR_ROOM[1])
+            if avatar is not None:
+                self.paste(avatar.convert("RGBA"), (0, 0))
+            return
+        side, (x, y) = avatar_place(frame)
+        scale = side / AVATAR_SIZE
+        avatar = avatar_method(url, side)
+        tile = Image.new("RGBA", tuple(round(edge * scale) for edge in OVERLAY_SIZE))
         if avatar is not None:
-            # The photo keeps its size; the frame's opening decides what shows of it.
-            mask = frame.mask if frame is not None else (avatar if avatar.mode == "RGBA" else None)
-            tile.paste(avatar.convert("RGB"), AVATAR_BOX[:2], mask)
-        if frame is not None:
-            tile.alpha_composite(frame.image)
-        self.paste(tile.convert("RGBa").resize(
-            (AVATAR_TILE, AVATAR_TILE), Image.Resampling.LANCZOS).convert("RGBA"), AVATAR_ORIGIN)
+            # The photo keeps its shape; the frame's opening decides what shows of it.
+            tile.paste(avatar.convert("RGB"), tuple(round(edge * scale) for edge in AVATAR_BOX[:2]),
+                       frame.mask.resize((side, side), Image.Resampling.LANCZOS))
+        tile.alpha_composite(frame.image.convert("RGBa").resize(tile.size, Image.Resampling.LANCZOS).convert("RGBA"))
+        # What a heavy frame has beyond the banner is cut at its foot and at the screen's edges.
+        self.paste(tile.crop((max(0, -x), max(0, -y), tile.width, min(tile.height, BANNER_BOX[3] - y))), (max(0, x), max(0, y)))
 
-    def name(self, persona, appid):
-        """The name in white on a swipe of paint; the game picks the swipe and its colour."""
+    def name(self, persona):
         size, lines = self.fit(persona, NAME_RIGHT - NAME_X,
                                ((1, 37), (1, 33), (1, 29), (1, 25), (2, 21), (2, 18), (2, 16)), True)
-        x, y, right, bottom = NAME_STROKE_BOX
-        end = NAME_X + max(self.width(line, size, True) for line in lines)
-        right = round(max(x + 130, min(right, end + 32)))
-        stroke = name_stroke(_number(appid) % STROKE_COUNT)
-        if stroke is not None:
-            swipe = Image.new("RGBA", (right - x, bottom - y), (*self.c["paint"], 255))
-            swipe.putalpha(stroke.resize(swipe.size, Image.Resampling.LANCZOS).getchannel("A"))
-            self.paste(swipe, (x, y))
         for index, line in enumerate(lines):
-            middle = (y + bottom) / 2 - 1 + (index - (len(lines) - 1) / 2) * (size + 3)
-            self.text((NAME_X, middle), line, size, True, outline=2)
+            self.text((NAME_X, NAME_Y + (index - (len(lines) - 1) / 2) * (size + 3)), line, size, True)
 
     def figures(self):
         data = self.data
@@ -510,12 +526,12 @@ class _Console:
             ("badges", "徽章", _value(len(badges.get("badges", [])) if badges else None)),
             ("xp", "XP", _value(badges.get("player_xp"))),
         )):
-            x, y = NAME_X + index % 3 * 108, 94 + index // 3 * 38
+            x, y = NAME_X + index % 3 * FIGURE_PITCH, 94 + index // 3 * 38
             icon = sidebar_asset(symbol, 24)
             if icon is not None:
                 self.paste(icon, (x, y + 6))
             self.text((x + 31, y + 8), label, 12)
-            size, lines = self.fit(value, 74, ((1, 18), (1, 16), (1, 14), (1, 12)), True)
+            size, lines = self.fit(value, FIGURE_PITCH - 34, ((1, 18), (1, 16), (1, 14), (1, 12)), True)
             self.text((x + 31, y + 24), lines[0], size, True)
 
     def rank(self):

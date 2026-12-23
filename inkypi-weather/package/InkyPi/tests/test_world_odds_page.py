@@ -398,3 +398,26 @@ def test_posters_are_looked_up_for_works_only_and_only_works_are_taken():
     with pytest.raises(ValueError):
         sources.normalize_covers({"error": {}}, ["Dune"])
     assert sources.small_copy_url(thumb) is None and sources.small_copy_url(f"{HOST}a.png")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_the_race_stands_on_the_headers_rule_clear_of_the_words(monkeypatch, late):
+    words = []
+    monkeypatch.setattr(subjects, "art", lambda *_args: Image.new("RGBA", (480, 100), (250, 0, 250, 255)))
+    monkeypatch.setattr(render, "_reading_note", lambda *_args: "赔率更新延迟，截至 12.23 12:09" if late else "概率 = 预测市场的成交价")
+    write = Recorder.write
+    monkeypatch.setattr(Recorder, "write", lambda canvas, x, y, *args, **kwargs: words.append((x, y, write(canvas, x, y, *args, **kwargs))) or words[-1][2])
+    monkeypatch.setattr(render, "LedgerCanvas", lambda night, family=None, palette=None: Recorder(night, family))
+    for part in ("_lead", "_tiles", "_movers"):
+        monkeypatch.setattr(render, part, lambda *_args: None)
+    page = render.render_page((800, 480), _payload(), {}, NOW, {})
+    race = [x for x in range(800) if page.getpixel((x, 30))[:3] == (250, 0, 250)]
+    assert race and 300 < race[0] and race[-1] < 788 - max(width for x, _y, width in words if x == 788)
+    column = [y for y in range(60) if page.getpixel((race[0] + 2, y))[:3] == (250, 0, 250)]
+    assert column[0] >= 1 and column[-1] <= 52 and len(column) >= 40
+
+
+def test_a_header_without_its_race_is_still_a_header(monkeypatch):
+    art = subjects.art
+    monkeypatch.setattr(subjects, "art", lambda kind, name: None if kind == "header" else art(kind, name))
+    assert render.render_page((800, 480), _payload(), {}, NOW, {}).size == (800, 480)

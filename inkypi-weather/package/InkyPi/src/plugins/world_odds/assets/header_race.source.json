@@ -1,0 +1,15 @@
+{
+  "header_race.png": {
+    "shows": "a race of a donkey, an elephant, a robot, an astronaut on a rocket and an alien towards an octopus with a crystal ball",
+    "generator": "image/gpt-image-2.6-sunburst (Creative Claw)",
+    "job_id": "16a9661d-ecb0-420e-8b97-f53151652cd8",
+    "generated": "2026-12-23",
+    "source_sha256": "76c762c1594b68452eb1dd8ba00b98f8b219ef7b740a4d621921207a9c51d2f5",
+    "sha256": "ff1e6da12157959a36712901fba22bd18027ceb906668f89ca52f14affe35624",
+    "size": [
+      478,
+      100
+    ],
+    "processing": "cropped to its visible pixels, 100 px tall"
+  }
+}
