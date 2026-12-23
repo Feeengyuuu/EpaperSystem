@@ -1,14 +1,5 @@
-from plugins.bambu_monitor.bambu_monitor import (
-    ACCENT_BLUE,
-    ACCENT_GOLD,
-    ACCENT_ORANGE,
-    CINNABAR,
-    INK,
-    MALACHITE,
-    PANEL,
-    PAPER,
-    _render_colors,
-)
+from plugins.bambu_monitor.bambu_monitor import _render_colors
+from plugins.bambu_monitor.status_page import DAY as BAMBU_DAY
 from plugins.box_office_top_movies.box_office_top_movies import BoxOfficeTopMovies
 from plugins.china_box_office_top_movies.china_box_office_top_movies import (
     ChinaBoxOfficeTopMovies,
@@ -50,16 +41,8 @@ def _theme(mode="day"):
     return {"mode": mode, "palette": palette, "css": {}}
 
 
-def test_bambu_day_uses_pre_theme_color_constants():
-    colors = _render_colors(_theme())
-    assert colors["paper"] == PAPER
-    assert colors["panel"] == PANEL
-    assert colors["ink"] == INK
-    assert colors["accent_blue"] == ACCENT_BLUE
-    assert colors["accent_gold"] == ACCENT_GOLD
-    assert colors["accent_orange"] == ACCENT_ORANGE
-    assert colors["cinnabar"] == CINNABAR
-    assert colors["malachite"] == MALACHITE
+def test_bambu_day_uses_its_own_colours_not_the_themes():
+    assert _render_colors(_theme()) == BAMBU_DAY
 
 
 def test_box_office_day_uses_original_paper_palette():
