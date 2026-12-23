@@ -1,8 +1,9 @@
 """Bay Area alerts page: USGS quakes, NWS warnings, NASA EONET events and CAL FIRE incidents on
 one hazard map, with NASA FIRMS fire hotspots when a FIRMS_MAP_KEY is configured; the NWS
-forecasters' key messages and the Air District's Spare the Air status beside them. The map also
-carries the power outages (Cal OES by county, PG&E's outage points), the ocean beaches' breaker
-heights (NWS surf zone forecast) and the Bay waters' advisory (NWS coastal waters forecast)."""
+forecasters' key messages and the Air District's Spare the Air status beside them. A strip under
+the map gives the power outages (Cal OES by county, PG&E's outage points), the ocean beaches'
+breaker heights (NWS surf zone forecast) and the Bay waters' advisory (NWS coastal waters
+forecast)."""
 
 from __future__ import annotations
 

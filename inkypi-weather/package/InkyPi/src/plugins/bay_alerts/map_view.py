@@ -1,9 +1,13 @@
-"""Offline Bay Area hazard map: water-lined coast, active faults, quakes, alert areas.
+"""Offline Bay Area hazard map: the coast, the alerts' areas, the week's quakes and home.
 
 The layered raster in assets/ is a one-time USGS public-domain export (see the JSON
 manifests); the NWS alert zones and named fault traces beside it are one-time exports
 too (tools/build_bay_alerts_overlays.py). Rendering never contacts a map service; markers
-sit on their true coordinates and anything outside the map is reported rather than clamped.
+sit on their true coordinates.
+
+The map says a few things and leaves the rest to the cards: flat land and water, one alert at
+a spot (the most severe), the quakes as dots with only the strong ones named, and the larger
+towns. Nothing is hatched over the land and no box of figures stands on it.
 """
 
 from __future__ import annotations
@@ -19,7 +23,7 @@ from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter
 from utils.flat_icons import draw_icon
 from utils.safe_image import ImageLimits, safe_open_image
 
-from .sources import BAY_COUNTIES, parse_time
+from .sources import BAY_COUNTIES, distance_km, parse_time
 
 
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -27,63 +31,56 @@ BAY_MAP = "bay-alerts-map"
 CA_MAP = "california-map"
 ZONES = "bay-alerts-zones"
 FAULTS = "bay-alerts-faults"
-# Elevation contours (tools/build_bay_alerts_contours.py): every 100 m faint, every 500 m firmer.
-CONTOURS = "bay-alerts-map-contours"
 _OVERLAY_BYTES = 256 * 1024
+# The page shows the raster from this row down, at MAP_SIZE: the hills around Vallejo make
+# room for the strip of figures under the map.
+MAP_TOP = 22
+MAP_SIZE = (440, 362)
 # NWS county zone of each Bay county ("Alameda" -> "CAC001"), for alerts that name no zone.
 COUNTY_ZONES = {name: "CAC" + code[3:] for code, name in BAY_COUNTIES.items()}
-# Shore hazards mark only the land this many pixels (~1.2 km) from the water.
+# Shore hazards mark only the shore itself, as a solid line this many pixels wide on land.
 COASTAL_WORDS = ("coastal", "surf", "beach", "rip current", "tsunami", "sneaker wave")
-SHORE_BAND = 5
-HOME_RINGS_KM = (10, 25, 50)
+SHORE_BAND = 4
+# A land alert's area is a sparse, even dot screen (one pixel in LAND_DOT_STEP each way) in a
+# solid outline: it reads as a tint on the panel and leaves the names on it clear.
+LAND_DOT_STEP = 8
+# An alert whose own part of the map is smaller than this many pixels carries no tag.
+TAG_AREA_MIN = 60
 NEAR_FAULT_KM = 8
+# Quakes from here up are named on the map; the smaller ones are dots.
 SHOCK_MAGNITUDE = 3.0
-# The map legend's source logos (USGS, NWS), this tall.
-LEGEND_LOGO_HEIGHT = 13
+# Quakes this near the headline one are its swarm: its callout counts them, no chip names them.
+SWARM_KM = 10
 EDGE_GROUP_PX = 40
+EDGE_MARKERS_MAX = 2
 # The headline quake beyond the map gets a larger edge arrow than the others (px from its centre).
-FOCUS_ARROW_SIZE, EDGE_ARROW_SIZE = 10, 6
-# Where the near-home box may go, in order: open ocean off the Peninsula, then the top-left corner.
-SUMMARY_CORNERS = tuple((4, top) for top in range(176, 300, 6)) + ((4, 4),)
+FOCUS_ARROW_SIZE, EDGE_ARROW_SIZE = 10, 7
 _RADIUS = 6378137.0
 _LIMITS = ImageLimits(max_bytes=512 * 1024, max_width=1024, max_height=1024, max_pixels=1024 * 1024)
-# 4x4 Bayer thresholds: relief becomes an ordered stipple the panel shows without noise.
-_BAYER = (0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5)
-# Place labels in priority order: (name, lat, lon, font size). Lower ones are skipped
-# when they would collide with a marker or an earlier label.
+# Place labels in priority order: (name, lat, lon, font size). The largest are always named;
+# the others are skipped when they would touch a marker or an earlier label.
 CITIES = (
-    ("旧金山", 37.7749, -122.4194, 12), ("奥克兰", 37.8044, -122.2712, 12), ("圣何塞", 37.3382, -121.8863, 12),
-    ("伯克利", 37.8716, -122.2727, 12), ("弗里蒙特", 37.5485, -121.9886, 12), ("海沃德", 37.6688, -122.0808, 12),
-    ("圣马特奥", 37.5630, -122.3255, 12), ("帕洛阿尔托", 37.4419, -122.1430, 12), ("山景城", 37.3861, -122.0839, 12),
-    ("核桃溪", 37.9101, -122.0652, 12), ("瓦列霍", 38.1041, -122.2566, 12), ("圣拉斐尔", 37.9735, -122.5311, 12),
-    ("利弗莫尔", 37.6819, -121.7680, 12), ("半月湾", 37.4636, -122.4286, 12), ("康科德", 37.9780, -122.0311, 12),
-    ("里士满", 37.9358, -122.3477, 12),
-    ("红木城", 37.4852, -122.2364, 10), ("普莱森顿", 37.6624, -121.8747, 10), ("圣拉蒙", 37.7799, -121.9780, 10),
-    ("米尔皮塔斯", 37.4323, -121.8996, 10), ("圣利安德罗", 37.7249, -122.1561, 10),
-    ("南旧金山", 37.6547, -122.4077, 10), ("森尼韦尔", 37.3688, -122.0363, 10), ("马丁内斯", 38.0194, -122.1341, 10),
-    ("索萨利托", 37.8591, -122.4853, 10), ("太平洋城", 37.6138, -122.4869, 10), ("都柏林", 37.7022, -121.9358, 10),
+    ("旧金山", 37.7749, -122.4194, 15), ("奥克兰", 37.8044, -122.2712, 15), ("圣何塞", 37.3382, -121.8863, 15),
+    ("弗里蒙特", 37.5485, -121.9886, 12), ("帕洛阿尔托", 37.4419, -122.1430, 12), ("半月湾", 37.4636, -122.4286, 12),
+    ("圣拉斐尔", 37.9735, -122.5311, 12), ("核桃溪", 37.9101, -122.0652, 12), ("利弗莫尔", 37.6819, -121.7680, 12),
+    ("圣马特奥", 37.5630, -122.3255, 12), ("海沃德", 37.6688, -122.0808, 12),
+    ("康科德", 37.9780, -122.0311, 12),
 )
-# Bridge decks as (name, [(lat, lon), ...]); each was checked to span water on the map.
-# Only the best-known ones are named; the northern ones would crowd the Carquinez towns.
-NAMED_BRIDGES = {"金门大桥", "海湾大桥", "圣马特奥大桥", "邓巴顿大桥"}
+# Bridge decks as [(lat, lon), ...]; each was checked to span water on the map. They are drawn
+# as thin lines that make the Bay recognisable, without names.
 BRIDGES = (
     ("金门大桥", ((37.8100, -122.4775), (37.8330, -122.4800))),
     ("海湾大桥", ((37.7885, -122.3885), (37.8095, -122.3640), (37.8255, -122.3050))),
     ("里士满大桥", ((37.9500, -122.5000), (37.9280, -122.3900))),
     ("圣马特奥大桥", ((37.5720, -122.2800), (37.6250, -122.1100))),
     ("邓巴顿大桥", ((37.4985, -122.1180), (37.5130, -122.0560))),
-    ("卡奎内斯大桥", ((38.0587, -122.2230), (38.0695, -122.2240))),
-    ("本尼西亚大桥", ((38.0270, -122.1160), (38.0510, -122.1370))),
 )
-AIRPORTS = (("SFO", 37.6213, -122.3790), ("OAK", 37.7126, -122.2197), ("SJC", 37.3639, -121.9289))
-# Fault names: (name, lat, lon near the trace, side). The label snaps to the nearest
-# mapped fault trace, follows its direction and sits beside it on `side` (+1 / -1).
-FAULT_LABELS = (
-    ("圣安德烈亚斯断层", 37.56, -122.40, 1),
-    ("海沃德断层", 37.78, -122.17, -1),
-    ("卡拉韦拉斯断层", 37.60, -121.87, -1),
-)
-EDGE_MARKERS_MAX = 4
+# The three faults the Bay talks about, as dotted traces.
+MAP_FAULTS = ("圣安德烈亚斯断层", "海沃德断层", "卡拉韦拉斯断层")
+# Label colours on the solid crimson and yellow grounds, the same in both themes.
+WHITE, DARK = (255, 255, 255), (20, 20, 20)
+# A magnitude chip on the map, this tall.
+CHIP_HEIGHT = 17
 
 
 @lru_cache(maxsize=8)
@@ -140,38 +137,8 @@ def _layers(name, manifest):
         return source.convert("RGB").split()
 
 
-def _stipple(shade, density):
-    tile = Image.new("L", (4, 4))
-    tile.putdata([int((value + 0.5) * 16) for value in _BAYER])
-    bayer = Image.new("L", shade.size)
-    for top in range(0, shade.size[1], 4):
-        for left in range(0, shade.size[0], 4):
-            bayer.paste(tile, (left, top))
-    scaled = shade.point(lambda value: int(value * density))
-    return ImageChops.subtract(scaled, bayer).point(lambda value: 255 if value > 0 else 0)
-
-
-def _draw_contours(image, palette, size, minor=True):
-    """The land's contour lines over the relief (without ``minor``, only the 500 m index lines);
-    skipped when the layer is missing."""
-    try:
-        with safe_open_image(ASSETS / f"{CONTOURS}.png", limits=_LIMITS) as source:
-            lines = source.convert("L")
-    except (OSError, ValueError):
-        return
-    if lines.size != tuple(size):
-        return
-    if minor:
-        image.paste(palette["contour"], mask=lines.point(lambda value: 255 if 0 < value < 255 else 0))
-    image.paste(palette["contour_index"], mask=lines.point(lambda value: 255 if value == 255 else 0))
-
-
 def _overlaps(first, second):
     return first[0] < second[2] and first[2] > second[0] and first[1] < second[3] and first[3] > second[1]
-
-
-def quake_radius(magnitude):
-    return max(2.5, 2.5 + (float(magnitude) - 1.5) * 2.4)
 
 
 def quake_age_class(quake, now):
@@ -180,100 +147,6 @@ def quake_age_class(quake, now):
         return "old"
     age = now - stamp
     return "day" if age <= timedelta(hours=24) else "recent" if age <= timedelta(days=3) else "old"
-
-
-def _draw_bridges(draw, palette, manifest, size):
-    """Bridge decks as ink lines with a paper edge, so they read across the water."""
-    decks = []
-    for name, points in BRIDGES:
-        pixels = [project(lat, lon, manifest, size) for lat, lon in points]
-        if any(pixel is None for pixel in pixels):
-            continue
-        draw.line(pixels, fill=palette["paper"], width=4)
-        draw.line(pixels, fill=palette["ink"], width=2)
-        decks.append((name, pixels))
-    return decks
-
-
-def _draw_plane(draw, x, y, color):
-    """A 12 px plane seen from above, nose up."""
-    draw.polygon([(x, y - 6), (x + 1.5, y - 4), (x + 1.5, y - 1), (x + 6, y + 1.5), (x + 6, y + 3),
-                  (x + 1.5, y + 1.5), (x + 1.5, y + 4), (x + 3, y + 5.5), (x + 3, y + 6.5), (x, y + 5.5),
-                  (x - 3, y + 6.5), (x - 3, y + 5.5), (x - 1.5, y + 4), (x - 1.5, y + 1.5), (x - 6, y + 3),
-                  (x - 6, y + 1.5), (x - 1.5, y - 1), (x - 1.5, y - 4)], fill=color)
-
-
-def _fault_frame(faults, anchor, size, search=30, reach=24):
-    """Nearest mapped fault pixel to `anchor` and the trace's direction there (unit vector)."""
-    pixels = faults.load()
-    ax, ay = int(anchor[0]), int(anchor[1])
-    best = None
-    for y in range(max(0, ay - search), min(size[1], ay + search + 1)):
-        for x in range(max(0, ax - search), min(size[0], ax + search + 1)):
-            if pixels[x, y]:
-                distance = (x - anchor[0]) ** 2 + (y - anchor[1]) ** 2
-                if best is None or distance < best[0]:
-                    best = (distance, x, y)
-    if best is None:
-        return None
-    _distance, fx, fy = best
-    nearby = [(x, y) for y in range(max(0, fy - reach), min(size[1], fy + reach + 1))
-              for x in range(max(0, fx - reach), min(size[0], fx + reach + 1))
-              if pixels[x, y] and (x - fx) ** 2 + (y - fy) ** 2 <= reach * reach]
-    if len(nearby) < 6:
-        return None
-    mean_x = sum(x for x, _ in nearby) / len(nearby)
-    mean_y = sum(y for _, y in nearby) / len(nearby)
-    sxx = sum((x - mean_x) ** 2 for x, _ in nearby)
-    syy = sum((y - mean_y) ** 2 for _, y in nearby)
-    sxy = sum((x - mean_x) * (y - mean_y) for x, y in nearby)
-    angle = 0.5 * math.atan2(2 * sxy, sxx - syy)
-    return (fx, fy), (math.cos(angle), math.sin(angle))
-
-
-def _draw_rotated_label(image, text, font_2x, centre, direction, fill, halo):
-    """Text along `direction`, drawn at 2x and thresholded so it stays solid ink on the panel.
-
-    Returns small boxes along the text line for label collision checks.
-    """
-    left, top, right, bottom = font_2x.getbbox(text)
-    width, height = right - left + 16, bottom - top + 16
-    body, ring = Image.new("L", (width, height), 0), Image.new("L", (width, height), 0)
-    origin = (8 - left, 8 - top)
-    ImageDraw.Draw(ring).text(origin, text, font=font_2x, fill=255, stroke_width=5, stroke_fill=255)
-    ImageDraw.Draw(body).text(origin, text, font=font_2x, fill=255)
-    degrees = -math.degrees(math.atan2(direction[1], direction[0]))
-    if degrees > 90:
-        degrees -= 180
-    elif degrees < -90:
-        degrees += 180
-    layers = []
-    for layer in (ring, body):
-        turned = layer.rotate(degrees, resample=Image.Resampling.BICUBIC, expand=True)
-        half = (max(1, turned.width // 2), max(1, turned.height // 2))
-        layers.append(turned.resize(half, Image.Resampling.LANCZOS).point(lambda value: 255 if value >= 110 else 0))
-    ring, body = layers
-    x0, y0 = round(centre[0] - ring.width / 2), round(centre[1] - ring.height / 2)
-    image.paste(halo, (x0, y0), ring)
-    image.paste(fill, (x0, y0), body)
-    length = (right - left) / 2
-    return [(centre[0] + direction[0] * step - 6, centre[1] + direction[1] * step - 6,
-             centre[0] + direction[0] * step + 6, centre[1] + direction[1] * step + 6)
-            for step in range(int(-length / 2), int(length / 2) + 1, 8)]
-
-
-def _draw_fault_labels(image, faults, palette, fonts, manifest, size):
-    boxes = []
-    for name, lat, lon, side in FAULT_LABELS:
-        anchor = project(lat, lon, manifest, size)
-        frame = _fault_frame(faults, anchor, size) if anchor is not None else None
-        if frame is None:
-            continue
-        (fx, fy), (dx, dy) = frame
-        centre = (fx - dy * side * 9, fy + dx * side * 9)
-        boxes.extend(_draw_rotated_label(image, name, fonts(20), centre, (dx, dy),
-                                         palette["fault"], palette["paper"]))
-    return boxes
 
 
 def _free_box(width, height, corners, occupied, frame):
@@ -296,12 +169,6 @@ def _around(x, y, width, height, gaps):
     return corners
 
 
-def _clamped(corner, width, height, frame):
-    x = min(max(corner[0], frame[0]), frame[2] - width)
-    y = min(max(corner[1], frame[1]), frame[3] - height)
-    return (x, y, x + width, y + height)
-
-
 def _leader(draw, point, box, colour, gap=0):
     """A short line from a marker's rim (`gap` from its centre) to the nearest edge of its label box."""
     x = min(max(point[0], box[0]), box[2])
@@ -315,20 +182,27 @@ def _leader(draw, point, box, colour, gap=0):
 def quake_chip_colors(age, palette):
     """Fill and label colour of a quake's magnitude chip: the same on the map and in the quake list."""
     if age == "day":
-        return palette["quake_day"], palette["badge_ink"]
+        return palette["alert_fill"], WHITE
     if age == "recent":
         # Yellow stays a light ground in both themes, so its label is always dark.
-        return palette["quake_recent"], (20, 20, 20)
+        return palette["quake_recent"], DARK
     return palette["panel"], palette["ink"]
 
 
+def tone_fill(tone, palette):
+    """The ground a label stands on in a severity's colour: a deep crimson and a deep cobalt in both
+    themes, which the panel shows nearly solid, so the label on them reads."""
+    return palette[f"{tone}_fill"] if tone in ("alert", "minor") else palette[tone]
+
+
 def tone_ink(tone, palette):
-    """Label colour on a severity colour: dark on yellow, the badge ink otherwise."""
-    return (20, 20, 20) if tone == "moderate" else palette["badge_ink"]
+    """Label colour on a severity's ground: white on crimson and cobalt, dark on yellow, else the
+    badge ink."""
+    return WHITE if tone in ("alert", "minor") else DARK if tone == "moderate" else palette["badge_ink"]
 
 
 def alert_tag_size(font):
-    return round(26 + font.getlength("0")), 18
+    return round(28 + font.getlength("0")), 20
 
 
 def draw_alert_tag(draw, palette, font, xy, number, kind, tone):
@@ -336,9 +210,9 @@ def draw_alert_tag(draw, palette, font, xy, number, kind, tone):
     alert's area on the map carry the same tag."""
     width, height = alert_tag_size(font)
     x, y = xy
-    fill, ink = palette[tone], tone_ink(tone, palette)
+    fill, ink = tone_fill(tone, palette), tone_ink(tone, palette)
     draw.rounded_rectangle((x, y, x + width, y + height), radius=5, fill=fill)
-    draw_icon(draw, kind, (x + 4, y + 3), 12, ink, fill)
+    draw_icon(draw, kind, (x + 4, y + 3), 14, ink, fill)
     draw.text((x + width - 6, y + height / 2), str(number), font=font, fill=ink, anchor="rm")
     return (x, y, x + width, y + height)
 
@@ -368,66 +242,9 @@ def _alert_mask(alert, zones, manifest, size):
     return mask
 
 
-def _hatch_lines(size, direction, spacing=6):
-    """Parallel lines across the map, slanting one way or the other for directions 0 and 1,
-    then upright (2) and level (3)."""
-    lines = Image.new("L", size, 0)
-    draw = ImageDraw.Draw(lines)
-    width, height = size
-    if direction % 4 == 0:
-        for offset in range(-height, width, spacing):
-            draw.line((offset, height, offset + height, 0), fill=255)
-    elif direction % 4 == 1:
-        for offset in range(-height, width, spacing):
-            draw.line((offset, 0, offset + height, height), fill=255)
-    elif direction % 4 == 2:
-        for x in range(0, width, spacing):
-            draw.line((x, 0, x, height), fill=255)
-    else:
-        for y in range(0, height, spacing):
-            draw.line((0, y, width, y), fill=255)
-    return lines
-
-
 def is_coastal(alert):
     text = str(alert.get("event") or "").lower()
     return any(word in text for word in COASTAL_WORDS)
-
-
-def _draw_alert_areas(image, palette, alerts, water, manifest, size):
-    """Each alert's area in its severity colour, alerts crossing where they overlap.
-
-    A shore hazard (coastal flood, surf, rip current...) marks the shore of its zones as a
-    dense band; any other alert hatches its zones' land. Returns (alert, mask) for the
-    alerts that touch the map.
-    """
-    try:
-        zones = read_overlay(ZONES)["zones"]
-    except (OSError, ValueError, KeyError, TypeError):
-        zones = {}
-    land = ImageChops.invert(water)
-    coast = water.filter(ImageFilter.MaxFilter(5))
-    shore = None
-    areas = []
-    for index, alert in enumerate(alerts):
-        mask = ImageChops.multiply(_alert_mask(alert, zones, manifest, size), land)
-        if mask.getbbox() is None:
-            continue
-        colour = palette[alert.get("tone") or "alert"]
-        if is_coastal(alert):
-            if shore is None:
-                shore = ImageChops.subtract(water.filter(ImageFilter.MaxFilter(SHORE_BAND * 2 + 1)), water)
-            band = ImageChops.multiply(mask, shore)
-            if band.getbbox() is not None:
-                image.paste(colour, mask=ImageChops.multiply(band, _hatch_lines(size, index, spacing=3)))
-                areas.append((alert, band))
-                continue
-        image.paste(colour, mask=ImageChops.multiply(mask, _hatch_lines(size, index, spacing=7)))
-        # Its edge on land; along the shore the coastline already draws it.
-        edge = ImageChops.subtract(mask, mask.filter(ImageFilter.MinFilter(3)))
-        image.paste(colour, mask=ImageChops.subtract(edge, coast))
-        areas.append((alert, mask))
-    return areas
 
 
 def _tag_spot(mask, width, height, occupied, frame):
@@ -446,40 +263,6 @@ def _tag_spot(mask, width, height, occupied, frame):
         if box:
             return box
     return None
-
-
-def _draw_home_rings(draw, palette, manifest, size, home):
-    """Thin grey circles 10, 25 and 50 km from home, so a distance has a scale on the map."""
-    centre = project(home[0], home[1], manifest, size, clip=False)
-    if centre is None:
-        return []
-    bounds = manifest["mercator_bounds"]
-    metres_per_pixel = (bounds["xmax"] - bounds["xmin"]) / size[0] * math.cos(math.radians(home[0]))
-    rings = []
-    for km in HOME_RINGS_KM:
-        radius = km * 1000 / metres_per_pixel
-        x, y = centre
-        draw.ellipse((x - radius, y - radius, x + radius, y + radius), outline=palette["rule"], width=1)
-        rings.append((km, centre, radius))
-    return rings
-
-
-def _label_rings(draw, palette, fonts, rings, occupied, frame):
-    font = fonts(10)
-    placed = []
-    for km, (x, y), radius in rings:
-        text = f"{km} km"
-        width, height = draw.textlength(text, font=font) + 4, 13
-        for degrees in (-35, 35, -60, -90, -120, -145, 145, 90):
-            px = x + radius * math.cos(math.radians(degrees))
-            py = y + radius * math.sin(math.radians(degrees))
-            box = _free_box(width, height, [(px - width / 2, py - height / 2)], occupied + placed, frame)
-            if box:
-                draw.text((px, py), text, font=font, fill=palette["ink"], anchor="mm",
-                          stroke_width=2, stroke_fill=palette["paper"])
-                placed.append(box)
-                break
-    return placed
 
 
 def nearest_fault(lat, lon, max_km=NEAR_FAULT_KM):
@@ -513,8 +296,8 @@ def _edge_groups(quakes, manifest, size, rank):
 
     `rank(quake)` orders them; None leaves a quake out.
     """
-    centre_x, centre_y = size[0] / 2, (size[1] - 22) / 2
-    left, top, right, bottom = 10, 10, size[0] - 10, size[1] - 46
+    centre_x, centre_y = size[0] / 2, size[1] / 2
+    left, top, right, bottom = 12, 12, size[0] - 12, size[1] - 12
     candidates = []
     for quake in quakes:
         order = rank(quake)
@@ -580,8 +363,8 @@ def _draw_distance(draw, palette, fonts, home, point, quake):
     if distance is None or math.dist(home, point) < 60:
         return None
     text = f"{float(distance):.0f} km"
-    font = fonts(11)
-    width, height = draw.textlength(text, font=font) + 10, 16
+    font = fonts(13)
+    width, height = draw.textlength(text, font=font) + 12, 20
     x, y = (home[0] + point[0]) / 2, (home[1] + point[1]) / 2
     box = (round(x - width / 2), round(y - height / 2), round(x + width / 2), round(y + height / 2))
     draw.rounded_rectangle(box, radius=4, fill=palette["paper"], outline=palette["ink"], width=1)
@@ -598,67 +381,12 @@ def _draw_chip(draw, palette, font, xy, quake, now):
     fill, ink = quake_chip_colors(quake_age_class(quake, now), palette)
     width = _chip_width(draw, font, quake)
     x, y = xy
-    draw.rounded_rectangle((x, y, x + width, y + 15), radius=3, fill=fill, outline=palette["ink"])
-    draw.text((x + width / 2, y + 7.5), f"M{float(quake.get('mag', 0)):.1f}", font=font, fill=ink, anchor="mm")
-    return (x, y, x + width, y + 15)
+    draw.rounded_rectangle((x, y, x + width, y + CHIP_HEIGHT), radius=3, fill=fill, outline=palette["ink"])
+    draw.text((x + width / 2, y + CHIP_HEIGHT / 2), f"M{float(quake.get('mag', 0)):.1f}", font=font, fill=ink, anchor="mm")
+    return (x, y, x + width, y + CHIP_HEIGHT)
 
 
-def _callout_size(draw, fonts, quake, focus):
-    head = draw.textlength(f"M{float(quake.get('mag', 0)):.1f}", font=fonts(16))
-    width = max([head + 5 + draw.textlength(focus["title"], font=fonts(10))] +
-                [draw.textlength(line, font=fonts(10, False)) for line in focus["lines"]])
-    return round(width + 14), 24 + 13 * len(focus["lines"])
-
-
-def _draw_callout(draw, palette, fonts, box, quake, focus):
-    """The headline quake's box: magnitude, then when, how far from home and the nearest fault."""
-    tone = focus.get("tone")
-    if tone:
-        ink = tone_ink(tone, palette)
-        draw.rounded_rectangle(box, radius=5, fill=palette[tone])
-    else:
-        ink = palette["ink"]
-        draw.rounded_rectangle(box, radius=5, fill=palette["paper"], outline=palette["ink"], width=2)
-    x, y = box[0] + 7, box[1]
-    head = f"M{float(quake.get('mag', 0)):.1f}"
-    width = draw.textlength(head, font=fonts(16))
-    draw.text((x, y + 12), head, font=fonts(16), fill=ink, anchor="lm")
-    draw.text((x + width + 5, y + 13), focus["title"], font=fonts(10), fill=ink, anchor="lm")
-    for index, line in enumerate(focus["lines"]):
-        draw.text((x, y + 29 + 13 * index), line, font=fonts(10, False), fill=ink, anchor="lm")
-
-
-def _draw_summary(draw, palette, fonts, lines, occupied, frame):
-    """The near-home box: what happened inside the outer ring."""
-    title, rows = lines[0], lines[1:]
-    width = max([draw.textlength(title, font=fonts(11)) + 16] +
-                [draw.textlength(row, font=fonts(10, False)) for row in rows]) + 14
-    height = 22 + 14 * len(rows)
-    box = _free_box(width, height, SUMMARY_CORNERS, occupied, frame)
-    if box is None:
-        return None
-    draw.rounded_rectangle(box, radius=5, fill=palette["paper"], outline=palette["rule"], width=1)
-    x, y = box[0] + 7, box[1]
-    draw_icon(draw, "home", (x, y + 5), 11, palette["home"], palette["paper"])
-    draw.text((x + 15, y + 11), title, font=fonts(11), fill=palette["ink"], anchor="lm")
-    for index, row in enumerate(rows):
-        draw.text((x, y + 27 + 14 * index), row, font=fonts(10, False), fill=palette["ink"], anchor="lm")
-    return box
-
-
-# A power outage's bolt on the map: (width, height) from this many customers up, largest first;
-# from OUTAGE_LABEL_CUSTOMERS it carries its size beside it (at most OUTAGE_LABELS of them).
-OUTAGE_BOLTS = ((1000, (13, 21)), (100, (9, 15)), (0, (7, 11)))
-OUTAGE_LABEL_CUSTOMERS = 1000
-OUTAGE_LABELS = 4
-# The live notes stacked in the ocean under the near-home box (the surf, then the outages from
-# the scale bar up): a 20 px title row, then rows 13 px apart.
-NOTE_HEAD, NOTE_ROW, NOTE_GAP = 20, 13, 4
-# San Pablo Bay's open water, where the Bay forecast's advisory stands.
-BAY_NOTICE_SPOT = (38.062, -122.395)
-
-
-def _bolt(draw, centre, size, fill, halo):
+def draw_bolt(draw, centre, size, fill, halo):
     """A solid lightning bolt ``size`` (width, height) about ``centre``, edged in ``halo``."""
     (x, y), (width, height) = centre, size
     points = [(x + (u - 0.5) * width, y + (v - 0.5) * height) for u, v in (
@@ -669,115 +397,6 @@ def _bolt(draw, centre, size, fill, halo):
 
 def outage_bolt_size(customers):
     return next(size for floor, size in OUTAGE_BOLTS if customers >= floor)
-
-
-def _draw_outages(draw, palette, manifest, size, points, occupied, small_dots):
-    """Each power outage inside the map as an ink bolt, larger with more customers (the small
-    ones first, so a large one is never hidden). Returns the (point, customers, reach) of the
-    drawn ones, largest first."""
-    drawn = []
-    for outage in sorted(points, key=lambda item: item.get("customers", 0)):
-        point = project(outage.get("lat"), outage.get("lon"), manifest, size)
-        if point is None or point[1] > size[1] - 24:
-            continue
-        customers = int(outage.get("customers", 0))
-        width, height = outage_bolt_size(customers)
-        _bolt(draw, point, (width, height), palette["ink"], palette["paper"])
-        box = (point[0] - width / 2 - 1, point[1] - height / 2 - 1, point[0] + width / 2 + 1, point[1] + height / 2 + 1)
-        (occupied if customers >= 100 else small_dots).append(box)
-        drawn.append((point, customers, height / 2))
-    return drawn[::-1]
-
-
-def _note_size(draw, fonts, note, rows=None, pill=True, when=True, *, padding=7, icon_gap=15):
-    """(width, height) of a live note's box: its title, ``rows`` of its rows (all by default; a
-    row is a text, or a (name, figure) pair set at the two edges), then its alert pill and the
-    pill's hours where it has them and they are wanted."""
-    rows = note["lines"][1:] if rows is None else note["lines"][1:1 + rows]
-    alert = note.get("alert") if pill else None
-    widths = [draw.textlength(note["lines"][0], font=fonts(11)) + icon_gap]
-    widths += [draw.textlength(row, font=fonts(10, False)) if isinstance(row, str) else
-               draw.textlength(row[0], font=fonts(10, False)) + 5 + draw.textlength(row[1], font=fonts(10, False))
-               for row in rows]
-    height = NOTE_HEAD + NOTE_ROW * len(rows)
-    if alert:
-        widths.append(draw.textlength(alert["name"], font=fonts(10)) + 10)
-        height += 17
-        if when and alert.get("when"):
-            widths.append(draw.textlength(alert["when"], font=fonts(10, False)))
-            height += NOTE_ROW
-    return round(max(widths) + padding * 2), height
-
-
-def _draw_note(draw, palette, fonts, note, box, icon, rows=None, pill=True, when=True, *, padding=7, icon_gap=15):
-    """A live note in the near-home box's style: ``icon`` (a drawer taking the icon's centre) and
-    the title, the rows, then the alert as a solid pill in its severity colour with its hours."""
-    rows = note["lines"][1:] if rows is None else note["lines"][1:1 + rows]
-    draw.rounded_rectangle(box, radius=5, fill=palette["paper"], outline=palette["rule"], width=1)
-    x, y = box[0] + padding, box[1]
-    icon((x + 5, y + 10))
-    draw.text((x + icon_gap, y + 10), note["lines"][0], font=fonts(11), fill=palette["ink"], anchor="lm")
-    y += NOTE_HEAD
-    for row in rows:
-        name, figure = (row, "") if isinstance(row, str) else row
-        draw.text((x, y + 5), name, font=fonts(10, False), fill=palette["ink"], anchor="lm")
-        draw.text((box[2] - padding, y + 5), figure, font=fonts(10, False), fill=palette["ink"], anchor="rm")
-        y += NOTE_ROW
-    alert = note.get("alert") if pill else None
-    if alert:
-        width = draw.textlength(alert["name"], font=fonts(10)) + 10
-        draw.rounded_rectangle((x, y, x + width, y + 14), radius=7, fill=palette[alert["tone"]])
-        draw.text((x + width / 2, y + 7), alert["name"], font=fonts(10), fill=tone_ink(alert["tone"], palette), anchor="mm")
-        if when and alert.get("when"):
-            draw.text((x, y + 17 + 5), alert["when"], font=fonts(10, False), fill=palette["ink"], anchor="lm")
-
-
-def _place_note(draw, palette, fonts, note, icon, tops, occupied, frame, min_width=0):
-    """Draw a live note at the first of ``tops`` (down the ocean's left edge) where it is clear of
-    ``occupied``: whole, else without its alert's hours, then with fewer rows, then without the
-    alert. Returns its box, or None when not even its title row fits."""
-    count = len(note["lines"]) - 1
-    shapes = [(rows, False, False) for rows in range(count, -1, -1)]
-    if note.get("alert"):
-        # The alert outlasts the later rows: it goes only when not even one row fits beside it.
-        shapes = [(count, True, True)] + [(rows, True, False) for rows in range(count, 0, -1)] + shapes
-    for rows, pill, when in shapes:
-        # A wider fallback font can touch a coast marker by a few pixels. Give up
-        # horizontal whitespace before dropping an alert or a near-home row.
-        for padding, icon_gap in ((7, 15), (4, 13)):
-            spacing = {"padding": padding, "icon_gap": icon_gap}
-            width, height = _note_size(draw, fonts, note, rows, pill, when, **spacing)
-            box = _free_box(max(width, min_width), height, [(4, top) for top in tops(height)], occupied, frame)
-            if box:
-                _draw_note(draw, palette, fonts, note, box, icon, rows, pill, when, **spacing)
-                return box
-    return None
-
-
-def _draw_bay_notice(draw, palette, fonts, manifest, size, notice, occupied, frame):
-    """The Bay forecast's advisory on San Pablo Bay: a wind tag in its severity colour and its
-    name, its hours beneath. Returns its box, or None when the water there is taken."""
-    spot = project(*BAY_NOTICE_SPOT, manifest, size)
-    if spot is None:
-        return None
-    name_font, when_font = fonts(11), fonts(10, False)
-    when = notice.get("when") or ""
-    width = round(max(22 + draw.textlength(notice["name"], font=name_font), draw.textlength(when, font=when_font)))
-    height = 32 if when else 18
-    corners = [(spot[0] - width / 2 + dx, spot[1] - height / 2 + dy) for dy in (0, -8, 8, -16) for dx in (0, -10, 10)]
-    box = _free_box(width, height, corners, occupied, frame)
-    if box is None:
-        return None
-    x, y = box[0], box[1]
-    fill = palette[notice["tone"]]
-    draw.rounded_rectangle((x, y, x + 18, y + 18), radius=5, fill=fill)
-    draw_icon(draw, "wind", (x + 3, y + 3), 12, tone_ink(notice["tone"], palette), fill)
-    draw.text((x + 22, y + 9), notice["name"], font=name_font, fill=palette["ink"], anchor="lm",
-              stroke_width=2, stroke_fill=palette["paper"])
-    if when:
-        draw.text((x, y + 25), when, font=when_font, fill=palette["ink"], anchor="lm",
-                  stroke_width=2, stroke_fill=palette["paper"])
-    return box
 
 
 def _dashed(draw, start, end, colour, dash=5, gap=3, width=2):
@@ -793,112 +412,306 @@ def _dashed(draw, start, end, colour, dash=5, gap=3, width=2):
         position += dash + gap
 
 
+def bay_view():
+    """(manifest, water mask) of the part of the Bay raster the page shows: MAP_SIZE pixels from
+    row MAP_TOP down, with the manifest's bounds cut to match."""
+    manifest = read_manifest(BAY_MAP)
+    width, height = manifest["image_size"]
+    if width != MAP_SIZE[0] or MAP_TOP + MAP_SIZE[1] > height:
+        raise ValueError("Bay Alerts map is drawn at its exported scale only")
+    water, _faults, _shade = _layers(BAY_MAP, manifest)
+    bounds = manifest["mercator_bounds"]
+    row = (bounds["ymax"] - bounds["ymin"]) / height
+    cut = {**bounds, "ymax": bounds["ymax"] - MAP_TOP * row,
+           "ymin": bounds["ymax"] - (MAP_TOP + MAP_SIZE[1]) * row}
+    return ({**manifest, "mercator_bounds": cut, "image_size": list(MAP_SIZE)},
+            water.crop((0, MAP_TOP, width, MAP_TOP + MAP_SIZE[1])))
+
+
+def quake_radius(magnitude):
+    """A quake's dot: 2.5 px up to M2, then growing to 9 px at M4 and beyond."""
+    return min(12.0, 2.5 + max(0.0, float(magnitude) - 2.0) * 3.25)
+
+
+def _draw_faults(draw, palette, manifest, size):
+    """The named faults as thin dotted traces: context for the quakes, in a colour of their own."""
+    try:
+        data = read_overlay(FAULTS)
+        west, south = data["origin_wgs84"]
+        cell = float(data["cell_degrees"])
+        faults = [fault for fault in data["faults"] if fault.get("name") in MAP_FAULTS]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    drawn = 0
+    for fault in faults:
+        cells = fault.get("cells") or []
+        points = []
+        for index in range(0, len(cells) - 1, 2):
+            point = project(south + cells[index + 1] * cell, west + cells[index] * cell, manifest, size)
+            # The cells run dense: a dot every 6 px reads as a trace, all of them as a smear.
+            if point is not None and all(math.dist(point, other) >= 6 for other in points):
+                points.append(point)
+        for x, y in points:
+            draw.rectangle((round(x), round(y), round(x) + 1, round(y) + 1), fill=palette["fault"])
+        drawn += bool(points)
+    return drawn
+
+
+def alert_areas(alerts, water, manifest, size):
+    """[(alert, mask, coastal)] for the alerts that show on the map, in the order given (most
+    severe first). A spot belongs to the first alert that covers it, so areas never cross: the
+    shore for the shore's hazards, the land for the others."""
+    try:
+        zones = read_overlay(ZONES)["zones"]
+    except (OSError, ValueError, KeyError, TypeError):
+        zones = {}
+    land = ImageChops.invert(water)
+    shore = ImageChops.multiply(water.filter(ImageFilter.MaxFilter(SHORE_BAND * 2 + 1)), land)
+    free = {True: shore, False: land}
+    areas = []
+    for alert in alerts:
+        coastal = is_coastal(alert)
+        area = Image.new("L", size, 0)
+        for part in alert.get("parts") or (alert,):
+            area = ImageChops.lighter(area, _alert_mask(part, zones, manifest, size))
+        own = ImageChops.multiply(area, free[coastal])
+        if own.getbbox() is None:
+            continue
+        free[coastal] = ImageChops.subtract(free[coastal], own)
+        areas.append((alert, own, coastal))
+    return areas
+
+
+def _dot_screen(size):
+    """Single pixels on a staggered grid, LAND_DOT_STEP apart."""
+    screen = Image.new("L", size, 0)
+    pixels = screen.load()
+    for row, y in enumerate(range(0, size[1], LAND_DOT_STEP // 2)):
+        for x in range((row % 2) * (LAND_DOT_STEP // 2), size[0], LAND_DOT_STEP):
+            pixels[x, y] = 255
+    return screen
+
+
+def _draw_alert_areas(image, palette, areas, water, size):
+    """The land alerts as a light dot screen in an outline, then the shore's as a solid line."""
+    screen = _dot_screen(size)
+    coast = water.filter(ImageFilter.MaxFilter(5))
+    for alert, mask, coastal in areas:
+        if coastal:
+            continue
+        colour = palette[alert.get("tone") or "alert"]
+        # A yellow of the panel's own for the dots: a mixed one comes out as specks of red, which
+        # would pass for quakes.
+        image.paste(palette["moderate_dot"] if alert.get("tone") == "moderate" else colour,
+                    mask=ImageChops.multiply(mask, screen))
+        # Its edge on land; along the shore the coastline already draws it.
+        edge = ImageChops.subtract(mask, mask.filter(ImageFilter.MinFilter(3)))
+        image.paste(colour, mask=ImageChops.subtract(edge, coast))
+    for alert, mask, coastal in areas:
+        if coastal:
+            image.paste(palette[alert.get("tone") or "alert"], mask=mask)
+
+
+def _callout_size(draw, fonts, quake, focus):
+    head = draw.textlength(f"M{float(quake.get('mag', 0)):.1f}", font=fonts(20))
+    width = max([head + 6 + draw.textlength(focus["title"], font=fonts(12))] +
+                [draw.textlength(line, font=fonts(12, index == 0)) for index, line in enumerate(focus["lines"])])
+    return round(width + 18), 32 + 16 * len(focus["lines"])
+
+
+def _draw_callout(draw, palette, fonts, box, quake, focus):
+    """The headline quake's box: its magnitude, where, when. Ink on the page's paper in a frame of
+    its colour, so every line reads on the panel."""
+    draw.rounded_rectangle(box, radius=6, fill=palette["paper"], outline=palette[focus.get("tone") or "ink"], width=2)
+    x, y = box[0] + 9, box[1]
+    head = f"M{float(quake.get('mag', 0)):.1f}"
+    draw.text((x, y + 16), head, font=fonts(20), fill=palette["ink"], anchor="lm")
+    draw.text((x + draw.textlength(head, font=fonts(20)) + 6, y + 18), focus["title"], font=fonts(12),
+              fill=palette["ink"], anchor="lm")
+    for index, line in enumerate(focus["lines"]):
+        draw.text((x, y + 37 + 16 * index), line, font=fonts(12, index == 0), fill=palette["ink"], anchor="lm")
+
+
+def _callout_box(point, radius, width, height, occupied, towns, water, frame):
+    """Where the headline quake's callout goes: off every mark, then near the quake and off the
+    water, whose outline makes the map recognisable, and off the smaller ``towns``."""
+    left, top, right, bottom = frame
+    best = None
+    for y in range(top, bottom - height + 1, 6):
+        for x in range(left, right - width + 1, 6):
+            box = (x, y, x + width, y + height)
+            gap = math.hypot(max(x - point[0], 0, point[0] - box[2]), max(y - point[1], 0, point[1] - box[3]))
+            if gap < radius + 8:
+                continue
+            wet = water.crop(box).histogram()[255] / (width * height)
+            hidden = sum(_overlaps(box, town) for town in towns)
+            score = (sum(_overlaps(box, other) for other in occupied), gap + 200 * wet + 15 * hidden)
+            if best is None or score < best[0]:
+                best = (score, box)
+    return best[1] if best else None
+
+
+# A power outage's bolt on the map: (width, height) from this many customers up, largest first.
+# Smaller outages are left to the strip's total unless they are near home; from
+# OUTAGE_LABEL_CUSTOMERS one carries its size beside it (at most OUTAGE_LABELS of them).
+OUTAGE_BOLTS = ((1000, (13, 21)), (100, (10, 16)), (0, (8, 13)))
+OUTAGE_SHOWN_CUSTOMERS = 100
+OUTAGE_NEAR_KM = 10
+OUTAGE_LABEL_CUSTOMERS = 1000
+OUTAGE_LABELS = 4
+
+
+def _draw_outages(draw, palette, manifest, size, points, occupied):
+    """The sizeable or nearby power outages inside the map as ink bolts, the small ones first so a
+    large one is never hidden. Returns (point, customers, reach) of the drawn ones, largest first."""
+    drawn = []
+    for outage in sorted(points, key=lambda item: item.get("customers", 0)):
+        customers = int(outage.get("customers", 0))
+        if customers < OUTAGE_SHOWN_CUSTOMERS and outage.get("distance_km", OUTAGE_NEAR_KM + 1) > OUTAGE_NEAR_KM:
+            continue
+        point = project(outage.get("lat"), outage.get("lon"), manifest, size)
+        if point is None:
+            continue
+        width, height = outage_bolt_size(customers)
+        draw_bolt(draw, point, (width, height), palette["ink"], palette["paper"])
+        occupied.append((point[0] - width / 2 - 1, point[1] - height / 2 - 1,
+                         point[0] + width / 2 + 1, point[1] + height / 2 + 1))
+        drawn.append((point, customers, height / 2))
+    return drawn[::-1]
+
+
 def _draw_fires(draw, palette, manifest, size, fires, hotspots, occupied):
-    """FIRMS hotspots as small flame-coloured squares and CAL FIRE incidents inside the map as
-    ringed fire icons; returns how many of each landed on the map."""
+    """FIRMS hotspots as small flames and CAL FIRE incidents inside the map as ringed fire icons;
+    returns how many of each landed on the map."""
     shown = {"hotspots": 0, "incidents": 0}
     for spot in hotspots:
         point = project(spot.get("lat"), spot.get("lon"), manifest, size)
         if point is None:
             continue
         x, y = point
-        draw.rectangle((x - 2.5, y - 2.5, x + 2.5, y + 2.5), fill=palette["quake_recent"], outline=palette["alert"])
+        draw_icon(draw, "fire", (x - 5, y - 5), 10, palette["moderate"], palette["paper"])
+        occupied.append((x - 5, y - 5, x + 5, y + 5))
         shown["hotspots"] += 1
     for fire in fires:
         point = project(fire.get("lat"), fire.get("lon"), manifest, size)
         if point is None:
             continue
         x, y = point
-        draw.ellipse((x - 10, y - 10, x + 10, y + 10), fill=palette["paper"], outline=palette["alert"], width=2)
-        draw_icon(draw, "fire", (x - 7, y - 7), 14, palette["alert"], palette["paper"])
-        occupied.append((x - 11, y - 11, x + 11, y + 11))
+        draw.ellipse((x - 11, y - 11, x + 11, y + 11), fill=palette["paper"], outline=palette["alert"], width=2)
+        draw_icon(draw, "fire", (x - 8, y - 8), 16, palette["alert"], palette["paper"])
+        occupied.append((x - 12, y - 12, x + 12, y + 12))
         shown["incidents"] += 1
     return shown
 
 
-def render_bay_map(size, palette, fonts, *, quakes, alerts, home, home_label, now, listed=(), focus=None,
-                   summary=None, fires=(), hotspots=(), outages=None, surf=None, marine=None):
-    """The Bay map with the page's live data drawn on it.
+LEGEND_ROW = 17
 
-    `alerts` carry the card's "number" and "tone"; numbered ones get the card's tag on their area.
-    `listed` are the ids the quake card lists: their magnitude chips show on the map too.
-    `focus` ({"id", "title", "detail", "tone"}) is the quake the callout explains.
-    `summary` is the near-home box's lines (title first).
-    `fires` (CAL FIRE incidents) and `hotspots` (FIRMS detections) mark the map where they fall.
-    `outages` ({"lines", "points"}) are the power outages: a bolt at each point and their note in
-    the ocean above the scale bar; `surf` ({"lines", "alert"}) is the breakers' note under the
-    near-home box; `marine` ({"name", "tone", "when"}) the Bay advisory on San Pablo Bay.
+
+def _legend_rows(quakes, now, has_faults, hotspots):
+    ages = {quake_age_class(quake, now) for quake in quakes}
+    rows = [(kind, label) for kind, label in (("day", "24 小时内"), ("recent", "3 天内"), ("old", "7 天内"))
+            if kind in ages]
+    if rows:
+        rows.insert(0, ("title", "地震"))
+    if hotspots:
+        rows.append(("hotspot", "卫星热点"))
+    if has_faults:
+        rows.append(("fault", "断层"))
+    return rows
+
+
+def _draw_legend(draw, palette, fonts, manifest, size, latitude, rows):
+    """What the marks mean, on the open ocean off the Peninsula, over a 10 km scale. Only marks the
+    map carries are listed. Returns the box it takes."""
+    left, bottom = 9, size[1] - 10
+    bounds = manifest["mercator_bounds"]
+    metres = (bounds["xmax"] - bounds["xmin"]) / size[0] * math.cos(math.radians(latitude))
+    length = 10000 / metres
+    ink, water = palette["ink"], palette["water"]
+    draw.line((left, bottom, left + length, bottom), fill=ink, width=2)
+    for x in (left, left + length):
+        draw.line((x, bottom - 4, x, bottom), fill=ink, width=2)
+    font = fonts(12)
+    draw.text((left + length + 5, bottom + 1), "10 km", font=font, fill=ink, anchor="ls",
+              stroke_width=2, stroke_fill=water)
+    top = bottom - 14 - LEGEND_ROW * len(rows)
+    y = top + LEGEND_ROW / 2
+    for kind, label in rows:
+        if kind == "title":
+            draw.text((left, y), label, font=font, fill=ink, anchor="lm", stroke_width=2, stroke_fill=water)
+            y += LEGEND_ROW
+            continue
+        if kind == "hotspot":
+            draw_icon(draw, "fire", (left - 1, y - 6), 12, palette["moderate"], water)
+        elif kind == "fault":
+            for x in (left, left + 5, left + 10):
+                draw.rectangle((x, y - 1, x + 1, y), fill=palette["fault"])
+        else:
+            _quake_dot(draw, palette, (left + 5, y), 4.5 if kind != "old" else 3, kind)
+        draw.text((left + 17, y), label, font=font, fill=ink, anchor="lm", stroke_width=2, stroke_fill=water)
+        y += LEGEND_ROW
+    return (0, top - 3, 86, size[1])
+
+
+def _quake_dot(draw, palette, centre, radius, age):
+    """A quake: solid in its age's colour, a small ring once it is older than three days."""
+    x, y = centre
+    box = (x - radius, y - radius, x + radius, y + radius)
+    if age == "old":
+        draw.ellipse(box, fill=palette["paper"], outline=palette["ink"], width=1)
+    else:
+        draw.ellipse(box, fill=palette["quake_day" if age == "day" else "quake_recent"],
+                     outline=palette["paper"], width=1)
+
+
+def render_bay_map(palette, fonts, *, quakes, alerts, home, home_label, now, focus=None, fires=(), hotspots=(),
+                   outages=()):
+    """The Bay map (MAP_SIZE) with the page's live data drawn on it.
+
+    `alerts` are the card's rows, most severe first, with their "number" and "tone"; a row that
+    gathers several notices carries them as "parts". Numbered ones get the card's tag on their area.
+    `focus` ({"id", "title", "lines", "tone"}) is the quake the callout explains.
+    `fires` (CAL FIRE incidents), `hotspots` (FIRMS detections) and `outages` (PG&E's points) mark
+    the map where they fall.
     """
-    manifest = read_manifest(BAY_MAP)
-    if tuple(size) != tuple(manifest["image_size"]):
-        raise ValueError("Bay Alerts map is drawn at its exported size only")
-    water, faults, shade = _layers(BAY_MAP, manifest)
-    with safe_open_image(ASSETS / f"{BAY_MAP}-waterlines.png", limits=_LIMITS) as source:
-        waterlines = source.convert("L")
+    size = MAP_SIZE
+    manifest, water = bay_view()
     image = Image.new("RGB", size, palette["paper"])
-    image.paste(palette["relief"], mask=_stipple(shade, palette["relief_density"]))
-    # Only the 500 m lines: the 100 m ones filled the hills with dots that fought the labels.
-    _draw_contours(image, palette, size, minor=False)
     image.paste(palette["water"], mask=water)
-    areas = _draw_alert_areas(image, palette, alerts, water, manifest, size)
-    image.paste(palette["water_line"], mask=waterlines)
-    image.paste(palette["fault"], mask=faults)
+    areas = alert_areas(alerts, water, manifest, size)
+    _draw_alert_areas(image, palette, areas, water, size)
+    image.paste(palette["water_line"], mask=ImageChops.subtract(water, water.filter(ImageFilter.MinFilter(3))))
     draw = ImageDraw.Draw(image)
-    frame = (2, 2, size[0] - 2, size[1] - 20)
-    rings = _draw_home_rings(draw, palette, manifest, size, home)
+    frame = (4, 4, size[0] - 4, size[1] - 4)
+    faults = _draw_faults(draw, palette, manifest, size)
+    for _name, points in BRIDGES:
+        pixels = [project(lat, lon, manifest, size) for lat, lon in points]
+        if None not in pixels:
+            draw.line(pixels, fill=palette["ink"], width=1)
+    legend_rows = _legend_rows(quakes, now, faults, any(
+        project(spot.get("lat"), spot.get("lon"), manifest, size) for spot in hotspots))
+    occupied = [_draw_legend(draw, palette, fonts, manifest, size, home[0], legend_rows)]
 
-    decks = _draw_bridges(draw, palette, manifest, size)
-    # The north arrow and the scale bar are drawn last, but their corners are kept free.
-    occupied = [(size[0] - 26, 6, size[0] - 6, 44), (4, size[1] - 46, 132, size[1] - 22)]
-    occupied += _draw_fault_labels(image, faults, palette, fonts, manifest, size)
-    for _code, lat, lon in AIRPORTS:
-        point = project(lat, lon, manifest, size)
-        if point is not None:
-            draw.ellipse((point[0] - 8, point[1] - 8, point[0] + 8, point[1] + 8), fill=palette["paper"])
-            _draw_plane(draw, point[0], point[1], palette["ink"])
-            occupied.append((point[0] - 8, point[1] - 8, point[0] + 8, point[1] + 8))
-
-    listed = set(listed)
-    focus_id = focus.get("id") if focus else None
-    focus_quake = next((quake for quake in quakes if focus_id is not None and quake.get("id") == focus_id), None)
+    focus_quake = next((quake for quake in quakes if focus and quake.get("id") == focus["id"]), None)
 
     def rank(quake):
-        age = quake_age_class(quake, now)
+        """Beyond the map only the week's strongest quake and other strong recent ones are news."""
         if quake is focus_quake:
-            order = 0
-        elif quake.get("id") in listed:
-            order = 1
-        elif age != "old":
-            order = 2 if age == "day" else 3
-        else:
-            return None
-        return (order, -float(quake.get("mag", 0)))
+            return (0, 0.0)
+        if float(quake.get("mag", 0)) >= SHOCK_MAGNITUDE and quake_age_class(quake, now) != "old":
+            return (1, -float(quake["mag"]))
+        return None
 
     fire_marks = _draw_fires(draw, palette, manifest, size, fires, hotspots, occupied)
+    outage_marks = _draw_outages(draw, palette, manifest, size, outages, occupied)
     groups = _edge_groups(quakes, manifest, size, rank)
     home_point = project(home[0], home[1], manifest, size)
     focus_point = project(focus_quake.get("lat"), focus_quake.get("lon"), manifest, size) if focus_quake else None
-    beyond = focus_point is None and focus_quake is not None
-    if beyond:
-        # Beyond the map its edge arrow and one chip name it (the card lists the rest): a line and
-        # a callout for a quake that is not on the map only covered what is.
-        focus_point = None
-    # The headline callout keeps off the line, so it can be followed from home to the quake.
-    line_boxes = []
     if home_point is not None and focus_point is not None:
         # A dashed ink line from home to the headline quake, its distance written on it.
-        # (Ink, not the quake's colour: a red line would read as one more fault.)
         _dashed(draw, home_point, focus_point, palette["ink"])
 
-    # Small quake dots and town dots stay free for place names, but the live labels avoid them.
-    markers, dots, small_dots = [], {}, []
-    for _name, lat, lon, _font_size in CITIES:
-        point = project(lat, lon, manifest, size)
-        if point is not None:
-            small_dots.append((point[0] - 3, point[1] - 3, point[0] + 3, point[1] + 3))
-    towns = len(small_dots)
-    outage_marks = _draw_outages(draw, palette, manifest, size, (outages or {}).get("points") or [], occupied,
-                                 small_dots)
+    markers, dots = [], {}
     order = sorted(quakes, key=lambda quake: (quake_age_class(quake, now) != "old",
                                                quake_age_class(quake, now) == "day", float(quake.get("mag", 0)),
                                                quake.get("time") or ""))
@@ -907,19 +720,19 @@ def render_bay_map(size, palette, fonts, *, quakes, alerts, home, home_label, no
         markers.append((quake, {"id": quake.get("id"), "visible": point is not None}))
         if point is None:
             continue
-        x, y = point
         radius = quake_radius(quake.get("mag", 1.5))
-        age = quake_age_class(quake, now)
-        colour = palette["quake_day"] if age == "day" else palette["quake_recent"] if age == "recent" else None
-        if float(quake.get("mag", 0)) >= SHOCK_MAGNITUDE:
-            # Shock rings: a strong quake reads at a glance.
-            for gap, width in ((4, 2), (9, 1)):
-                draw.ellipse((x - radius - gap, y - radius - gap, x + radius + gap, y + radius + gap),
-                             outline=colour or palette["ink"], width=width)
-        box = (x - radius, y - radius, x + radius, y + radius)
-        draw.ellipse(box, fill=colour, outline=palette["ink"], width=1)
+        _quake_dot(draw, palette, point, radius, quake_age_class(quake, now))
         dots[id(quake)] = (point, radius)
-        (occupied if radius >= 5 else small_dots).append(box)
+    if focus_point is not None:
+        # Two rings around the headline quake, so the eye lands there first.
+        radius = dots[id(focus_quake)][1]
+        for gap in (4, 8):
+            reach = radius + gap
+            draw.ellipse((focus_point[0] - reach, focus_point[1] - reach, focus_point[0] + reach,
+                          focus_point[1] + reach), outline=palette[focus.get("tone") or "ink"], width=2 if gap == 4 else 1)
+    dot_boxes = {key: (x - radius, y - radius, x + radius, y + radius) for key, ((x, y), radius) in dots.items()}
+    occupied += [box for key, box in dot_boxes.items() if dots[key][1] >= 4]
+    small_dots = [box for key, box in dot_boxes.items() if dots[key][1] < 4]
 
     if home_point is not None:
         x, y = home_point
@@ -928,117 +741,113 @@ def render_bay_map(size, palette, fonts, *, quakes, alerts, home, home_label, no
         draw_icon(draw, "home", (x - 7, y - 8), 14, palette["home_ink"], palette["home"])
         occupied.append((x - 13, y - 13, x + 13, y + 13))
         if home_label:
-            font = fonts(13)
-            box = draw.textbbox((x + 15, y - 9), home_label, font=font, stroke_width=2)
-            draw.text((x + 15, y - 9), home_label, font=font, fill=palette["home"],
-                      stroke_width=2, stroke_fill=palette["home_ink"])
-            occupied.append(box)
+            font = fonts(15)
+            spots = [((x + 16, y), "lm"), ((x - 16, y), "rm"), ((x, y + 15), "mt"), ((x, y - 15), "mb")]
+            boxes = [draw.textbbox(spot, home_label, font=font, anchor=anchor, stroke_width=2) for spot, anchor in spots]
+            best = min(range(len(spots)), key=lambda index: sum(_overlaps(boxes[index], other) for other in occupied))
+            draw.text(spots[best][0], home_label, font=font, fill=palette["home"], anchor=spots[best][1],
+                      stroke_width=1, stroke_fill=palette["home_ink"])
+            occupied.append(boxes[best])
 
     if home_point is not None and focus_point is not None:
         distance_box = _draw_distance(draw, palette, fonts, home_point, focus_point, focus_quake)
         if distance_box is not None:
             occupied.append(distance_box)
-        steps = max(1, int(math.dist(home_point, focus_point) // 10))
-        line_boxes = [(home_point[0] + (focus_point[0] - home_point[0]) * step / steps - 3,
-                       home_point[1] + (focus_point[1] - home_point[1]) * step / steps - 3,
-                       home_point[0] + (focus_point[0] - home_point[0]) * step / steps + 3,
-                       home_point[1] + (focus_point[1] - home_point[1]) * step / steps + 3)
-                      for step in range(2, steps - 1)]
+        steps = max(1, int(math.dist(home_point, focus_point) // 8))
+        occupied += [(home_point[0] + (focus_point[0] - home_point[0]) * step / steps - 3,
+                      home_point[1] + (focus_point[1] - home_point[1]) * step / steps - 3,
+                      home_point[0] + (focus_point[0] - home_point[0]) * step / steps + 3,
+                      home_point[1] + (focus_point[1] - home_point[1]) * step / steps + 3)
+                     for step in range(1, steps)]
 
-    # Live data goes down before place names, which then avoid it: the near-home box, alert tags,
-    # edge arrows, the headline callout and magnitude chips.
-    summary_box = _draw_summary(draw, palette, fonts, summary, occupied + small_dots, frame) if summary else None
-    if summary_box:
-        occupied.append(summary_box)
-    # The power and the sea share the ocean with it: the outages' note stands on the scale bar,
-    # the surf's hangs under the near-home box, both as wide as that box.
-    note_width = round(summary_box[2] - summary_box[0]) if summary_box else 0
-    outage_box = surf_box = bay_box = None
-    if outages and outages.get("lines"):
-        floor = size[1] - 46 - NOTE_GAP
-        outage_box = _place_note(
-            draw, palette, fonts, outages, lambda centre: _bolt(draw, centre, (7, 11), palette["ink"], palette["paper"]),
-            # A county's row may reach a coast town's dot: the town then goes without its dot.
-            lambda height: range(floor - height, SUMMARY_CORNERS[0][1] - 1, -2), occupied + small_dots[towns:], frame,
-            note_width)
-        if outage_box:
-            occupied.append(outage_box)
-    if surf and surf.get("lines"):
-        ceiling = summary_box[3] + NOTE_GAP if summary_box else SUMMARY_CORNERS[0][1]
-        surf_box = _place_note(
-            draw, palette, fonts, surf,
-            lambda centre: draw_icon(draw, "flood", (centre[0] - 6, centre[1] - 6), 12, palette["water_line"],
-                                     palette["paper"]),
-            lambda height: range(round(ceiling), size[1] - 46 - height, 2), occupied + small_dots, frame, note_width)
-        if surf_box:
-            occupied.append(surf_box)
-    if marine:
-        bay_box = _draw_bay_notice(draw, palette, fonts, manifest, size, marine, occupied + small_dots, frame)
-        if bay_box:
-            occupied.append(bay_box)
-    tag_font = fonts(12)
-    tag_width, tag_height = alert_tag_size(tag_font)
-    tags = []
-    for alert, mask in areas:
-        if not alert.get("number"):
-            continue
-        box = _tag_spot(mask, tag_width, tag_height, occupied + small_dots, frame)
-        if box is None:
-            continue
-        draw.rounded_rectangle((box[0] - 1, box[1] - 1, box[2] + 1, box[3] + 1), radius=6, fill=palette["paper"])
-        draw_alert_tag(draw, palette, tag_font, box[:2], alert["number"], alert.get("kind"), alert.get("tone"))
-        occupied.append(box)
-        tags.append({"number": alert["number"], "box": box})
-
-    chip_font = fonts(11)
-    callout, edge_ids = None, set()
+    edge_ids = set()
     for group in groups:
+        lead = group["quake"]
         edge_ids.update(id(quake) for quake in group["quakes"])
-        fill, _ink = quake_chip_colors(quake_age_class(group["quake"], now), palette)
-        reach = EDGE_ARROW_SIZE
-        if group["quake"] is focus_quake:
-            # The headline quake's arrow is larger and takes its callout's colour.
-            reach, fill = FOCUS_ARROW_SIZE, palette[focus["tone"]] if focus.get("tone") else fill
+        fill, _ink = quake_chip_colors(quake_age_class(lead, now), palette)
+        reach = FOCUS_ARROW_SIZE if lead is focus_quake else EDGE_ARROW_SIZE
         occupied.append(_draw_arrow(draw, palette, group["edge"], group["direction"], fill, reach))
-    if focus_quake is not None and id(focus_quake) in dots:
-        (x, y), radius = dots[id(focus_quake)]
+
+    labels = []
+
+    def place_label(name, point, font):
+        (x, y), width = point, draw.textlength(name, font=font)
+        for dx, anchor in ((6, "lm"), (-6, "rm"), (0, "mt"), (0, "mb")):
+            spot = (x + dx, y + (5 if anchor == "mt" else -5 if anchor == "mb" else 0))
+            box = draw.textbbox(spot, name, font=font, anchor=anchor, stroke_width=2)
+            if (box[0] < frame[0] or box[1] < frame[1] or box[2] > frame[2] or box[3] > frame[3]
+                    or any(_overlaps(box, other) for other in occupied + small_dots + labels)):
+                continue
+            if not any(math.dist(point, centre) <= radius + 3 for centre, radius in dots.values()):
+                draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=palette["ink"], outline=palette["paper"])
+            draw.text(spot, name, font=font, fill=palette["ink"], anchor=anchor, stroke_width=2,
+                      stroke_fill=palette["paper"])
+            labels.append(box)
+            return width
+        return 0
+
+    cities = [(name, project(lat, lon, manifest, size), size_) for name, lat, lon, size_ in CITIES]
+    cities = [(name, point, size_) for name, point, size_ in cities if point is not None]
+    # The three large cities first: everything after keeps clear of them.
+    for name, point, font_size in cities:
+        if font_size >= 15:
+            place_label(name, point, fonts(font_size))
+    occupied += labels
+    labels_large = len(labels)
+    labels.clear()
+
+    callout = None
+    if focus_point is not None:
         width, height = _callout_size(draw, fonts, focus_quake, focus)
-        corners = _around(x, y, width, height, (radius + 12, radius + 32))
-        box = (_free_box(width, height, corners, occupied + small_dots + line_boxes, frame)
-               or _free_box(width, height, corners, occupied + small_dots, frame)
-               or _clamped(corners[0], width, height, frame))
-        _leader(draw, (x, y), box, palette["ink"], gap=radius + 1)
-        _draw_callout(draw, palette, fonts, box, focus_quake, focus)
-        occupied.append(box)
-        callout = box
+        radius = dots[id(focus_quake)][1]
+        towns = [(x - 4, y - 8, x + 40, y + 8) for _name, (x, y), font_size in cities if font_size < 15]
+        callout = _callout_box(focus_point, radius + 6, width, height, occupied, towns, water, frame)
+        if callout is not None:
+            _leader(draw, focus_point, callout, palette["ink"], gap=radius + 9)
+            _draw_callout(draw, palette, fonts, callout, focus_quake, focus)
+            occupied.append(callout)
+
+    chip_font = fonts(12)
     for group in groups:
         lead, (x, y) = group["quake"], group["edge"]
         extra = f"{float(lead.get('distance_km', 0)):.0f} km"
         if lead is focus_quake:
             extra += f" · {focus['title']}"
-        elif len(group["quakes"]) > 1:
-            extra += f" · {len(group['quakes'])} 次"
-        width = _chip_width(draw, chip_font, lead) + 8 + draw.textlength(extra, font=fonts(10, False))
-        height = 15
-        corners = _edge_corners((x, y), group["side"], width, height)
-        box = (_free_box(width, height, corners, occupied + small_dots, frame)
-               or _clamped(corners[0], width, height, frame))
-        _leader(draw, (x, y), box, palette["ink"], gap=8)
+        width = _chip_width(draw, chip_font, lead) + 8 + draw.textlength(extra, font=chip_font)
+        box = _free_box(width, CHIP_HEIGHT, _edge_corners((x, y), group["side"], width, CHIP_HEIGHT),
+                        occupied, frame)
+        if box is None:
+            continue
         chip = _draw_chip(draw, palette, chip_font, box[:2], lead, now)
-        draw.text((chip[2] + 4, chip[1] + 7.5), extra, font=fonts(10, False), fill=palette["ink"],
+        draw.text((chip[2] + 5, chip[1] + CHIP_HEIGHT / 2), extra, font=chip_font, fill=palette["ink"],
                   anchor="lm", stroke_width=2, stroke_fill=palette["paper"])
         occupied.append(box)
 
+    tag_font = fonts(13)
+    tag_width, tag_height = alert_tag_size(tag_font)
+    tags = []
+    for alert, mask, _coastal in areas:
+        if not alert.get("number") or mask.histogram()[255] < TAG_AREA_MIN:
+            continue
+        box = _tag_spot(mask, tag_width, tag_height, occupied + small_dots, frame)
+        if box is None:
+            continue
+        draw.rounded_rectangle((box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2), radius=7, fill=palette["paper"])
+        draw_alert_tag(draw, palette, tag_font, box[:2], alert["number"], alert.get("kind"), alert.get("tone"))
+        occupied.append(box)
+        tags.append({"number": alert["number"], "box": box})
+
     chips = set()
     for quake in sorted(quakes, key=lambda quake: -float(quake.get("mag", 0))):
-        if quake is focus_quake or id(quake) not in dots:
+        if quake is focus_quake or id(quake) not in dots or float(quake.get("mag", 0)) < SHOCK_MAGNITUDE:
             continue
-        if quake.get("id") not in listed and float(quake.get("mag", 0)) < SHOCK_MAGNITUDE:
+        if focus_quake is not None and distance_km(quake["lat"], quake["lon"], focus_quake["lat"],
+                                                   focus_quake["lon"]) <= SWARM_KM:
             continue
         (x, y), radius = dots[id(quake)]
         width = _chip_width(draw, chip_font, quake)
-        others = occupied + [dot for dot in small_dots if not _overlaps(dot, (x - 1, y - 1, x + 1, y + 1))]
-        box = _free_box(width, 15, _around(x, y, width, 15, (radius + 3, radius + 12)), others, frame)
+        box = _free_box(width, CHIP_HEIGHT, _around(x, y, width, CHIP_HEIGHT, (radius + 3, radius + 12)),
+                        [other for other in occupied if other != dot_boxes[id(quake)]], frame)
         if box is None:
             continue
         _leader(draw, (x, y), box, palette["ink"], gap=radius + 1)
@@ -1049,128 +858,26 @@ def render_bay_map(size, palette, fonts, *, quakes, alerts, home, home_label, no
     for (x, y), customers, reach in [mark for mark in outage_marks if mark[1] >= OUTAGE_LABEL_CUSTOMERS][:OUTAGE_LABELS]:
         text = f"{customers:,} 户"
         width = draw.textlength(text, font=chip_font) + 4
-        box = _free_box(width, 13, _around(x, y, width, 13, (reach + 3, reach + 10)), occupied + small_dots, frame)
+        box = _free_box(width, 14, _around(x, y, width, 14, (reach + 2, reach + 9)), occupied, frame)
         if box:
-            draw.text((box[0] + 2, box[1] + 6.5), text, font=chip_font, fill=palette["ink"], anchor="lm",
+            draw.text((box[0] + 2, box[1] + 7), text, font=chip_font, fill=palette["ink"], anchor="lm",
                       stroke_width=2, stroke_fill=palette["paper"])
             occupied.append(box)
 
-    occupied += _label_rings(draw, palette, fonts, rings, occupied + small_dots, frame)
+    for name, point, font_size in cities:
+        if font_size < 15:
+            place_label(name, point, fonts(font_size, False))
+
     for quake, marker in markers:
         marker["edge"] = id(quake) in edge_ids
         marker["chip"] = id(quake) in chips or quake is focus_quake
-
-    labels = []
-
-    def place_label(name, x, y, font, dot=True, gap=5, own=None):
-        width = draw.textlength(name, font=font)
-        lift = font.size * 0.6
-        others = [box for box in occupied + labels if box != own]
-        for dx, dy in ((gap, -lift), (-width - gap, -lift), (-width / 2, 3), (-width / 2, -lift * 2 - 6),
-                       (gap, 2), (-width - gap, 2)):
-            box = draw.textbbox((x + dx, y + dy), name, font=font, stroke_width=2)
-            inside = box[0] >= 2 and box[1] >= 2 and box[2] <= size[0] - 2 and box[3] <= size[1] - 22
-            if inside and not any(_overlaps(box, other) for other in others):
-                # A town dot never sits on a quake: the quake marks the spot.
-                covered = outage_box is not None and _overlaps(outage_box, (x - 3, y - 3, x + 3, y + 3))
-                if dot and not covered and not any(
-                        math.dist((x, y), point) <= radius + 2 for point, radius in dots.values()):
-                    draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=palette["ink"])
-                draw.text((x + dx, y + dy), name, font=font, fill=palette["ink"],
-                          stroke_width=2, stroke_fill=palette["paper"])
-                labels.append(box)
-                return True
-        return False
-
-    # Major cities, then airport codes, then smaller towns, then bridge names.
-    for name, lat, lon, font_size in CITIES:
-        point = project(lat, lon, manifest, size)
-        if point is not None and font_size >= 12:
-            place_label(name, point[0], point[1], fonts(font_size, False))
-    for code, lat, lon in AIRPORTS:
-        point = project(lat, lon, manifest, size)
-        if point is not None:
-            plane = (point[0] - 8, point[1] - 8, point[0] + 8, point[1] + 8)
-            place_label(code, point[0], point[1], fonts(10), dot=False, gap=10, own=plane)
-    for name, lat, lon, font_size in CITIES:
-        point = project(lat, lon, manifest, size)
-        if point is not None and font_size < 12:
-            place_label(name, point[0], point[1], fonts(font_size, False))
-    bridge_font = fonts(10, False)
-    for name, pixels in decks:
-        if name not in NAMED_BRIDGES:
-            continue
-        middle = pixels[len(pixels) // 2] if len(pixels) > 2 else (
-            (pixels[0][0] + pixels[-1][0]) / 2, (pixels[0][1] + pixels[-1][1]) / 2)
-        place_label(name, middle[0], middle[1], bridge_font, dot=False, gap=6)
-
-    _draw_north_arrow(draw, palette, fonts, (size[0] - 24, 10))
-    _draw_scale_bar(draw, palette, fonts, manifest, size, home[0])
-    _draw_legend(image, draw, palette, fonts, size, [alert.get("tone") for alert, _mask in areas])
     image.info["map_markers"] = [marker for _quake, marker in markers]
-    image.info["map_labels"] = len(labels)
+    image.info["map_labels"] = labels_large + len(labels)
     image.info["alert_tags"] = tags
     image.info["map_callout"] = callout
-    image.info["map_summary"] = summary_box
-    image.info["home_rings"] = [km for km, _centre, _radius in rings]
     image.info["fire_marks"] = fire_marks
     image.info["outage_marks"] = len(outage_marks)
-    image.info["outage_box"], image.info["surf_box"], image.info["marine_tag"] = outage_box, surf_box, bay_box
     return image
-
-
-def _draw_north_arrow(draw, palette, fonts, origin):
-    x, y = origin
-    draw.polygon([(x + 8, y), (x + 15, y + 18), (x + 8, y + 14), (x + 1, y + 18)], fill=palette["ink"])
-    draw.text((x + 8, y + 20), "N", font=fonts(11), fill=palette["ink"], anchor="mt",
-              stroke_width=2, stroke_fill=palette["paper"])
-
-
-def _draw_scale_bar(draw, palette, fonts, manifest, size, latitude):
-    bounds = manifest["mercator_bounds"]
-    meters_per_pixel = (bounds["xmax"] - bounds["xmin"]) / size[0] * math.cos(math.radians(latitude))
-    length = 20000 / meters_per_pixel
-    left, bottom = 10, size[1] - 30
-    draw.rectangle((left - 3, bottom - 15, left + length + 34, bottom + 5), fill=palette["paper"])
-    draw.line((left, bottom, left + length, bottom), fill=palette["ink"], width=2)
-    for x in (left, left + length / 2, left + length):
-        draw.line((x, bottom - 4, x, bottom), fill=palette["ink"], width=1)
-    draw.text((left + length + 4, bottom + 1), "20 km", font=fonts(11, False), fill=palette["ink"], anchor="ls")
-
-
-def _draw_legend(image, draw, palette, fonts, size, alert_tones=()):
-    top = size[1] - 18
-    draw.rectangle((0, top, size[0], size[1]), fill=palette["paper"])
-    draw.line((0, top, size[0], top), fill=palette["rule"], width=1)
-    font = fonts(11, False)
-    x, y = 8, top + 9
-    for kind, label in (("day", "24 小时"), ("recent", "3 天"), ("old", "7 天")):
-        box = (x, y - 5, x + 10, y + 5)
-        if kind == "day":
-            draw.ellipse(box, fill=palette["quake_day"], outline=palette["ink"])
-        elif kind == "recent":
-            draw.ellipse(box, fill=palette["quake_recent"], outline=palette["ink"])
-        else:
-            draw.ellipse(box, outline=palette["ink"])
-        draw.text((x + 14, y), label, font=font, fill=palette["ink"], anchor="lm")
-        x += 14 + draw.textlength(label, font=font) + 10
-    draw.ellipse((x, y - 6, x + 12, y + 6), outline=palette["rule"], width=1)
-    draw.text((x + 16, y), "距家", font=font, fill=palette["ink"], anchor="lm")
-    x += 16 + draw.textlength("距家", font=font) + 10
-    if alert_tones:
-        swatch = Image.new("L", (12, 12), 0)
-        ImageDraw.Draw(swatch).rectangle((0, 0, 11, 11), fill=255)
-        hatch = ImageChops.multiply(swatch, _hatch_lines((12, 12), 0, spacing=4))
-        image.paste(palette[alert_tones[0] or "alert"], (int(x), int(y - 6)), hatch)
-        draw.rectangle((x, y - 6, x + 11, y + 5), outline=palette[alert_tones[0] or "alert"])
-        draw.text((x + 16, y), "预警区", font=font, fill=palette["ink"], anchor="lm")
-        x += 16 + draw.textlength("预警区", font=font) + 10
-    draw.line((x, y, x + 16, y), fill=palette["fault"], width=2)
-    draw.text((x + 20, y), "活动断层", font=font, fill=palette["ink"], anchor="lm")
-    # The map's sources by their logos (the faults and quakes USGS', the warning zones NWS').
-    paper, ink = rgb(palette["paper"]), rgb(palette["ink"])
-    if paste_logos(image, ("usgs", "nws"), size[0] - 8, y, LEGEND_LOGO_HEIGHT, ink if sum(paper) < sum(ink) else None) is None:
-        draw.text((size[0] - 8, y), "USGS · NWS", font=font, fill=palette["ink"], anchor="rm")
 
 
 def rgb(colour):

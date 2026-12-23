@@ -139,6 +139,9 @@ def test_eonet_events_are_cleaned_and_bounded_to_california():
                        "magnitudeValue": 1365, "magnitudeUnit": "acres"}]},
         {"id": "E2", "title": "Wildfire - Far Away", "categories": [{"id": "wildfires"}],
          "geometry": [{"type": "Point", "date": "2026-10-16T00:00:00Z", "coordinates": [-100.0, 30.0]}]},
+        # Inside the box around California, but in the next state.
+        {"id": "E3", "title": "Wildfire Marsh 2, Yuma, Arizona", "categories": [{"id": "wildfires"}],
+         "geometry": [{"type": "Point", "date": "2026-10-16T00:00:00Z", "coordinates": [-114.4, 32.7]}]},
     ]}, NOW)
 
     assert [item["title"] for item in data["items"]] == ["COOLEY, Mendocino"]
@@ -230,6 +233,7 @@ def test_column_cards_always_fill_the_column_and_never_list_more_than_they_have(
     rows, heights = plan_column(counts)
 
     assert sum(heights.values()) == render.COLUMN_SPACE
+    assert rows.pop("event_map") in (0, 1)
     for name, shown in rows.items():
         assert 0 <= shown <= counts.get(name, 0)
 
@@ -250,8 +254,10 @@ def test_alerts_take_the_space_first_and_the_cards_below_shrink():
     assert two["alerts"] == 2
     assert two["quakes"] + two["events"] < quiet["quakes"] + quiet["events"]
     # A busy warning day: the cards below keep only their smallest useful size.
-    assert (busy["quakes"], busy["events"]) == (1, 2)
-    assert busy["alerts"] == 3 and heights["alerts"] > heights["quakes"]
+    assert (busy["quakes"], busy["events"], busy["event_map"]) == (1, 1, 0)
+    # Five alerts all show: the events give up their minimap for them.
+    assert busy["alerts"] == 5 and heights["alerts"] > heights["quakes"]
+    assert two["event_map"] == quiet["event_map"] == 1
 
 
 def test_listed_quakes_prefer_m2_but_fill_with_smaller_ones_newest_first():
@@ -284,7 +290,7 @@ def test_zoomed_map_asset_matches_its_manifest_and_frames_the_inner_bay():
     asset = map_view.ASSETS / f"{map_view.BAY_MAP}.png"
     assert hashlib.sha256(asset.read_bytes()).hexdigest() == manifest["asset_sha256"]
     size = tuple(manifest["image_size"])
-    for name in ("瓦列霍", "旧金山", "圣何塞", "半月湾", "利弗莫尔"):
+    for name in ("康科德", "旧金山", "圣何塞", "半月湾", "利弗莫尔"):
         lat, lon = next((lat, lon) for city, lat, lon, _size in map_view.CITIES if city == name)
         assert map_view.project(lat, lon, manifest, size) is not None, name
     # Napa and Santa Cruz are outside the zoomed frame now.
@@ -293,27 +299,28 @@ def test_zoomed_map_asset_matches_its_manifest_and_frames_the_inner_bay():
     assert map_view.project(36.9741, -122.0308, manifest, size, clip=False)[1] > size[1]
 
 
-def test_bridges_airports_and_fault_names_land_on_the_map():
+def test_the_page_shows_the_inner_bay_with_its_towns_bridges_and_faults():
     from plugins.bay_alerts import map_view
 
-    manifest = map_view.read_manifest(map_view.BAY_MAP)
-    size = tuple(manifest["image_size"])
-    water, faults, _shade = map_view._layers(map_view.BAY_MAP, manifest)
+    manifest, water = map_view.bay_view()
+    size = map_view.MAP_SIZE
+    assert water.size == size and tuple(manifest["image_size"]) == size
+    full = map_view.read_manifest(map_view.BAY_MAP)
+    for name, lat, lon, _size in map_view.CITIES:
+        x, y = map_view.project(lat, lon, manifest, size)
+        full_x, full_y = map_view.project(lat, lon, full, tuple(full["image_size"]))
+        # The same scale as the whole raster, MAP_TOP rows further up.
+        assert abs(x - full_x) < 0.01 and abs(y - (full_y - map_view.MAP_TOP)) < 0.01, name
     for name, points in map_view.BRIDGES:
         pixels = [map_view.project(lat, lon, manifest, size) for lat, lon in points]
-        assert all(pixels), name
-        samples = [
-            water.getpixel((int(x0 + (x1 - x0) * step / 20), int(y0 + (y1 - y0) * step / 20)))
-            for (x0, y0), (x1, y1) in zip(pixels, pixels[1:]) for step in range(21)
-        ]
-        # Most of a deck is over water (the Bay Bridge crosses Yerba Buena Island midway).
-        assert sum(1 for value in samples if value) / len(samples) >= 0.5, name
-    for code, lat, lon in map_view.AIRPORTS:
-        point = map_view.project(lat, lon, manifest, size)
-        assert point and not water.getpixel((int(point[0]), int(point[1]))), code
-    for name, lat, lon, _side in map_view.FAULT_LABELS:
-        anchor = map_view.project(lat, lon, manifest, size)
-        assert map_view._fault_frame(faults, anchor, size) is not None, name
+        assert None not in pixels, name
+        middle = [((x0 + x1) / 2, (y0 + y1) / 2) for (x0, y0), (x1, y1) in zip(pixels, pixels[1:])]
+        assert any(water.getpixel((round(x), round(y))) for x, y in middle), name
+    palette = render._palette({})
+    from PIL import Image, ImageDraw
+    image = Image.new("RGB", size, palette["paper"])
+    assert map_view._draw_faults(ImageDraw.Draw(image), palette, manifest, size) == len(map_view.MAP_FAULTS)
+    assert palette["fault"] in set(image.get_flattened_data())
 
 
 def _bay_map(quakes=(), alerts=(), **options):
@@ -322,13 +329,14 @@ def _bay_map(quakes=(), alerts=(), **options):
 
     palette = render._palette({"_inkypi_theme": {"mode": "day"}})
     canvas = PageCanvas(palette)
-    return map_view.render_bay_map((440, 408), palette, canvas.font, quakes=list(quakes), alerts=list(alerts),
+    return map_view.render_bay_map(palette, canvas.font, quakes=list(quakes), alerts=list(alerts),
                                    home=list(HOME), home_label="家", now=NOW, **options)
 
 
-def test_recent_quakes_beyond_the_map_get_an_edge_arrow_and_old_unlisted_ones_do_not():
+def test_only_strong_recent_quakes_beyond_the_map_and_the_headline_one_get_an_edge_arrow():
     quakes = sources.normalize_quakes({"features": [
         _quake("gilroy", 3.1, 3, lat=36.95, lon=-121.55),
+        _quake("small", 2.4, 3, lat=38.45, lon=-122.60),
         _quake("old", 3.4, 120, lat=36.80, lon=-120.90),
         _quake("near", 2.2, 2),
     ]}, HOME, NOW)["items"]
@@ -338,10 +346,10 @@ def test_recent_quakes_beyond_the_map_get_an_edge_arrow_and_old_unlisted_ones_do
     markers = {marker["id"]: marker for marker in image.info["map_markers"]}
     assert markers["near"]["visible"] and not markers["near"]["edge"]
     assert not markers["gilroy"]["visible"] and markers["gilroy"]["edge"]
-    assert not markers["old"]["visible"] and not markers["old"]["edge"]
-    # A quake the card lists, or the week's strongest, keeps its arrow however old it is.
-    listed = _bay_map(quakes, listed=["old"])
-    assert {marker["id"]: marker for marker in listed.info["map_markers"]}["old"]["edge"]
+    assert not markers["small"]["edge"] and not markers["old"]["visible"] and not markers["old"]["edge"]
+    # The week's strongest keeps its arrow however old it is.
+    headline = _bay_map(quakes, focus=render.focus_quake(quakes, NOW))
+    assert {marker["id"]: marker for marker in headline.info["map_markers"]}["old"]["edge"]
 
 
 def test_quakes_beyond_the_map_in_one_direction_share_an_arrow():
@@ -377,28 +385,33 @@ def _zoned_alert(event, zones, severity="Minor", counties=("San Francisco",)):
             "severity": severity, "counties": list(counties), "zones": list(zones), "polygon": None}
 
 
-def test_shore_hazards_mark_only_the_shore_and_others_their_whole_zone():
+def test_a_spot_on_the_map_belongs_to_the_most_severe_alert_that_covers_it():
+    from PIL import ImageChops, ImageFilter
+
     from plugins.bay_alerts import map_view
 
-    manifest = map_view.read_manifest(map_view.BAY_MAP)
-    water, _faults, _shade = map_view._layers(map_view.BAY_MAP, manifest)
-    image = Image.new("RGB", (440, 408))
-    palette = render._palette({})
-    alerts = [{**_zoned_alert("Coastal Flood Advisory", ["CAZ508"]), "tone": "minor"},
-              {**_zoned_alert("Wind Advisory", ["CAZ508"]), "tone": "moderate"}]
+    manifest, water = map_view.bay_view()
+    size = map_view.MAP_SIZE
+    warning = {"event": "Coastal Flood Warning", "tone": "alert", "zones": ["CAZ508"], "counties": []}
+    beach = {"event": "Beach Hazards Statement", "tone": "moderate", "zones": ["CAZ508", "CAZ509"], "counties": []}
+    again = {"event": "Coastal Flood Advisory", "tone": "minor", "zones": ["CAZ508"], "counties": []}
+    wind = {"event": "Wind Advisory", "tone": "moderate", "zones": [], "counties": ["Santa Clara"]}
+    cold = {"event": "Cold Weather Advisory", "tone": "minor", "counties": [],
+            "parts": [{"zones": ["CAC085"]}, {"zones": [], "counties": ["Alameda"]}]}
 
-    (coastal, coastal_mask), (wind, wind_mask) = map_view._draw_alert_areas(
-        image, palette, alerts, water, manifest, (440, 408))
+    areas = map_view.alert_areas([warning, beach, wind, cold, again], water, manifest, size)
 
-    assert map_view.is_coastal(coastal) and not map_view.is_coastal(wind)
-    def area(mask):
-        return mask.width * mask.height - mask.histogram()[0]
-
-    assert 0 < area(coastal_mask) < area(wind_mask) / 2
-    # Every marked shore pixel is on land within the band's reach of the water.
+    # The advisory on the warning's own shore has nothing left to mark.
+    assert [alert["event"] for alert, _mask, _coastal in areas] == [
+        "Coastal Flood Warning", "Beach Hazards Statement", "Wind Advisory", "Cold Weather Advisory"]
+    assert [coastal for _alert, _mask, coastal in areas] == [True, True, False, False]
+    masks = [mask for _alert, mask, _coastal in areas]
+    assert ImageChops.multiply(masks[0], masks[1]).getbbox() is None
+    assert ImageChops.multiply(masks[2], masks[3]).getbbox() is None
     near_water = water.filter(ImageFilter.MaxFilter(map_view.SHORE_BAND * 2 + 1))
-    outside = ImageChops.lighter(ImageChops.invert(near_water), water)
-    assert ImageChops.multiply(coastal_mask, outside).getbbox() is None
+    beyond = ImageChops.lighter(ImageChops.invert(near_water), water)
+    assert all(ImageChops.multiply(mask, beyond).getbbox() is None for mask in masks[:2])
+    assert all(ImageChops.multiply(mask, water).getbbox() is None for mask in masks)
 
 
 def test_expired_cached_alert_leaves_count_card_and_map_at_the_same_instant():
@@ -431,8 +444,8 @@ def test_alert_tags_number_the_card_rows_and_sit_on_the_map():
     assert sorted(tag["number"] for tag in tags) == [1, 2]
     for tag in tags:
         left, top, right, bottom = tag["box"]
-        assert 0 <= left and right <= 440 and 0 <= top and bottom <= 388
-    boxes = [tag["box"] for tag in tags] + [image.info["map_summary"], image.info["map_callout"]]
+        assert 0 <= left and right <= 440 and 0 <= top and bottom <= 362
+    boxes = [tag["box"] for tag in tags] + [image.info["map_callout"]]
     from plugins.bay_alerts.map_view import _overlaps
     assert not any(_overlaps(first, second) for index, first in enumerate(boxes) for second in boxes[index + 1:])
 
@@ -455,16 +468,16 @@ def test_the_callout_explains_the_weeks_strongest_quake():
     focus = render.focus_quake(quakes, NOW)
 
     assert focus["id"] == "big" and focus["tone"] == "alert" and focus["title"] == "7 天最大"
-    # Where it struck (USGS's place, in Chinese), when and how far from home, the nearest fault.
+    # Where it struck (USGS's place, in Chinese), when, the nearest fault.
     assert focus["lines"] == [quakes[0]["place"] if quakes[0]["id"] == "big" else quakes[1]["place"],
-                              "5 小时前 · 距家 15 km", "海沃德断层旁"]
+                              "5 小时前", "海沃德断层旁"]
     assert "Hayward" in focus["lines"][0]
     assert render.focus_quake([], NOW) is None
     image = render_page((800, 480), _payload(quakes=quakes), {"_inkypi_theme": {"mode": "day"}}, NOW)
     markers = {marker["id"]: marker for marker in image.info["map_markers"]}
     assert markers["big"]["visible"] and markers["big"]["chip"]
     left, top, right, bottom = image.info["map_callout"]
-    assert 0 <= left and right <= 440 and 0 <= top and bottom <= 388
+    assert 0 <= left and right <= 440 and 0 <= top and bottom <= 362
     # A quake 15 km from home: the dashed line carries its distance in a small label.
     from plugins.bay_alerts import map_view
     drawn = []
@@ -477,16 +490,27 @@ def test_the_callout_explains_the_weeks_strongest_quake():
     assert drawn and round(drawn[0]) == 15
 
 
-def test_near_home_box_counts_quakes_inside_the_outer_ring():
+def test_the_strip_counts_the_quakes_near_home():
     quakes = sources.normalize_quakes({"features": [
         _quake("a", 2.4, 2), _quake("b", 1.6, 30), _quake("far", 3.0, 3, lat=36.95, lon=-121.55),
     ]}, HOME, NOW)["items"]
 
-    assert render.near_home_summary(quakes, NOW) == ["50 km 内", "24 小时 1 次", "7 天 2 次", "最大 M2.4"]
-    assert render.near_home_summary([], NOW) == ["50 km 内", "24 小时 0 次", "7 天 0 次"]
-    image = _bay_map(quakes, summary=render.near_home_summary(quakes, NOW))
-    assert image.info["home_rings"] == [10, 25, 50]
-    assert image.info["map_summary"] is not None
+    assert render.near_home_summary(quakes, NOW) == {"title": "50 km 内地震", "value": "1 次", "after": "7 天 2 次"}
+    assert render.near_home_summary([], NOW) == {"title": "50 km 内地震", "value": "0 次", "after": "7 天 0 次"}
+    image = render_page((800, 480), _payload(quakes=quakes), {"_inkypi_theme": {"mode": "day"}}, NOW)
+    assert image.info["strip"] == ["home"]
+
+
+def test_a_swarm_is_counted_by_the_callout_instead_of_a_chip_for_each_quake():
+    swarm = [_quake(f"s{index}", 3.1 if index == 0 else 1.8, 4 + index) for index in range(6)]
+    quakes = sources.normalize_quakes({"features": [
+        _quake("big", 3.7, 3), *swarm, _quake("apart", 3.2, 5, lat=37.95, lon=-122.05)]}, HOME, NOW)["items"]
+
+    focus = render.focus_quake(quakes, NOW)
+    markers = {marker["id"]: marker for marker in _bay_map(quakes, focus=focus).info["map_markers"]}
+
+    assert focus["lines"][-1] == "周边 24 小时另有 6 次"
+    assert markers["big"]["chip"] and markers["apart"]["chip"] and not markers["s0"]["chip"]
 
 
 def test_overlay_assets_are_bounded_and_cover_the_bay():
@@ -511,7 +535,7 @@ def _events(count):
 
 def test_event_minimap_grows_with_its_card_and_stays_centred():
     alerts = sources.normalize_alerts({"features": [
-        _alert(f"Wind Advisory {index}", ["006001"]) for index in range(5)
+        _alert(f"Wind Advisory {index}", ["006001"]) for index in range(3)
     ]}, sources.counties_setting(), NOW)["items"]
     settings = {"_inkypi_theme": {"mode": "day"}}
 
@@ -707,8 +731,10 @@ def test_quakes_keep_how_they_were_felt():
 
     assert (felt["felt"], felt["cdi"], felt["alert"], felt["tsunami"], felt["sig"]) == (522, 3.8, "yellow", True, 313)
     assert (quiet["felt"], quiet["cdi"], quiet["alert"], quiet["tsunami"]) == (None, None, None, False)
-    assert render.felt_text(felt) == "522 人有感 · 烈度 IV · PAGER 黄色 · 海啸信息"
-    assert render.felt_text(quiet) == ""
+    assert render.quake_warning(felt) == "PAGER 黄色 · 海啸信息"
+    # Shaking is named from intensity V up; what people felt is the count beside the quake.
+    assert render.quake_warning({**felt, "cdi": 5.2}) == "烈度 V · PAGER 黄色 · 海啸信息"
+    assert render.quake_warning(quiet) == ""
     assert [sources.intensity_roman(value) for value in (3.4, 3.5, 1.0, 12.7, None, 0)] == [
         "III", "IV", "I", "XII", "", ""]
 
@@ -718,7 +744,7 @@ def test_the_callout_and_the_list_carry_the_felt_reports():
         _felt("big", 4.1, 5, 1200, 5.2), _quake("new", 2.2, 1), _quake("newer", 2.3, 0.5),
         _felt("felt", 2.7, 30, 522, 3.8)]}, HOME, NOW)["items"]
 
-    assert render.focus_quake(quakes, NOW)["lines"][-1] == "1,200 人有感 · 烈度 V"
+    assert render.focus_quake(quakes, NOW)["lines"][-2:] == ["5 小时前 · 1,200 人有感", "烈度 V"]
     # The week's most widely felt quake is listed even when newer ones would fill the rows.
     by_id = {item["id"]: item for item in quakes}
     big_gone = [item for item in quakes if item["id"] != "big"]
@@ -763,7 +789,7 @@ def test_key_messages_take_room_once_quakes_have_two_rows_and_split_it_fairly():
 
     assert sum(heights.values()) == render.COLUMN_SPACE
     assert rows["quakes"] >= 2 and render.KEY_LINES_MIN <= rows["key_lines"] <= 6
-    assert heights["alerts"] == 79 + render.key_height(rows["key_lines"])
+    assert heights["alerts"] == 36 + render.ALERT_ROW + render.key_height(rows["key_lines"])
     # A busy warning day leaves the messages out rather than squeezing them in.
     busy, _ = plan_column({"alerts": 5, "quakes": 27, "events": 8, "key_lines": 6})
     assert busy["key_lines"] == 0

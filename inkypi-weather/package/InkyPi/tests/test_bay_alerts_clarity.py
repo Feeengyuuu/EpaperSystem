@@ -1,17 +1,15 @@
-"""Bay Alerts read at a glance: alerts of one name share a heading, each alert's hours sit on a
-small track, the quake card shows the week as a time axis, places are never cut mid-name, the map
-keeps only the 500 m contours and a headline quake beyond the map is one chip at its edge."""
+"""Bay Alerts read at a glance: notices of one name are one alert, each alert's hours sit on a
+small track, the quake card shows the week as a time axis, places are never cut mid-name and a
+headline quake beyond the map is one chip at its edge."""
 
 import sys
 from datetime import timedelta
 from pathlib import Path
 
-from PIL import Image
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from plugins.bay_alerts import map_view, render, sources  # noqa: E402
-from plugins.bay_alerts.render import plan_column, render_page  # noqa: E402
+from plugins.bay_alerts.render import render_page  # noqa: E402
 from utils.page_canvas import PageCanvas  # noqa: E402
 
 from tests.test_bay_alerts import HOME, NOW, _alert, _bay_map, _payload, _quake  # noqa: E402
@@ -29,28 +27,28 @@ def _record_text(monkeypatch):
     return drawn
 
 
-def test_alerts_of_one_name_share_a_heading_and_the_card_shrinks_by_the_repeat(monkeypatch):
+def test_notices_of_one_name_are_one_row_and_one_area(monkeypatch):
     flood = {**_alert("Coastal Flood Advisory", ["006041"], severity="Minor"),
              "properties": {**_alert("Coastal Flood Advisory", ["006041"], severity="Minor")["properties"], "id": "one"}}
     later = _alert("Coastal Flood Advisory", ["006075"], severity="Minor", ends_in_hours=80)
     alerts = _alerts(flood, later, _alert("Wind Advisory", ["006001"], severity="Minor"))
+    assert [alert["name"] for alert in alerts[:2]] == ["沿海洪水提示"] * 2
 
-    heights = render.alert_row_heights(alerts)
+    groups = render.alert_groups(alerts)
 
-    assert [alert["name"] for alert in alerts] == ["沿海洪水提示", "沿海洪水提示", alerts[2]["name"]]
-    assert heights == [render.ALERT_ROW, render.ALERT_FOLLOW_ROW, render.ALERT_ROW]
-    # Same name but another severity is its own heading.
-    assert render.alert_row_heights([alerts[0], {**alerts[1], "severity": "Severe"}]) == [render.ALERT_ROW] * 2
-    counts = {"alerts": 2, "quakes": 27, "events": 8}
-    _rows, plain = plan_column(counts)
-    rows, merged = plan_column({**counts, "alert_heights": heights[:2]})
-    assert rows["alerts"] == 2
-    assert plain["alerts"] - merged["alerts"] == render.ALERT_ROW - render.ALERT_FOLLOW_ROW
-    assert sum(merged.values()) == render.COLUMN_SPACE
+    assert [group["name"] for group in groups] == ["沿海洪水提示", alerts[2]["name"]]
+    # All their counties, to the last one's end; the notices themselves are kept for the map.
+    assert sorted(groups[0]["counties"]) == ["Marin", "San Francisco"] and groups[0]["parts"] == alerts[:2]
+    assert groups[0]["ends"] == max(alert["ends"] for alert in alerts[:2])
+    # Same name but another severity stays apart; one without an end leaves the group's open.
+    assert len(render.alert_groups([alerts[0], {**alerts[1], "severity": "Severe"}])) == 2
+    assert render.alert_groups([alerts[0], {**alerts[1], "ends": None}])[0]["ends"] is None
+    assert render.alert_groups([]) == []
     drawn = _record_text(monkeypatch)
-    image = render_page((800, 480), _payload(alerts=alerts[:2]), {"_inkypi_theme": {"mode": "day"}}, NOW)
-    assert drawn.count("沿海洪水提示") == 1
-    assert image.info["column_cards"]["alerts"]["rows"] == 2
+    payload = _payload(alerts=alerts, quakes=[])
+    image = render_page((800, 480), payload, {"_inkypi_theme": {"mode": "day"}}, NOW)
+    assert drawn.count("沿海洪水提示") == 1 and "2 项" in drawn and "2 项需留意" in drawn
+    assert image.info["column_cards"]["alerts"]["rows"] == 2 == render.attention_items(payload, NOW)
     assert sorted(tag["number"] for tag in image.info["alert_tags"]) == [1, 2]
 
 
@@ -66,7 +64,7 @@ def test_an_alerts_hours_sit_on_a_three_day_track():
     assert render.alert_span(alert(0, None), NOW) is None
     assert render.alert_span(alert(80, 90), NOW) is None
     canvas = PageCanvas(render._palette({"_inkypi_theme": {"mode": "day"}}))
-    render._alert_span(canvas, (100, 100), (0.0, 0.5, False), "minor", NOW)
+    render._alert_span(canvas, (100, 100), [(0.0, 0.5, False)], "minor", NOW)
     blue = canvas.color("minor")
     assert canvas.image.getpixel((105, 100)) == blue and canvas.image.getpixel((100 + render.ALERT_SPAN_WIDTH - 3, 100)) != blue
 
@@ -78,7 +76,7 @@ def test_an_alert_that_starts_in_the_tracks_last_pixels_and_runs_on_still_draws(
     canvas = PageCanvas(render._palette({"_inkypi_theme": {"mode": "day"}}))
     watch = {"onset": (NOW + timedelta(hours=66)).isoformat(), "ends": (NOW + timedelta(hours=120)).isoformat()}
 
-    render._alert_span(canvas, (100, 100), render.alert_span(watch, NOW), "minor", NOW)
+    render._alert_span(canvas, (100, 100), [render.alert_span(watch, NOW)], "minor", NOW)
 
     blue = canvas.color("minor")
     assert canvas.image.getpixel((138, 100)) == blue
@@ -149,20 +147,16 @@ def test_the_quake_card_shows_the_week_as_a_time_axis(monkeypatch):
     assert base + 14 < card_top + render.QUAKE_LIST_TOP - 8
 
 
-def test_the_map_keeps_only_the_index_contours(monkeypatch):
-    seen = []
-    original = map_view._draw_contours
-    monkeypatch.setattr(map_view, "_draw_contours", lambda image, palette, size, **options: seen.append(options) or original(
-        image, palette, size, **options))
-
-    _bay_map()
-
-    assert seen == [{"minor": False}]
-    colours = {key: map_view.ImageColor.getrgb(value) for key, value in render.DAY.items() if isinstance(value, str)}
-    image = Image.new("RGB", (440, 408), colours["paper"])
-    map_view._draw_contours(image, colours, image.size, minor=False)
-    pixels = set(image.get_flattened_data())
-    assert colours["contour_index"] in pixels and colours["contour"] not in pixels
+def test_labels_stand_on_grounds_dark_enough_for_the_panel():
+    # White on crimson and cobalt, dark on yellow, in both themes: a light ground dithers into
+    # specks that eat the label.
+    for mode in ("day", "night"):
+        palette = render._palette({"_inkypi_theme": {"mode": mode}})
+        for tone in ("alert", "minor"):
+            assert map_view.tone_ink(tone, palette) == map_view.WHITE
+            assert sum(map_view.tone_fill(tone, palette)) < 360
+        assert map_view.tone_ink("moderate", palette) == map_view.DARK
+        assert map_view.quake_chip_colors("day", palette) == (palette["alert_fill"], map_view.WHITE)
 
 
 def test_a_headline_quake_beyond_the_map_is_one_chip_at_its_edge(monkeypatch):
@@ -174,7 +168,7 @@ def test_a_headline_quake_beyond_the_map_is_one_chip_at_its_edge(monkeypatch):
     monkeypatch.setattr(map_view, "_draw_distance", lambda *args: labels.append(args))
     focus = render.focus_quake(quakes, NOW)
 
-    image = _bay_map(quakes, focus=focus, listed=["far", "near"])
+    image = _bay_map(quakes, focus=focus)
 
     markers = {marker["id"]: marker for marker in image.info["map_markers"]}
     assert focus["id"] == "far" and not markers["far"]["visible"] and markers["far"]["edge"]

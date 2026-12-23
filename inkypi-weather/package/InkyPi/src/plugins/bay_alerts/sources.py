@@ -327,6 +327,9 @@ def _event_title(title):
     return text[:70]
 
 
+NEIGHBOUR_STATES = (", Arizona", ", Nevada", ", Oregon", ", Utah")
+
+
 def normalize_events(payload, now):
     events = payload.get("events") if isinstance(payload, dict) else None
     if not isinstance(events, list):
@@ -339,6 +342,9 @@ def normalize_events(payload, now):
         geometry, lat, lon = _event_point(event.get("geometry") or [])
         stamp = parse_time(geometry.get("date")) if geometry else None
         if geometry is None or stamp is None or not (32.3 <= lat <= 42.2 and -124.8 <= lon <= -113.9):
+            continue
+        # The box around California takes in its neighbours; EONET's titles end with the state.
+        if str(event.get("title") or "").rstrip(" .").endswith(NEIGHBOUR_STATES):
             continue
         magnitude = _finite(geometry.get("magnitudeValue"))
         kind = next((EONET_KINDS[item] for item in categories if item in EONET_KINDS), "alert")
