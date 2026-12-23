@@ -65,7 +65,8 @@ DECIDED = 0.97
 MOVERS_LISTED, MOVERS_KEPT = 40, 12
 MOVER_MIN_TRADED, MOVER_MIN_LIQUIDITY, MOVER_MIN_24H = 50_000, 5_000, 500
 MOVERS_MAX_BYTES = 1024 * 1024
-IMAGE_HOSTS = ("polymarket-upload.s3.us-east-2.amazonaws.com",)
+UPLOADS = "polymarket-upload.s3.us-east-2.amazonaws.com"
+IMAGE_HOSTS = (UPLOADS, "upload.wikimedia.org", "thumb.wikimedia.org")
 # The site's own resizer: it answers for widths of 256, 600 and 1024 only.
 SMALL_COPY = "https://polymarket.com/_next/image?url={url}&w=600&q=75"
 
@@ -98,8 +99,8 @@ def safe_image_url(value):
 
 
 def small_copy_url(url):
-    """Where the site serves an uploaded picture 600 px wide."""
-    return SMALL_COPY.format(url=quote(url, safe=""))
+    """Where the site serves an uploaded picture 600 px wide; None for a picture that is not its own."""
+    return SMALL_COPY.format(url=quote(url, safe="")) if urlsplit(url).hostname == UPLOADS else None
 
 
 def safe_copy_url(value):
@@ -362,6 +363,56 @@ def lead_and_categories(events):
     shown = {event["id"] for event in [lead, *tiles]}
     tiles += [event for event in events if event["id"] not in shown][:TILES - len(tiles)]
     return lead, tiles
+
+
+# --- Posters and covers ------------------------------------------------------------------------------
+
+WIKIPEDIA = "https://en.wikipedia.org/w/api.php"
+WIKIPEDIA_MAX_BYTES = 64 * 1024
+COVER_WIDTH = 250
+# Questions whose outcomes are works with a poster or a cover, and what Wikipedia calls such a work.
+WORK_QUESTIONS = re.compile(r"\b(?:movies?|films?|box office|opening week(?:end)?|grossing|best picture|series|shows?|video games?"
+                            r"|game of the year|albums?|songs?)\b", re.I)
+WORK = re.compile(r"\b(?:film|series|video game|game|album|song|single)\b", re.I)
+
+
+def works_named(events, count):
+    """The outcomes without a picture that name a film, a game or an album, of the ``count`` shown for each."""
+    return list(dict.fromkeys(
+        outcome["name"] for event in events if event and WORK_QUESTIONS.search(event["title"])
+        for outcome in event["outcomes"][:count] if not outcome.get("image") and outcome["name"].lower() not in ("yes", "no", "other")))
+
+
+def normalize_covers(payload, names):
+    """{name: poster} of the works Wikipedia has an article on; an article on something else is passed over."""
+    query = payload.get("query") if isinstance(payload, dict) else None
+    if not isinstance(query, dict):
+        raise ValueError("Wikipedia returned no articles")
+    moved = {row.get("from"): row.get("to") for step in ("normalized", "redirects") for row in query.get(step) or ()}
+    pages = {page.get("title"): page for page in query.get("pages") or () if isinstance(page, dict)}
+    covers = {}
+    for name in names:
+        for title in (f"{name} (film)", name):
+            for _step in range(3):
+                title = moved.get(title, title)
+            page = pages.get(title) or {}
+            thumb = page.get("thumbnail") if isinstance(page.get("thumbnail"), dict) else {}
+            url = safe_image_url(str(thumb.get("source") or "").partition("?")[0])
+            if url and WORK.search(str(page.get("description") or "")):
+                covers[name] = url
+                break
+    return {"covers": covers}
+
+
+def fetch_covers(names, context):
+    titles = [title for name in names for title in (name, f"{name} (film)")]
+    return normalize_covers(_get(WIKIPEDIA, context, max_bytes=WIKIPEDIA_MAX_BYTES, params={
+        "action": "query", "format": "json", "formatversion": 2, "redirects": 1, "prop": "pageimages|description",
+        "piprop": "thumbnail", "pilicense": "any", "pithumbsize": COVER_WIDTH, "titles": "|".join(titles)}), names)
+
+
+def valid_covers(data):
+    return isinstance(data, dict) and isinstance(data.get("covers"), dict)
 
 
 # --- A month's movers -------------------------------------------------------------------------------

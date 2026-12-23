@@ -1,0 +1,288 @@
+{
+  "generator": "image/gpt-image-2.6-sunburst (Creative Claw)",
+  "generated": "2026-12-23",
+  "use": "the subject of a question on 世界赔率榜",
+  "processing": "trimmed to alpha above 24, centred in 72 x 72 (tools/build_topic_icons.py)",
+  "assets": {
+    "virus.png": {
+      "source": "topics-a.png",
+      "cell": 0,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "7de5792bddb511c042cb101fed5d0a34b487c13c21b394f76ff79b0361725977"
+    },
+    "medicine.png": {
+      "source": "topics-a.png",
+      "cell": 1,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "8da73ccbcdaae531afea3e004955b3b4d99d54cdb16d2844c19c1ac84380fd61"
+    },
+    "vote.png": {
+      "source": "topics-a.png",
+      "cell": 2,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "2ec9530987e2d24e03ea03bb45d2927c9c4938441a818992c249b9b7c0da6134"
+    },
+    "democrat.png": {
+      "source": "topics-a.png",
+      "cell": 3,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "6f6ada5096fedab845888bff37806b3edff845412a1907363eaea0b2d46ac9b0"
+    },
+    "republican.png": {
+      "source": "topics-a.png",
+      "cell": 4,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "bc051667f1e7a672bfe2157e6124e3bc618e8697c0f28141975c7266fdca68f3"
+    },
+    "court.png": {
+      "source": "topics-a.png",
+      "cell": 5,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "63a1cdcfa0bc5d4a028bc65917c037c12ea989657eaae85a4427b9c017efb52a"
+    },
+    "peace.png": {
+      "source": "topics-a.png",
+      "cell": 6,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "2eebbdab3e41837ea9a552dfc4b192158ffd35ad9ce010d96f1814c1cc773424"
+    },
+    "war.png": {
+      "source": "topics-a.png",
+      "cell": 7,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "b54dafcc96d960a50f183c9b13b33b6e6fa8febfe3ad3a45cce8deadd2c83b9e"
+    },
+    "nuclear.png": {
+      "source": "topics-a.png",
+      "cell": 8,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "43708524edb69d078644655ea94e55b684a5bc5614cf99bf275e55ddbb126698"
+    },
+    "leader.png": {
+      "source": "topics-a.png",
+      "cell": 9,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "cad521e528b9a63883c61cf430d8242615a35c85964326206b45eb4a95bb0571"
+    },
+    "congress.png": {
+      "source": "topics-a.png",
+      "cell": 10,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "c76aa621e1307ddb8b16acdec1d0c13604a8f56491dba7a28d1436d591e099ec"
+    },
+    "law.png": {
+      "source": "topics-a.png",
+      "cell": 11,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "9525574a9e57dc0dd5c0da74703990f7bd1fd6ea3593c822fdf3906e6919c618"
+    },
+    "arrest.png": {
+      "source": "topics-a.png",
+      "cell": 12,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "f410a489bf8fa863a132d4d63c4dcf344be114bef4cf96a8110fff0bc9879069"
+    },
+    "border.png": {
+      "source": "topics-a.png",
+      "cell": 13,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "194456fde1d22f6ed429626713be161b5bb99b0ffde0c295acc39ea80f14036c"
+    },
+    "trade.png": {
+      "source": "topics-a.png",
+      "cell": 14,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "e07b2739ffa3fdd3d355e0171c9a1b5ed5da61e92516e151d6a28fb0ea116ce3"
+    },
+    "default.png": {
+      "source": "topics-a.png",
+      "cell": 15,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "7b095f05d0f8520860e19d2bbe6577341551b0cdd99df91268eee4fea82be1ec"
+    },
+    "listing.png": {
+      "source": "topics-a.png",
+      "cell": 16,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "522fd5ed0924571a29dcd22fe8479c41a7b7211d2f62709dbf0ba6abae6b3ee0"
+    },
+    "merger.png": {
+      "source": "topics-a.png",
+      "cell": 17,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "857537ed029599fd9d981cda245a99d3b05be32abe13ab302b9432d405790893"
+    },
+    "energy.png": {
+      "source": "topics-a.png",
+      "cell": 18,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "79d3c1851558ac0e93681ef091fa89c926a2656f6760bdfa4f1ed2993fdd9de9"
+    },
+    "disaster.png": {
+      "source": "topics-a.png",
+      "cell": 19,
+      "job_id": "735625cd-5c94-4d93-ba7d-acc37b61299f",
+      "source_sha256": "d74815c5857349640dd031c55f4bbeaf60ef0e381a00d6e6cb25d2e708b83bc6",
+      "sha256": "44e48877e9bb56cc85b37c2ade508f92fd93028e1cf40a83673ada106f724a65"
+    },
+    "ai.png": {
+      "source": "topics-b.png",
+      "cell": 0,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "bae5bf570bff8eaf2e56f6547e89e519410663f0e8198cc07d3572b85658e909"
+    },
+    "robot.png": {
+      "source": "topics-b.png",
+      "cell": 1,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "0993e2fb721eb637d7648c4ae93e691242c88468c0aafcaa250c5d65c2a53365"
+    },
+    "maths.png": {
+      "source": "topics-b.png",
+      "cell": 2,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "18198a0f6578624431eb1fa99fa5918f77e8ad39e4ae8eea294f5231a86fa0d9"
+    },
+    "phone.png": {
+      "source": "topics-b.png",
+      "cell": 3,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "7e5ac0b88eb0293f09c47e6e30e3e5294332f269b923124c5d9f72a94f18329f"
+    },
+    "car.png": {
+      "source": "topics-b.png",
+      "cell": 4,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "5c6cdf6022320097b3ef0a41acd2c57bd4f41897efefc10f580cc8110bb1a0df"
+    },
+    "rocket.png": {
+      "source": "topics-b.png",
+      "cell": 5,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "97d3dd173bd9aa2270fa05ef84b647ca8f7b51de3b28dd0bb08a27b69b810e99"
+    },
+    "mars.png": {
+      "source": "topics-b.png",
+      "cell": 6,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "853c00637aca8ef158620b7371e0b605b5e94700761240033a90e01fead5f80c"
+    },
+    "alien.png": {
+      "source": "topics-b.png",
+      "cell": 7,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "072b2fa508ad761ba290c61ed253a7406d268255c40288a2666e73d541d7bb79"
+    },
+    "film.png": {
+      "source": "topics-b.png",
+      "cell": 8,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "382ebb4d6c16b9159ef62b2816b705d4690370722bb1f3ef965032a69189a286"
+    },
+    "film-award.png": {
+      "source": "topics-b.png",
+      "cell": 9,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "d496fa19cfce76e3b815e78221679d2ab88e7638aaefc02702d7bbb6737166ad"
+    },
+    "singer.png": {
+      "source": "topics-b.png",
+      "cell": 10,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "4474542af8b70cc7bb422bf5ebb5b920b714fc4642c2d8871295aab8683e1b56"
+    },
+    "album.png": {
+      "source": "topics-b.png",
+      "cell": 11,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "21dfca44b92bb89d0772ec60f169bcf4308448fa6c33a03d552bfd93411f56bd"
+    },
+    "television.png": {
+      "source": "topics-b.png",
+      "cell": 12,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "cdb62fe37bb3f39a6460f7f5e6220d192f19a1bd9010b19eced8641979f90e60"
+    },
+    "game.png": {
+      "source": "topics-b.png",
+      "cell": 13,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "27c2b9c0e3fcd3804372dae7b758c196d7afeaa4f6994b6f41614e2f2d0643a9"
+    },
+    "wedding.png": {
+      "source": "topics-b.png",
+      "cell": 14,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "1265fa482820c72e780fec0846b2990a23ade57c3f8e8405c487d568feca678f"
+    },
+    "person.png": {
+      "source": "topics-b.png",
+      "cell": 15,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "5a2c07b19be80f859eeee85f4fcff4290685e9e036f857506706a97c6ea55d22"
+    },
+    "social.png": {
+      "source": "topics-b.png",
+      "cell": 16,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "2d9e0bc9522dd5ce20d21a5cd900a6cfc0f0fb2f58596d9ddc177eaebc5868d3"
+    },
+    "book.png": {
+      "source": "topics-b.png",
+      "cell": 17,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "c5fcc35fba4fe20ff9197954d6c619b39a0332843c4fc03c33e582b8931919b4"
+    },
+    "trophy.png": {
+      "source": "topics-b.png",
+      "cell": 18,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "e6ec0f7bd102be3eec7d5f409dbb645202c8dd93eba0ccade7c35d15ec5f7786"
+    },
+    "secret.png": {
+      "source": "topics-b.png",
+      "cell": 19,
+      "job_id": "139c8859-9f2b-4f47-98ec-dec3beacc29b",
+      "source_sha256": "73871e5dec0b5ebca4433886c719899a1ade8187085348b08051593848f9606f",
+      "sha256": "8be39afa20c6767d20ade54e4e0697107a076006bb50a2ad5f1b30b09b7ddc3d"
+    }
+  }
+}

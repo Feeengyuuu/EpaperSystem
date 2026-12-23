@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 import pytest
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
-from plugins.world_odds import backdrops, marks, render, sources
+from plugins.world_odds import backdrops, marks, render, sources, subjects
 from tests.ledger_recorder import Recorder
 
 NOW = datetime(2026, 12, 22, 9, 0, tzinfo=sources.PACIFIC)
@@ -276,7 +276,7 @@ def test_outcomes_are_told_by_kind():
 @pytest.mark.parametrize("mode", ["day", "night"])
 def test_an_outcome_without_a_picture_is_marked_without_a_plate(mode):
     colour = (0x1F, 0x6F, 0xEB)
-    for name in ("Yes", "No", "None", "IA, KS", "June 30, 2027", "Google", "特朗普"):
+    for name in ("Yes", "No", "None", "IA, KS", "June 30, 2027", "Acme", "特朗普"):
         canvas = Recorder(mode)
         paper = canvas.color("paper")
         marks.outcome_mark(canvas, name, None, 100, 100, 24, colour)
@@ -311,3 +311,90 @@ def test_a_logo_has_no_plate_and_is_turned_where_the_page_would_swallow_it():
     face = Recorder()
     marks.outcome_mark(face, "J.D. Vance", _portrait(), 100, 100, 24, (0, 0, 0))
     assert face.image.getpixel((112, 90)) != face.color("paper")
+
+
+# --- what a question is about ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("title, kind, names", [
+    ("Will there be at least 10000 measles cases in the U.S. in 2026?", "topic", ["virus"]),
+    ("AI labs announce 2 Millennium solutions in 2026?", "topic", ["maths"]),
+    ("Will Take-Two report between 30 million and 33 million GTA VI units sold before 2027?", "topic", ["game"]),
+    ("Democratic Presidential Nominee 2028", "topic", ["democrat"]),
+    ("Which movie has biggest opening week in 2026?", "topic", ["film"]),
+    ("Which AI companies default before 2028?", "topic", ["default"]),
+    ("Presidential Election Winner 2028", "topic", ["vote"]),
+    ("Will Google have the best AI model at the end of December 2026?", "logo", ["provider-google"]),
+    ("Tesla and SpaceX merger officially announced by February 28, 2027?", "logo", ["tsla", "spcx"]),
+    ("Next Prime Minister of Serbia?", "flag", ["rs"]),
+    ("Russia x Ukraine Ceasefire by...?", "flag", ["ru", "ua"]),
+    ("Will the U.S. invade Iran before 2027?", "flag", ["ir", "us"]),
+    ("Will China invade Taiwan by end of 2026?", "flag", ["cn", "tw"]),
+    ("Putin out as President of Russia by...?", "flag", ["ru"]),
+    ("US-Iran Final Nuclear Deal by…?", "topic", ["nuclear"])])
+def test_a_question_is_told_by_its_subject(title, kind, names):
+    found, marks_named = subjects.subject(title)
+    assert (found, [name.rpartition("/")[2] for name in marks_named]) == (kind, names)
+
+
+def test_a_question_no_word_of_which_is_known_has_no_subject():
+    assert subjects.subject("Will Clavicular wear a Yarmulke in 2026?") is None and subjects.subject("") is None
+    assert [subjects.outcome_subject(name) for name in ("Democratic", "Iran", "US", "Iran deal", "Jon Ossoff")] == [
+        ("topic", ("democrat",)), ("flag", ("ir",)), ("flag", ("us",)), None, None]
+    assert subjects.outcome_subject("Google")[0] == "logo"
+
+
+def test_every_mark_a_question_can_have_is_bundled():
+    for table, kind in ((subjects.PLAIN_TOPICS, "topic"), (subjects.EVENTS, "topic"), (subjects.PLACES, "flag"), (subjects.COMPANIES, "logo")):
+        assert all(subjects.art(kind, name) is not None for _words, name in table)
+    assert all(subjects.art("topic", name) for name in subjects.CATEGORY_TOPICS.values())
+    assert set(subjects.CATEGORY_TOPICS) == set(render.KINDS) and subjects.art("topic", "gone") is None
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_every_question_and_outcome_in_the_lists_has_its_own_mark(monkeypatch, drawn, mode):
+    questions, outcomes = [], []
+    mark, outcome_mark = marks.question_mark, marks.outcome_mark
+    monkeypatch.setattr(marks, "question_mark", lambda canvas, question, *args: (questions.append(question["title"]), mark(canvas, question, *args)))
+    monkeypatch.setattr(marks, "outcome_mark", lambda canvas, name, *args: (outcomes.append(name), outcome_mark(canvas, name, *args)))
+    payload = _payload()
+    drawn(payload, mode)
+    assert questions == [event["title"] for event in [*payload["tiles"], *payload["movers"]]]
+    assert len(outcomes) == 4 + 4 * 2
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+@pytest.mark.parametrize("title", ["Tesla and SpaceX merger by March?", "Russia x Ukraine Ceasefire by...?", "Measles in 2026?", "Will Clavicular wear a hat?"])
+def test_a_questions_mark_stays_in_its_place(title, mode):
+    for art in (None, _portrait(), _logo()):
+        canvas = Recorder(mode)
+        paper = Image.new("RGB", canvas.image.size, canvas.color("paper"))
+        marks.question_mark(canvas, {"title": title}, art, 100, 100, 38, 46, "vote")
+        box = ImageChops.difference(canvas.image.convert("RGB"), paper).getbbox()
+        assert box[0] >= 100 and box[1] >= 77 and box[2] <= 139 and box[3] <= 124 and box[3] - box[1] >= 20
+
+
+def test_a_films_poster_marks_it_and_a_deadline_keeps_its_year(drawn):
+    payload, poster = _payload(), f"{HOST}poster.jpg"
+    payload["tiles"][3] = _event("Which movie has biggest opening week in 2026?", "文娱", ("Avengers: Doomsday", "Dune"), (0.9, 0.1))
+    payload["tiles"][3]["outcomes"][0].update(image=poster, poster=True)
+    payload["tiles"][1] = _event("Iran leadership change by...?", "地缘", ("December 31, 2027", "June 30, 2027"), (0.3, 0.2))
+    canvas = drawn(payload, images={poster: Image.new("RGB", (250, 370), (250, 0, 250))})
+    colours = canvas.image.crop((256, 385, 285, 480)).getcolors(10000)
+    assert next(count for count, colour in colours if colour == (250, 0, 250)) >= 200
+    assert {"Dec 31, 2027", "June 30, 2027"} <= set(canvas.words())
+
+
+def test_posters_are_looked_up_for_works_only_and_only_works_are_taken():
+    film = _event("Which movie has biggest opening week in 2026?", "文娱", ("Avengers: Doomsday", "Lambda", "Third"), (0.8, 0.1, 0.1))
+    film["outcomes"][1]["image"] = f"{HOST}has.png"
+    assert sources.works_named([None, film, _event("Which AI companies default?", "科技", ("Lambda", "Nscale"))], 2) == ["Avengers: Doomsday"]
+    thumb = "https://thumb.wikimedia.org/wikipedia/en/thumb/a/ab/P.jpg/250px-P.jpg"
+    payload = {"query": {"redirects": [{"from": "Supergirl (film)", "to": "Supergirl (2026 film)"}], "pages": [
+        {"title": "Supergirl", "description": "Fictional superheroine", "thumbnail": {"source": thumb}},
+        {"title": "Supergirl (2026 film)", "description": "DC Studios film", "thumbnail": {"source": thumb + "?utm_source=x"}},
+        {"title": "Dune", "description": "Hill of sand", "thumbnail": {"source": thumb}},
+        {"title": "Heat", "description": "1995 film", "thumbnail": {"source": "https://example.com/p.jpg"}}]}}
+    assert sources.normalize_covers(payload, ["Supergirl", "Dune", "Heat", "Unknown"]) == {"covers": {"Supergirl": thumb}}
+    with pytest.raises(ValueError):
+        sources.normalize_covers({"error": {}}, ["Dune"])
+    assert sources.small_copy_url(thumb) is None and sources.small_copy_url(f"{HOST}a.png")
