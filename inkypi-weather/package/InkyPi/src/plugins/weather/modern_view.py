@@ -24,6 +24,11 @@ CONDITIONS = {
 MURKY_AIR = {711: "烟", 721: "霾", 731: "沙尘", 751: "沙尘", 761: "沙尘", 762: "火山灰", 771: "飑", 781: "龙卷风"}
 # Scenes that differ by day and night; the others read the same at any hour.
 SCENES_WITH_NIGHT = {"clear", "cloudy"}
+# The left panel's pictures (art/<name>.jpg): three friends of the bay living through each scene.
+# Those most often seen have a second picture for every other day, and by day a heatwave, a strong
+# wind and bad air have their own.
+PAIRED_PICTURES = {"clear-day", "clear-night", "cloudy-day", "rain"}
+DAY_PICTURES = {"smog", "hot", "windy"}
 # Each condition's icon (art/sky/<name>.png, one generated set), and the ones drawn for the night.
 SKY_ICONS = {
     "01": "clear", "02": "partly-cloudy", "022": "mostly-clear", "03": "partly-cloudy", "04": "overcast",
@@ -59,15 +64,17 @@ UV_BANDS = ((3, "弱", "#2e9e5b"), (6, "中等", "#f2b705"), (8, "强", "#e8701a
 MOON_NAMES = {"newmoon": "新月", "waxingcrescent": "蛾眉月", "firstquarter": "上弦月", "waxinggibbous": "盈凸月",
               "fullmoon": "满月", "waninggibbous": "亏凸月", "lastquarter": "下弦月", "waningcrescent": "残月"}
 # The 24-hour chart's drawing box (page pixels), the curve's band within it and the rows below.
-CHART_SIZE = (476, 138)
-CHART_PAD_X = 17
-CURVE_TOP, CURVE_BOTTOM = 21, 52
-RAIN_BASE, RAIN_HEIGHT = 78, 24
+# The row names stand left of CHART_LEFT; the first hour's column is centred on FIRST_HOUR_X.
+CHART_WIDTH, CHART_LEFT, FIRST_HOUR_X, CHART_PAD_RIGHT = 480, 44, 70, 4
+CURVE_TOP, CURVE_BOTTOM = 21, 50
+RAIN_BASE, RAIN_HEIGHT = 72, 18
 # With no rain in the 24 hours the curve takes the rain bars' band too.
-DRY_CURVE_BOTTOM = 72
+DRY_CURVE_BOTTOM = 68
 LABEL_STEP = 3
-# The week's columns: a day's range bar moves within this many pixels, never shorter than MIN_BAR.
-WEEK_BAR_SPAN, WEEK_MIN_BAR = 30, 8
+# The days' columns: a day's range bar moves within this many pixels, never shorter than MIN_BAR.
+WEEK_BAR_SPAN, WEEK_MIN_BAR = 20, 7
+# Today and the days after it, under the hours' columns.
+WEEK_DAYS = 8
 # From this chance in any hour the page no longer says the 24 hours are dry.
 SLIGHT_RAIN_CHANCE, WET_CHANCE = 20, 40
 # A lower chance draws no bar: it would be a hairline.
@@ -75,7 +82,7 @@ MIN_BAR_CHANCE = 5
 # A drop this large (in Celsius) over the next 12 hours is worth saying.
 COOLING_TIP_C = 6
 # The left panel's sky (page pixels): the sun and the moon ride this half ellipse above the horizon.
-SKY_CENTRE, SKY_HORIZON, SKY_RADIUS = 148, 350, (118, 84)
+SKY_CENTRE, SKY_HORIZON, SKY_RADIUS = 148, 304, (118, 48)
 # What to wear by the feel in Celsius: below the limit, its words and icon (art/life/).
 CLOTHES = ((5, "羽绒服", "puffer"), (10, "厚外套", "coat"), (16, "夹克卫衣", "hoodie"), (22, "薄外套", "shirt"),
            (math.inf, "短袖", "tee"))
@@ -93,9 +100,9 @@ def build_view(params, now, *, art_dir=None):
     if scene in SCENES_WITH_NIGHT:
         scene = f"{scene}-{'night' if sun.get('night') else 'day'}"
     current = _number(params.get("current_temperature"))
-    hourly = _hourly(params.get("hourly_forecast") or [], now, params.get("astronomy"), current)
-    feels = _number(params.get("feels_like"))
     units = str(params.get("units") or "metric")
+    hourly = _hourly(params.get("hourly_forecast") or [], now, params.get("astronomy"), current, units)
+    feels = _number(params.get("feels_like"))
     forecast = list(params.get("forecast") or [])
     today = forecast[0] if forecast else {}
     view = {
@@ -103,7 +110,6 @@ def build_view(params, now, *, art_dir=None):
         "updated": str(params.get("last_refresh_time") or "")[-5:],
         "condition": condition,
         "scene": scene,
-        "scene_image": _art_path(art_dir, f"{scene}.jpg"),
         "high": today.get("high"),
         "low": today.get("low"),
         "sun": sun,
@@ -116,11 +122,14 @@ def build_view(params, now, *, art_dir=None):
         "pressure": _pressure(points.get("Pressure")),
         "visibility": _visibility(points.get("Visibility")),
         "hourly": hourly,
-        "week": _week(forecast[1:8]),
+        "week": _week(forecast[:WEEK_DAYS], units),
     }
     celsius = _celsius(feels, units)
-    view["week_rain"] = any(day["rain_hours"] for day in view["week"])
+    # The table's rows: only those the provider gives, and the amounts only when rain is due.
+    view["week_rows"] = {row: any(day[row] for day in view["week"]) for row in ("chance", "amount", "wind", "uv")}
+    view["rain_unit"] = "in" if units == "imperial" else "mm"
     view["best"] = _best_window(hourly, units)
+    view["scene_image"] = _art_path(art_dir, f"{_picture(view, scene, celsius, params.get('condition_id'), now)}.jpg")
     view["indices"] = _life_indices(view, scene, celsius, forecast[1:3])
     view["advice"] = [_wear(params.get("feels_like"), celsius, units, hourly, current),
                       _carry(view["nowcast"], hourly, code),
@@ -141,6 +150,20 @@ def build_view(params, now, *, art_dir=None):
 def _icon_code(path):
     name = os.path.basename(str(path or "")).split(".")[0]
     return re.sub(r"[dn]$", "", name)
+
+
+def _picture(view, scene, celsius, condition_id, now):
+    """The panel's picture for the scene: the air, the heat or the wind when it is what the day is about."""
+    if scene == "fog" and condition_id in MURKY_AIR:
+        return "windy" if condition_id in (771, 781) else "smog"
+    if scene in ("clear-day", "cloudy-day"):
+        if ((view.get("aqi") or {}).get("level") or 0) >= 2:
+            return "smog"
+        if celsius is not None and celsius >= HOT_CELSIUS:
+            return "hot"
+        if ((view.get("wind") or {}).get("force") or 0) >= WINDY_FORCE:
+            return "windy"
+    return f"{scene}-2" if scene in PAIRED_PICTURES and now.toordinal() % 2 else scene
 
 
 def _art_path(art_dir, *parts):
@@ -325,14 +348,24 @@ def _speed_text(speed):
     return f"{speed:.1f}".rstrip("0").rstrip(".") if speed < 10 else f"{speed:.0f}"
 
 
+def _breeze(speed, degrees, units):
+    """A wind as its Beaufort force and the way its arrow points: where it blows to. {} without a speed."""
+    speed = _number(speed)
+    if speed is None:
+        return {}
+    metres = speed * 0.44704 if units == "imperial" else speed
+    force = next((index for index, limit in enumerate(BEAUFORT_MS) if metres < limit), 12)
+    return {"force": force, "heading": round(((_number(degrees) or 0.0) + 180) % 360)}
+
+
 def _wind(point, units, today=None):
     point = point or {}
     speed = _number(point.get("measurement"))
     if speed is None:
         return {}
     degrees = _number(point.get("degrees")) or 0.0
-    metres = speed * 0.44704 if units == "imperial" else speed
-    force = next((index for index, limit in enumerate(BEAUFORT_MS) if metres < limit), 12)
+    breeze = _breeze(speed, degrees, units)
+    force = breeze["force"]
     direction = WIND_DIRECTIONS[int(((degrees % 360) + 22.5) // 45) % 8]
     gust = _number((today or {}).get("gust_max"))
     return {
@@ -340,8 +373,7 @@ def _wind(point, units, today=None):
         # Today's strongest gust, in the same unit as the wind.
         "gust": _speed_text(gust) if gust is not None and gust > 0 else "",
         "unit": point.get("unit") or "",
-        # The arrow points where the wind blows to.
-        "heading": round((degrees + 180) % 360),
+        "heading": breeze["heading"],
         "name": "无风" if force == 0 else f"{direction}风 {force} 级",
         "force": force,
         "beaufort": BEAUFORT_NAMES[force],
@@ -480,12 +512,11 @@ def _plain(point):
 
 # 24 hours -----------------------------------------------------------------------------
 
-def _hourly(rows, now, astronomy, current=None):
+def _hourly(rows, now, astronomy, current=None, units="metric"):
     """The next 24 hours as chart points; the first is now, so it takes the reading shown large."""
     rows = [row for row in rows if _number(row.get("temperature")) is not None][:24]
     if len(rows) < 2:
         return {}
-    width, height = CHART_SIZE
     temps = [_number(row.get("temperature")) for row in rows]
     if current is not None:
         temps[0] = current
@@ -493,12 +524,12 @@ def _hourly(rows, now, astronomy, current=None):
     low, high = min(temps), max(temps)
     span = max(1.0, high - low)
     bottom = CURVE_BOTTOM if max(chances) >= MIN_BAR_CHANCE else DRY_CURVE_BOTTOM
-    step = (width - 2 * CHART_PAD_X) / (len(rows) - 1)
+    step = (CHART_WIDTH - CHART_PAD_RIGHT - FIRST_HOUR_X) / (len(rows) - 1)
     sunrise, sunset = _sun_times(astronomy)
     start = now.replace(minute=0, second=0, microsecond=0)
     points, tomorrow = [], False
     for index, (row, temp, chance, day) in enumerate(zip(rows, temps, chances, _day_offsets(rows, start))):
-        x = CHART_PAD_X + index * step
+        x = FIRST_HOUR_X + index * step
         y = bottom - (temp - low) / span * (bottom - CURVE_TOP)
         moment = start + timedelta(hours=index)
         time = str(row.get("time") or "")
@@ -513,11 +544,13 @@ def _hourly(rows, now, astronomy, current=None):
             "icon": str(row.get("icon") or ""),
             "rain_chance": chance, "rain_height": round(chance / 100 * RAIN_HEIGHT, 1) if chance >= MIN_BAR_CHANCE else 0,
             "night": night, "label": label, "axis": axis,
+            "wind": _breeze(row.get("wind_speed"), row.get("wind_degrees"), units),
         })
     path = _smooth_path([(point["x"], point["y"]) for point in points])
     return {
-        "width": width, "height": height, "path": path, "points": points,
-        "night_bands": _night_bands(points, step, width), "bar_width": round(max(2.0, step * 0.62), 1),
+        "width": CHART_WIDTH, "left": CHART_LEFT, "path": path, "points": points,
+        "windy": any(point["wind"] for point in points),
+        "night_bands": _night_bands(points, step, CHART_WIDTH), "bar_width": round(max(2.0, step * 0.62), 1),
         "rain_base": RAIN_BASE, "curve_top": CURVE_TOP, "curve_bottom": bottom,
     }
 
@@ -558,12 +591,12 @@ def _is_night(moment, sunrise, sunset):
 
 def _night_bands(points, step, width):
     """The night hours' spans on the chart's daylight strip; a night at either end reaches its edge."""
-    bands, start, end = [], None, 0.0
+    bands, start, end = [], None, float(CHART_LEFT)
     last = len(points) - 1
     for index, point in enumerate(points + [None]):
         if point is not None and point["night"]:
             if start is None:
-                start = 0.0 if index == 0 else point["x"] - step / 2
+                start = float(CHART_LEFT) if index == 0 else point["x"] - step / 2
             end = float(width) if index == last else point["x"] + step / 2
         elif start is not None:
             bands.append({"x": round(start, 1), "width": round(end - start, 1)})
@@ -588,7 +621,8 @@ def _smooth_path(points):
 
 # Week ---------------------------------------------------------------------------------
 
-def _week(days):
+def _week(days, units):
+    """Today and the days after it as the table's columns."""
     days = [day for day in days if _number(day.get("high")) is not None and _number(day.get("low")) is not None]
     if not days:
         return []
@@ -600,15 +634,24 @@ def _week(days):
         # Pixels from the span's top to the day's high, and the bar down to its low.
         top = (high - _number(day["high"])) / span * WEEK_BAR_SPAN
         bar = max(WEEK_MIN_BAR, (_number(day["high"]) - _number(day["low"])) / span * WEEK_BAR_SPAN)
-        hours = _number(day.get("rain_hours"))
+        chance, amount, uv = (_number(day.get(key)) for key in ("rain_chance", "rain_amount", "uv_max"))
         week.append({
-            "name": "明天" if index == 0 else WEEKDAYS.get(str(day.get("day")), str(day.get("day") or "")),
+            "name": ("今天", "明天")[index] if index < 2 else WEEKDAYS.get(str(day.get("day")), str(day.get("day") or "")),
             "icon": day.get("icon") or "", "high": day.get("high"), "low": day.get("low"),
             "bar_top": round(min(top, WEEK_BAR_SPAN - bar), 1), "bar_height": round(bar, 1),
-            # Hours of rain that day (Open-Meteo), "" for a dry day or without the figure.
-            "rain_hours": f"{hours:.0f}h" if hours is not None and hours >= 1 else "",
+            "chance": f"{chance:.0f}%" if chance is not None else "",
+            "amount": _amount_text(amount, units),
+            "wind": _breeze(day.get("wind_speed"), day.get("wind_degrees"), units),
+            "uv": _uv({"measurement": uv}),
         })
     return week
+
+
+def _amount_text(amount, units):
+    """A day's rain ("0.4", "12"), "" for less than a gauge shows."""
+    if amount is None or amount < (0.01 if units == "imperial" else 0.1):
+        return ""
+    return f"{amount:.2f}" if units == "imperial" else f"{amount:.0f}" if amount >= 10 else f"{amount:.1f}"
 
 
 # What the day suits: activity ratings and the best hours out ------------------------
@@ -638,9 +681,10 @@ def _best_window(hourly, units):
         run = []
     if len(best) < 2:
         return {}
+    start, end = max(CHART_LEFT, best[0]["x"] - step / 2), min(CHART_WIDTH, best[-1]["x"] + step / 2)
     return {"start": best[0]["time"], "end": best[-1]["time"],
             "day": "明天 " if best[0]["when"] != best[0]["time"] else "",
-            "x": round(best[0]["x"] - step / 2, 1), "width": round(best[-1]["x"] - best[0]["x"] + step, 1)}
+            "x": round(start, 1), "width": round(end - start, 1)}
 
 
 def _life_indices(view, scene, celsius, next_days):

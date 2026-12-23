@@ -230,51 +230,93 @@
     },
     "clear-day.jpg": {
       "source": "scene-clear-day.png",
-      "job_id": "5480d615-f9e0-4046-bf63-d91e9b8c121f",
-      "source_sha256": "26d1c6d9fadad083ca32464fbcef3a34d51f13bf32d09c28edbfd8349fafc175",
-      "sha256": "9fd78e4a669ad101f9e307c7eb664093384f9ec43c443c2a743218a59dc84a81"
+      "job_id": "1c3843f8-ac92-42c0-9dda-4c9c57423f7c",
+      "source_sha256": "7c66452165d09fdc465e9a14571e24d71adcb3a58f2b8b1b4962d0312cc880b5",
+      "sha256": "e3599b42ffa65236dce171ea5e78232c5112fc51c00f90837767d1a72b812fce"
+    },
+    "clear-day-2.jpg": {
+      "source": "scene-clear-day-2.png",
+      "job_id": "515c90cc-7fec-4d23-95a2-0e044c8e0056",
+      "source_sha256": "cb2578134be107c0c6dad7af1995e3a8f057801b7d47fd1d3c8254f78cfe01e5",
+      "sha256": "c519767d57b38f506d5ce9c230cc3b094a7f550768a4ca537a5487defb6c667a"
     },
     "clear-night.jpg": {
       "source": "scene-clear-night.png",
-      "job_id": "bd150169-05bf-481d-9f36-6b01264c77fb",
-      "source_sha256": "36bce8ba0ee2bfc6eb0934ccaf6b062d7d2fd7256cd4ef50f8ac680069fa1ae9",
-      "sha256": "eb7453c281a781aa1e8caa8edb0cd8a0384cc6ceee08b18d8b717787118b3e0b"
+      "job_id": "19568a3b-f4cf-46d3-aa67-7063b7b97fef",
+      "source_sha256": "5dcdb5b9ad602433b786f91d764ab69e5afc031066571ab36e408d021acc7334",
+      "sha256": "ef2f51d4df8f28556af3124f1e4455ab962ef3bcc871839a299cb71335692abc"
+    },
+    "clear-night-2.jpg": {
+      "source": "scene-clear-night-2.png",
+      "job_id": "ce9173ae-c5b3-4f6d-babc-901f4f84e7db",
+      "source_sha256": "31952851208e888901500b5c8540ac9b57554a7a7f6d19c59eca82294efef0a9",
+      "sha256": "ed91e328dd704db6b8a04f06b3fc1f69ea196061cc5e61bc0e210987bb7db2fb"
     },
     "cloudy-day.jpg": {
       "source": "scene-cloudy-day.png",
-      "job_id": "4ac8508f-3d60-4b3b-807e-2c80b11f1c95",
-      "source_sha256": "1525501a9e6172a6fcdf1f945b3f04edc5e592f0205c4d69e1b60d0f96ab1e96",
-      "sha256": "e47489e063a8cb99a3c93f0b12f51126c22b1ff8a7633351d426a6da731121c4"
+      "job_id": "d48f2a84-b0c7-4ec5-90ad-b80aeb943d56",
+      "source_sha256": "34f1f387af1ed447b8fd0cbdb01f6a76422d478fa5f697a4ab7a32055d1903f3",
+      "sha256": "c7103157e6f60bb3ade3f072510e42fa399467a7646c8d3e8a720fa2d07f8fe9"
+    },
+    "cloudy-day-2.jpg": {
+      "source": "scene-cloudy-day-2.png",
+      "job_id": "6dfd9416-f853-447d-9a5d-435fc4503db3",
+      "source_sha256": "5e51d73013f668eafb15025f4393c28fd7d494a03f6b57618b0989055d4f56e6",
+      "sha256": "72bab04d29fd905c828825cee9899b77241a14bd048b45828771d20fa61d1e18"
     },
     "cloudy-night.jpg": {
       "source": "scene-cloudy-night.png",
-      "job_id": "50b28807-00f9-4e56-84df-fc11bb7b570e",
-      "source_sha256": "3085d88c2d309b7b692a76ede1696ac97c160a9191912520bd4bf8edf300a8f6",
-      "sha256": "a704cbb12e43dc576b8e6530e9c1f1eed0759a0c2959aa40db9a7d22efb119ce"
+      "job_id": "1c575f31-3564-40c1-b2a4-d08a90836ec6",
+      "source_sha256": "c22f7b8c6fa53714b2911c6fb1560f5fe750c7cb90d2475b40a5389543f57b0b",
+      "sha256": "1e561fee37df210ce7dd29960c901d64d3a007ef0c6734a096760b447d2c75c2"
     },
     "rain.jpg": {
       "source": "scene-rain.png",
-      "job_id": "bf10ac93-9816-4ee2-893a-2ad448c39d62",
-      "source_sha256": "daa99791425860ff4f5af3bdf1f4b08e26c4634d2aa289cfb124883680eed57b",
-      "sha256": "ba606cccfc26503ce285f824dc296c868319465b46ccfd0f1618b254cd281f11"
+      "job_id": "fc152f50-9317-4f7e-9894-0ab1de6e7dda",
+      "source_sha256": "908aadffbab2bb32f7b72995c826c634bb2dc461b17f56de30c5d829320aa99b",
+      "sha256": "c0de976590ee6afa926b5e64ceacd792ca7c28f20e7ee77dfdfe09e2efe9f07a"
+    },
+    "rain-2.jpg": {
+      "source": "scene-rain-2.png",
+      "job_id": "b90f98de-4610-44c1-9fb5-803d335a2ec1",
+      "source_sha256": "372c6eee92544a56b12f0aaed27fb99162bd5d56bc4c3f1aaa3b10b812d753e3",
+      "sha256": "f8a653ddf060d0c005286244a6aab49a2f26347199bf831adb02b18397c4a004"
     },
     "thunder.jpg": {
       "source": "scene-thunder.png",
-      "job_id": "24060509-3358-4d78-9cc9-d81dd0d4fb86",
-      "source_sha256": "69e4c4e0104d857cf1de48e343817554425beaa3f2e436bce2030613fd7ea621",
-      "sha256": "bf23ad17e0c78e572cf26a2f606559b47474ee36366f99376dac9f7a88035522"
+      "job_id": "48700222-dd9b-4373-934e-e1c1915353e3",
+      "source_sha256": "71f3bafb6776e982722c83307805275200e7a856ebbea3db32664c8a21671f21",
+      "sha256": "1b0ad1995d9bfc7d8a15ee9a9a44947b40812298189b8a98013ef9647b2dad4b"
     },
     "fog.jpg": {
       "source": "scene-fog.png",
-      "job_id": "22803455-74a3-482a-b33c-7b24cd139e4a",
-      "source_sha256": "33270459a2f211abd83672dc4035c6760c302d8392a70c8da9d274ef672b25be",
-      "sha256": "cd8f26d2725cc38cc3912d1ec376c2ffec8b17e685cbd87716b8a059de49bfaa"
+      "job_id": "39a86a3d-d723-49fd-af09-4a1f3feca3da",
+      "source_sha256": "06ac034fe2030a4f78d304336e28ba53d903afc0a39e7fc454902de7357bb011",
+      "sha256": "51ff30d2b7e9ae35c77d6aba112b48172f05852dc86acda0ae7d990e13239dae"
     },
     "snow.jpg": {
       "source": "scene-snow.png",
-      "job_id": "d2fcd64a-8f97-40e0-a704-2a3c2820591a",
-      "source_sha256": "353cf417551980dd4ea409af4c4503843d502a1f3c1104bdce9e0f0436f3996d",
-      "sha256": "93dc9571fb4fb9a546122041201310852530222b94aec8befc36371134669723"
+      "job_id": "8e4fd898-78ad-4c32-a1e7-13744fd9a925",
+      "source_sha256": "c2903052745d9eca0e4b9f5a23d22a687f0c980a52b26d27591cba0d149c8775",
+      "sha256": "d5e5bb46813c5d304d5f70c42b15e8c6fce76472ea84eeb3c4caff6a69518697"
+    },
+    "hot.jpg": {
+      "source": "scene-hot.png",
+      "job_id": "81dd2d11-9ed1-4f79-8b7f-8afe5d617b15",
+      "source_sha256": "bb50a4842573dc599ed53596febb64add8a6462a1d8f62ad9a0af21e52c842ba",
+      "sha256": "03c75291a6a7d3e763b8aba3c542f6fb766cbb6613a4ddb2752f80ba64f9bc32"
+    },
+    "windy.jpg": {
+      "source": "scene-windy.png",
+      "job_id": "66995852-a2cb-4036-b808-5ee69953420e",
+      "source_sha256": "85c7b7ff6bcbea56cfa59036058fe0a3a892357e69e2df4d7a9677810b6bcd73",
+      "sha256": "7913251bc31766ab9d25203e644dc88e9db65f78ef0d087131b6e24db2d8b7bc"
+    },
+    "smog.jpg": {
+      "source": "scene-smog.png",
+      "job_id": "51c529be-f2c1-4979-996f-1d94f8e2a9e1",
+      "source_sha256": "c2c2efc312b468b6dacf0e022a24687c14ee12224f49a1ed614dc6825cb5db2d",
+      "sha256": "7ddc3f3a2c2f31a3ba6761d31bab641e76b7919f954dc55a492af9dcc2bd91d5"
     }
   }
 }

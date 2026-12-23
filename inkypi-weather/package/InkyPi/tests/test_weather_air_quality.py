@@ -86,8 +86,10 @@ def test_open_meteo_requests_ask_for_the_us_index_nowcast_and_daily_peaks():
     forecast = parse_qs(urlsplit(weather_module.OPEN_METEO_FORECAST_URL).query)
     assert forecast["minutely_15"] == ["precipitation,precipitation_probability"]
     assert forecast["forecast_minutely_15"] == ["8"]
-    for field in ("uv_index_max", "wind_gusts_10m_max", "precipitation_hours"):
+    for field in ("uv_index_max", "wind_gusts_10m_max", "precipitation_probability_max", "precipitation_sum",
+                  "wind_speed_10m_max", "wind_direction_10m_dominant"):
         assert field in forecast["daily"][0].split(","), field
+    assert {"wind_speed_10m", "wind_direction_10m"} <= set(forecast["hourly"][0].split(","))
     air = parse_qs(urlsplit(weather_module.OPEN_METEO_AIR_QUALITY_URL).query)
     assert air["current"] == ["us_aqi,us_aqi_pm2_5,us_aqi_ozone"]
     assert "us_aqi" in air["hourly"][0] and "european_aqi" not in weather_module.OPEN_METEO_AIR_QUALITY_URL
@@ -106,7 +108,9 @@ def test_open_meteo_nowcast_and_daily_peaks_reach_the_template():
     forecast = plugin.parse_open_meteo_forecast({
         "time": ["2026-11-02", "2026-11-03"], "weathercode": [3, 61], "temperature_2m_max": [19, 17],
         "temperature_2m_min": [8, 10], "uv_index_max": [2.85, 1.85], "wind_gusts_10m_max": [4.6, 9.0],
-        "precipitation_hours": [0.0, 3.0],
+        "precipitation_probability_max": [5, 80], "precipitation_sum": [0.0, 3.2],
+        "wind_speed_10m_max": [2.0, None], "wind_direction_10m_dominant": [270],
     }, "metric", LA, 1, 37.5)
-    assert [(day["uv_max"], day["gust_max"], day["rain_hours"]) for day in forecast] == [
-        (2.85, 4.6, 0.0), (1.85, 9.0, 3.0)]
+    assert [(day["uv_max"], day["gust_max"], day["rain_chance"], day["rain_amount"],
+             day["wind_speed"], day["wind_degrees"]) for day in forecast] == [
+        (2.85, 4.6, 5.0, 0.0, 2.0, 270.0), (1.85, 9.0, 80.0, 3.2, None, None)]

@@ -69,7 +69,7 @@ WEATHER_URL = "https://api.openweathermap.org/data/3.0/onecall?lat={lat}&lon={lo
 AIR_QUALITY_URL = "https://api.openweathermap.org/data/2.5/air_pollution?lat={lat}&lon={long}&appid={api_key}"
 GEOCODING_URL = "https://api.openweathermap.org/geo/1.0/reverse?lat={lat}&lon={long}&limit=1&appid={api_key}"
 
-OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={long}&hourly=weather_code,temperature_2m,precipitation,precipitation_probability,relative_humidity_2m,surface_pressure,visibility&daily=weathercode,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,wind_gusts_10m_max,precipitation_hours&current=temperature,windspeed,winddirection,is_day,precipitation,weather_code,apparent_temperature&minutely_15=precipitation,precipitation_probability&forecast_minutely_15=8&timezone=auto&models=best_match&forecast_days={forecast_days}"
+OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={long}&hourly=weather_code,temperature_2m,precipitation,precipitation_probability,relative_humidity_2m,surface_pressure,visibility,wind_speed_10m,wind_direction_10m&daily=weathercode,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,wind_gusts_10m_max,wind_speed_10m_max,wind_direction_10m_dominant,precipitation_probability_max,precipitation_sum&current=temperature,windspeed,winddirection,is_day,precipitation,weather_code,apparent_temperature&minutely_15=precipitation,precipitation_probability&forecast_minutely_15=8&timezone=auto&models=best_match&forecast_days={forecast_days}"
 # The US EPA index (and its PM2.5 and ozone parts); the hourly series is the fallback.
 OPEN_METEO_AIR_QUALITY_URL = "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat}&longitude={long}&current=us_aqi,us_aqi_pm2_5,us_aqi_ozone&hourly=us_aqi,uv_index,uv_index_clear_sky&timezone=auto"
 OPEN_METEO_UNIT_PARAMS = {
@@ -508,7 +508,7 @@ class Weather(BasePlugin):
         data['astronomy'] = self.parse_openweather_astronomy(current, daily_forecast, tz)
         data['astronomy_next'] = self._next_astronomy(
             self.parse_openweather_astronomy(None, [day], tz) for day in daily_forecast[1:1 + SUN_DAYS_AHEAD])
-        data['forecast'] = self.parse_forecast(weather_data.get('daily'), tz, current_suffix, lat)
+        data['forecast'] = self.parse_forecast(weather_data.get('daily'), tz, current_suffix, lat, units)
         data['data_points'] = self.parse_data_points(weather_data, aqi_data, tz, units, time_format)
 
         data['hourly_forecast'] = self.parse_hourly(weather_data.get('hourly'), tz, time_format, units, daily_forecast)
@@ -681,7 +681,7 @@ class Weather(BasePlugin):
         
         return self.get_plugin_dir(f"icons/{phase_name}.png")
 
-    def parse_forecast(self, daily_forecast, tz, current_suffix, lat):
+    def parse_forecast(self, daily_forecast, tz, current_suffix, lat, units="metric"):
         """
         - daily_forecast: list of daily entries from One‑Call v3 (each has 'dt', 'weather', 'temp', 'moon_phase')
         - tz: your target tzinfo (e.g. from zoneinfo or pytz)
@@ -733,6 +733,8 @@ class Weather(BasePlugin):
             # --- date & temps ---
             dt = datetime.fromtimestamp(day["dt"], tz=timezone.utc).astimezone(tz)
             day_label = dt.strftime("%a")
+            chance = self._finite_or_none(day.get("pop"))
+            fallen = sum(self._finite_or_none(day.get(kind)) or 0.0 for kind in ("rain", "snow"))  # always mm
 
             forecast.append(
                 {
@@ -744,6 +746,10 @@ class Weather(BasePlugin):
                     "moon_phase_icon": moon_icon_path,
                     "uv_max": self._finite_or_none(day.get("uvi")),
                     "gust_max": self._finite_or_none(day.get("wind_gust")),
+                    "rain_chance": None if chance is None else chance * 100,
+                    "rain_amount": round(fallen / 25.4, 2) if units == "imperial" else round(fallen, 1),
+                    "wind_speed": self._finite_or_none(day.get("wind_speed")),
+                    "wind_degrees": self._finite_or_none(day.get("wind_deg")),
                 }
             )
 
@@ -759,7 +765,11 @@ class Weather(BasePlugin):
         temp_min = daily_data.get('temperature_2m_min', [])
         uv_max = daily_data.get('uv_index_max') or []
         gust_max = daily_data.get('wind_gusts_10m_max') or []
-        rain_hours = daily_data.get('precipitation_hours') or []
+
+        def reading(field, index):
+            values = daily_data.get(field) or []
+            return self._finite_or_none(values[index] if index < len(values) else None)
+
         if units == "standard":
             temp_max = [T + 273.15 for T in temp_max]
             temp_min = [T + 273.15 for T in temp_min]
@@ -799,7 +809,10 @@ class Weather(BasePlugin):
                 "moon_phase_icon": moon_icon_path,
                 "uv_max": self._finite_or_none(uv_max[i] if i < len(uv_max) else None),
                 "gust_max": self._finite_or_none(gust_max[i] if i < len(gust_max) else None),
-                "rain_hours": self._finite_or_none(rain_hours[i] if i < len(rain_hours) else None),
+                "rain_chance": reading("precipitation_probability_max", i),
+                "rain_amount": reading("precipitation_sum", i),
+                "wind_speed": reading("wind_speed_10m_max", i),
+                "wind_degrees": reading("wind_direction_10m_dominant", i),
             })
 
         return forecast
@@ -855,6 +868,8 @@ class Weather(BasePlugin):
                 "temperature": round(hour.get("temp")),
                 "precipitation": hour.get("pop"),
                 "rain": round(precip_value, 2),
+                "wind_speed": self._finite_or_none(hour.get("wind_speed")),
+                "wind_degrees": self._finite_or_none(hour.get("wind_deg")),
                 "icon": self.get_plugin_dir(f'icons/{icon_name}.png')
             }
             hourly.append(hour_forecast)
@@ -899,6 +914,8 @@ class Weather(BasePlugin):
         sliced_precipitation_probabilities = precipitation_probabilities[start_index:]
         sliced_rain = rain[start_index:]
         sliced_codes = codes[start_index:]
+        wind_speeds = (hourly_data.get('wind_speed_10m') or [])[start_index:]
+        wind_degrees = (hourly_data.get('wind_direction_10m') or [])[start_index:]
 
         for i in range(min(24, len(sliced_times))):
             dt = self._parse_local_datetime(sliced_times[i], tz)
@@ -915,6 +932,8 @@ class Weather(BasePlugin):
                 "temperature": round(sliced_temperatures[i]) if i < len(sliced_temperatures) else 0,
                 "precipitation": (sliced_precipitation_probabilities[i] / 100) if i < len(sliced_precipitation_probabilities) else 0,
                 "rain": (sliced_rain[i]) if i < len(sliced_rain) else 0,
+                "wind_speed": self._finite_or_none(wind_speeds[i] if i < len(wind_speeds) else None),
+                "wind_degrees": self._finite_or_none(wind_degrees[i] if i < len(wind_degrees) else None),
                 "icon": self.get_plugin_dir(f"icons/{icon_name}.png")
             }
             hourly.append(hour_forecast)

@@ -2,7 +2,7 @@
 
 Usage: python tools/build_weather_assets.py <folder with the generated originals> [YYYY-MM-DD]
 
-The folder holds the icon sheets and one portrait scene per sky as named below. Each icon is
+The folder holds the icon sheets and the portrait scenes as named below. Each icon is
 one drawing of its sheet, found by the empty bands between them, contained in a square; each scene is cropped to
 the page's left panel. ``art.source.json`` records the jobs, the originals' and the files' hashes.
 """
@@ -35,14 +35,21 @@ SHEETS = {
     "icons-more.png": ("life", 2, 2, "39168958-1cb5-4f0a-8d36-bd93db36ac2a", ("home", "mask", "wind", "water")),
 }
 SCENES = {
-    "clear-day": "5480d615-f9e0-4046-bf63-d91e9b8c121f",
-    "clear-night": "bd150169-05bf-481d-9f36-6b01264c77fb",
-    "cloudy-day": "4ac8508f-3d60-4b3b-807e-2c80b11f1c95",
-    "cloudy-night": "50b28807-00f9-4e56-84df-fc11bb7b570e",
-    "rain": "bf10ac93-9816-4ee2-893a-2ad448c39d62",
-    "thunder": "24060509-3358-4d78-9cc9-d81dd0d4fb86",
-    "fog": "22803455-74a3-482a-b33c-7b24cd139e4a",
-    "snow": "d2fcd64a-8f97-40e0-a704-2a3c2820591a",
+    "clear-day": "1c3843f8-ac92-42c0-9dda-4c9c57423f7c",
+    "clear-day-2": "515c90cc-7fec-4d23-95a2-0e044c8e0056",
+    "clear-night": "19568a3b-f4cf-46d3-aa67-7063b7b97fef",
+    "clear-night-2": "ce9173ae-c5b3-4f6d-babc-901f4f84e7db",
+    "cloudy-day": "d48f2a84-b0c7-4ec5-90ad-b80aeb943d56",
+    "cloudy-day-2": "6dfd9416-f853-447d-9a5d-435fc4503db3",
+    "cloudy-night": "1c575f31-3564-40c1-b2a4-d08a90836ec6",
+    "rain": "fc152f50-9317-4f7e-9894-0ab1de6e7dda",
+    "rain-2": "b90f98de-4610-44c1-9fb5-803d335a2ec1",
+    "thunder": "48700222-dd9b-4373-934e-e1c1915353e3",
+    "fog": "39a86a3d-d723-49fd-af09-4a1f3feca3da",
+    "snow": "8e4fd898-78ad-4c32-a1e7-13744fd9a925",
+    "hot": "81dd2d11-9ed1-4f79-8b7f-8afe5d617b15",
+    "windy": "66995852-a2cb-4036-b808-5ee69953420e",
+    "smog": "51c529be-f2c1-4979-996f-1d94f8e2a9e1",
 }
 
 
