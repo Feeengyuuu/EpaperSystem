@@ -15,7 +15,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 ART = Path(__file__).resolve().parents[1] / "inkypi-weather" / "package" / "InkyPi" / "src" / "plugins" / "weather" / "art"
 GENERATOR = "image/gpt-image-2.6-sunburst (Creative Claw)"
@@ -51,6 +51,17 @@ SCENES = {
     "windy": "66995852-a2cb-4036-b808-5ee69953420e",
     "smog": "51c529be-f2c1-4979-996f-1d94f8e2a9e1",
 }
+
+# The quiet pictures behind the right side's four bands, drawn in greys: the job, the slice of the
+# height kept, and the ground's and the shapes' tints by day and by night. Each tint is the page's
+# white or black mixed with one of the panel's inks, so that it dithers into dots of that ink alone.
+BANDS = {
+    "advice": ("a2e65646-2f33-4dbf-87a9-75929ae0ebbc", (0.19, 0.57), {"day": ("#ffffdc", "#ffff96"), "night": ("#1c1c00", "#404000")}),
+    "hours": ("db7445d3-3860-49d5-a62f-220aab07348f", (0.0, 1.0), {"day": ("#f6f6ff", "#dadaff"), "night": ("#00001c", "#000058")}),
+    "week": ("d5e404c0-4c7d-4752-92af-f8f337d62a07", (0.0, 1.0), {"day": ("#f6fff6", "#daffda"), "night": ("#001400", "#003c00")}),
+    "readings": ("7b3ab49a-fc32-4f81-97e0-35e60601d7f4", (0.31, 0.69), {"day": ("#f6f6ff", "#dadaff"), "night": ("#00001c", "#000058")}),
+}
+BAND_WIDTH = 1008
 
 
 def sha256(path):
@@ -100,6 +111,17 @@ def scene(picture):
     return picture.crop((left, picture.height - height, left + width, picture.height)).resize(SCENE_SIZE, Image.LANCZOS)
 
 
+def band(picture, kept, tints):
+    """The grey drawing's kept slice in one tint: its white the ground, its darkest grey the shapes."""
+    grey = picture.convert("L")
+    grey = grey.crop((0, round(grey.height * kept[0]), grey.width, round(grey.height * kept[1])))
+    grey = grey.resize((BAND_WIDTH, round(grey.height * BAND_WIDTH / grey.width)), Image.LANCZOS)
+    darkest = min(tone for tone, count in enumerate(grey.histogram()) if count > grey.width * grey.height // 200)
+    # The nearly white paper is all ground; few tones keep the file small and the shapes flat.
+    grey = grey.point(lambda tone: 255 if tone >= 248 else max(0, round((tone - darkest) / (248 - darkest) * 15) * 17))
+    return ImageOps.colorize(grey, black=tints[1], white=tints[0]).quantize(32, dither=Image.Dither.NONE)
+
+
 def main():
     source = Path(sys.argv[1]).resolve()
     made = sys.argv[2] if len(sys.argv) > 2 else date.today().isoformat()
@@ -119,9 +141,18 @@ def main():
         with Image.open(original) as opened:
             scene(opened).save(path, quality=88, optimize=True)
         assets[path.name] = {"source": original.name, "job_id": job, "source_sha256": sha256(original), "sha256": sha256(path)}
+    for name, (job, kept, tints) in BANDS.items():
+        original = source / f"band-{name}.png"
+        for part, pair in tints.items():
+            path = ART / "bands" / f"{name}-{part}.png"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(original) as opened:
+                band(opened, kept, pair).save(path, optimize=True)
+            assets[f"bands/{path.name}"] = {"source": original.name, "job_id": job,
+                                            "source_sha256": sha256(original), "sha256": sha256(path)}
     record = {
         "generator": GENERATOR, "generated": made,
-        "use": "the modern Weather page: sky/ marks a condition, life/ what to wear, carry and do, and the scenes fill the left panel",
+        "use": "the modern Weather page: sky/ marks a condition, life/ what to wear, carry and do, the scenes fill the left panel and bands/ lie behind the right side's sections",
         "processing": f"icons trimmed to alpha above 24 and contained in {ICON_SIZE} x {ICON_SIZE}; scenes cropped and resized to "
                       f"{SCENE_SIZE[0]} x {SCENE_SIZE[1]}, JPEG quality 88 (tools/build_weather_assets.py)",
         "assets": assets,

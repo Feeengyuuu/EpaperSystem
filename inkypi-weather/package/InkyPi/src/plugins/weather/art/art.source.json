@@ -1,7 +1,7 @@
 {
   "generator": "image/gpt-image-2.6-sunburst (Creative Claw)",
   "generated": "2026-12-23",
-  "use": "the modern Weather page: sky/ marks a condition, life/ what to wear, carry and do, and the scenes fill the left panel",
+  "use": "the modern Weather page: sky/ marks a condition, life/ what to wear, carry and do, the scenes fill the left panel and bands/ lie behind the right side's sections",
   "processing": "icons trimmed to alpha above 24 and contained in 128 x 128; scenes cropped and resized to 592 x 960, JPEG quality 88 (tools/build_weather_assets.py)",
   "assets": {
     "sky/clear.png": {
@@ -317,6 +317,54 @@
       "job_id": "51c529be-f2c1-4979-996f-1d94f8e2a9e1",
       "source_sha256": "c2c2efc312b468b6dacf0e022a24687c14ee12224f49a1ed614dc6825cb5db2d",
       "sha256": "7ddc3f3a2c2f31a3ba6761d31bab641e76b7919f954dc55a492af9dcc2bd91d5"
+    },
+    "bands/advice-day.png": {
+      "source": "band-advice.png",
+      "job_id": "a2e65646-2f33-4dbf-87a9-75929ae0ebbc",
+      "source_sha256": "77b8d7440ce51707f87b6f697a5a14d26beb7ac3a7929d8ad774ef23d8002b85",
+      "sha256": "8124f46e3024e21ac39b1086624dcec9ea6e63bc2d5026ce13825223ac750ef3"
+    },
+    "bands/advice-night.png": {
+      "source": "band-advice.png",
+      "job_id": "a2e65646-2f33-4dbf-87a9-75929ae0ebbc",
+      "source_sha256": "77b8d7440ce51707f87b6f697a5a14d26beb7ac3a7929d8ad774ef23d8002b85",
+      "sha256": "4027374e203883909f2e81d8728f2bb4a2b1a25e4949371b7e58866a6930acbe"
+    },
+    "bands/hours-day.png": {
+      "source": "band-hours.png",
+      "job_id": "db7445d3-3860-49d5-a62f-220aab07348f",
+      "source_sha256": "b2c26c1515d5d51c308c68e062c76814ce8b7b8de1874da3eac8f177b1e990a7",
+      "sha256": "87abd6f60efcf2d93d1f00e2827845631868cc93919d5bac58b0d38b904c191d"
+    },
+    "bands/hours-night.png": {
+      "source": "band-hours.png",
+      "job_id": "db7445d3-3860-49d5-a62f-220aab07348f",
+      "source_sha256": "b2c26c1515d5d51c308c68e062c76814ce8b7b8de1874da3eac8f177b1e990a7",
+      "sha256": "6c5cff2dc52da7d89b9696068a17f7c94c60954a8ce6e126e230f090daec39d7"
+    },
+    "bands/week-day.png": {
+      "source": "band-week.png",
+      "job_id": "d5e404c0-4c7d-4752-92af-f8f337d62a07",
+      "source_sha256": "49870fb223bd773125b488a7ed97080cd71312d04e0b905395326f949496b1af",
+      "sha256": "bf7d6e06c344edaf8030cfd8aa60d5b7f8d050902fe8b9ae8e7d57ddcb94645b"
+    },
+    "bands/week-night.png": {
+      "source": "band-week.png",
+      "job_id": "d5e404c0-4c7d-4752-92af-f8f337d62a07",
+      "source_sha256": "49870fb223bd773125b488a7ed97080cd71312d04e0b905395326f949496b1af",
+      "sha256": "a94ec6db7c2930449e4ddd3728cebee72156f95a167516e5245828528ebc3990"
+    },
+    "bands/readings-day.png": {
+      "source": "band-readings.png",
+      "job_id": "7b3ab49a-fc32-4f81-97e0-35e60601d7f4",
+      "source_sha256": "30f8475d191576b48fc07408fae86f997052a5ba595bbc286e67f7a347e775d9",
+      "sha256": "f071acb3f5656a44716edf857dbb78af7d74df2a9b9869eceeb0bff754e204ab"
+    },
+    "bands/readings-night.png": {
+      "source": "band-readings.png",
+      "job_id": "7b3ab49a-fc32-4f81-97e0-35e60601d7f4",
+      "source_sha256": "30f8475d191576b48fc07408fae86f997052a5ba595bbc286e67f7a347e775d9",
+      "sha256": "1dee1db424091b5eb1495248777fc6719f4d3c13428f2fdb2328c992728b5893"
     }
   }
 }
