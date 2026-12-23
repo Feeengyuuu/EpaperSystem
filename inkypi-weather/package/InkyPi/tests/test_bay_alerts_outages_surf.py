@@ -262,27 +262,25 @@ def test_outage_points_keep_where_how_many_and_whether_planned():
         sources.normalize_outage_points({"error": {"code": 500}}, HOME)
 
 
-def test_a_quiet_day_is_one_line_and_a_storm_names_the_counties():
+def test_the_outages_are_one_figure_that_names_home_or_the_worst_county():
     quiet = render.outage_summary({**_payload(), **_sea_and_power()}, NOW)
 
-    assert quiet["lines"] == ["停电 583 户", ("家附近", "17 户")] and quiet["significant"] is False
+    assert (quiet["value"], quiet["title"], quiet["significant"]) == ("583 户", "停电 · 家附近 17", False)
     assert [point["customers"] for point in quiet["points"]] == [147, 80, 28, 17, 16]
-    # Without an outage near home it is the one line.
+    # Without an outage near home it is the figure alone.
     far = {"features": OUTAGE_POINTS["features"][:3]}
-    assert render.outage_summary({**_payload(), **_sea_and_power(points=far)}, NOW)["lines"] == ["停电 583 户"]
+    assert render.outage_summary({**_payload(), **_sea_and_power(points=far)}, NOW)["title"] == "停电"
     storm = render.outage_summary({**_payload(), **_sea_and_power(stats=_storm_stats(), points=far)}, NOW)
-    assert storm["significant"] is True
-    # The counties with the most, each a (county, customers) pair for the box's two edges.
-    assert storm["lines"] == ["停电 2.2 万户", ("San Francisco", "9,420"), ("Marin", "5,640"), ("Alameda", "3,497")]
-    # No outage at all is said in a line too; without either feed there is nothing to draw.
+    assert (storm["value"], storm["title"], storm["significant"]) == ("2.2 万户", "停电 · San Francisco 最多", True)
+    # No outage at all is said too; without either feed there is nothing to draw.
     none = {"features": []}
-    assert render.outage_summary({**_payload(), **_sea_and_power(stats=none, points=none)}, NOW)["lines"] == ["暂无停电"]
+    assert render.outage_summary({**_payload(), **_sea_and_power(stats=none, points=none)}, NOW)["value"] == "无"
     assert render.outage_summary(_payload(), NOW) is None
     gone = {name: {"state": "unavailable", "data": {}} for name in ("outages", "outage_points")}
     assert render.outage_summary({**_payload(), **gone}, NOW) is None
     # The points alone still mark the map, with how many of them there are.
     only_points = {**_sea_and_power(), "outages": {"state": "unavailable", "data": {}}}
-    assert render.outage_summary({**_payload(), **only_points}, NOW)["lines"][0] == "停电 5 处"
+    assert render.outage_summary({**_payload(), **only_points}, NOW)["value"] == "5 处"
 
 
 def test_a_major_outage_counts_towards_the_header_s_attention_pill():
@@ -427,8 +425,7 @@ def test_a_page_without_the_new_feeds_draws_exactly_as_before(monkeypatch):
     after = render_page((800, 480), {**plain, **gone}, DAY, NOW)
 
     assert before.tobytes() == after.tobytes()
-    for key in ("outage_box", "surf_box", "marine_tag"):
-        assert after.info[key] is None
+    assert after.info["strip"] == ["home"]
     assert after.info["outage_marks"] == 0
     # A feed that answers nonsense is left out the same way.
     odd = {**plain, "outages": _live({"customers": "many"}), "outage_points": _live({"items": [{"lat": "x"}]}),
@@ -453,30 +450,36 @@ def map_fonts(request, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
-def test_the_map_carries_the_outages_the_surf_and_the_bay_advisory_and_the_column_stays(monkeypatch, mode, map_fonts):
+def test_the_strip_carries_the_outages_the_surf_and_the_bay_advisory_and_the_column_stays(monkeypatch, mode, map_fonts):
     settings = {"_inkypi_theme": {"mode": mode}}
     plain = render_page((800, 480), _payload(), settings, NOW)
     drawn = _record_text(monkeypatch)
 
     image = render_page((800, 480), {**_payload(), **_sea_and_power()}, settings, NOW)
 
-    # The right column is planned exactly as without them.
+    # The right column and the header are drawn exactly as without them.
     assert image.info["column_cards"] == plain.info["column_cards"]
     assert image.crop((460, 56, 800, 480)).tobytes() == plain.crop((460, 56, 800, 480)).tobytes()
     assert image.crop((0, 0, 800, 56)).tobytes() == plain.crop((0, 0, 800, 56)).tobytes()
-    # Every outage point inside the map is a bolt on it.
-    assert image.info["outage_marks"] == 5
-    boxes = [image.info["outage_box"], image.info["surf_box"], image.info["map_summary"]]
-    assert all(boxes)
-    for left, top, right, bottom in boxes + [image.info["marine_tag"]]:
-        assert 0 <= left < right <= 440 and 0 <= top < bottom <= 388
-    assert not any(map_view._overlaps(first, second) for index, first in enumerate(boxes) for second in boxes[index + 1:])
-    # The boxes stand in the ocean, the Bay advisory in San Pablo Bay.
-    assert all(box[2] <= 120 for box in boxes) and image.info["marine_tag"][1] < 70
-    assert {"停电 583 户", "家附近", "17 户", "浪高 · 英尺", "今天 9–13", "明天 10–14", "小船提示",
-            "周四晚–周五晨"} <= set(drawn)
-    # The alert rows do not list the high surf here, so the surf box names it.
-    assert "大浪警告" in drawn and "周五 18:00 起" in drawn
+    # The map marks the outages of a hundred customers or more and those near home.
+    assert image.info["outage_marks"] == 2
+    assert image.info["strip"] == ["home", "flood", "bolt", "wind"]
+    # The alert rows do not list the high surf here, so the strip names it.
+    assert {"583 户", "9–13", "小船提示", "大浪警告"} <= set(drawn)
+
+
+def test_every_strip_fits_its_room_and_its_words_are_never_cut(map_fonts):
+    canvas = render.PageCanvas(render._palette(DAY))
+    quakes = _payload()["quakes"]["data"]["items"]
+    room = map_view.MAP_SIZE[0] - 1
+    storm = {**_payload(), **_sea_and_power(stats=_storm_stats())}
+    for payload in (_payload(), {**_payload(), **_sea_and_power()}, storm):
+        cells = render.strip_cells(payload, NOW, quakes)
+        layout = render.strip_layout(canvas, cells, room)
+        assert round(sum(width for _form, width in layout)) == room
+        assert all(render._strip_width(canvas, cell, form) <= width + 0.01 for cell, (form, width) in zip(cells, layout))
+    # With room for all, each cell keeps its fullest form.
+    assert [form for form, _width in render.strip_layout(canvas, cells, 2000)] == [0] * len(cells)
 
 
 def test_a_high_surf_alert_the_card_already_lists_is_not_named_twice(monkeypatch):
@@ -491,9 +494,9 @@ def test_a_high_surf_alert_the_card_already_lists_is_not_named_twice(monkeypatch
     image = render_page((800, 480), {**_payload(alerts=alerts), **_sea_and_power()}, DAY, NOW)
 
     assert image.info["column_cards"]["alerts"]["rows"] == 1
-    # Its name is drawn once, by the card's row; the surf box keeps to the breakers.
-    assert "今天 9–13" in drawn and drawn.count("大浪警告") == 1 and "周五 18:00 起" not in drawn
-    # Hidden below the rows the card shows ("另有 N 条"), it is named by the surf box again.
+    # Its name is drawn once, by the card's row; the strip keeps to the breakers.
+    assert "9–13" in drawn and drawn.count("大浪警告") == 1 and not any("周五 18:00 起" in text for text in drawn)
+    # Hidden below the rows the card shows ("另有 N 项"), it is named by the strip again.
     assert render.surf_summary({**_payload(alerts=alerts), **_sea_and_power()}, NOW, shown=())["alert"] is not None
     assert render.surf_summary({**_payload(alerts=alerts), **_sea_and_power()}, NOW,
                                shown=("High Surf Warning",))["alert"] is None
@@ -501,10 +504,10 @@ def test_a_high_surf_alert_the_card_already_lists_is_not_named_twice(monkeypatch
     with render_page((800, 480), {**_payload(alerts=alerts), **_sea_and_power()}, DAY, expires) as expired:
         assert expired.info["column_cards"]["alerts"]["rows"] == 0
         # The separate surf forecast is still active when the alert row expires.
-        assert drawn.count("大浪警告") == 1 and "周五 18:00 起" in drawn
+        assert drawn.count("大浪警告") == 1
 
 
-def test_a_storm_grows_the_outage_box_and_labels_the_big_outages(monkeypatch, map_fonts):
+def test_a_storm_labels_the_big_outages_on_the_map(monkeypatch, map_fonts):
     big = {"features": [{**feature, "attributes": {**feature["attributes"],
                                                    "EST_CUSTOMERS": feature["attributes"]["EST_CUSTOMERS"] * 40}}
                         for feature in OUTAGE_POINTS["features"][:5]]}
@@ -513,39 +516,7 @@ def test_a_storm_grows_the_outage_box_and_labels_the_big_outages(monkeypatch, ma
 
     storm = render_page((800, 480), {**_payload(), **_sea_and_power(stats=_storm_stats(), points=big)}, DAY, NOW)
 
-    quiet_box, storm_box = quiet.info["outage_box"], storm.info["outage_box"]
-    assert storm_box[3] - storm_box[1] > quiet_box[3] - quiet_box[1]
-    assert {"停电 2.2 万户", "San Francisco", "9,420", "Marin", "5,640", "Alameda", "3,497"} <= set(drawn)
+    assert storm.info["outage_marks"] == 5 and "2.2 万户" in drawn
     # An outage of a thousand customers or more carries its size beside its bolt.
     assert "5,880 户" in drawn and "3,200 户" in drawn and "1,120 户" in drawn and "640 户" not in drawn
-    assert {"家附近", "680 户"} <= set(drawn)
     assert storm.info["column_cards"] == quiet.info["column_cards"]
-    # The ocean still holds all three notes, the surf's shortened if it must be.
-    boxes = [storm.info["outage_box"], storm.info["surf_box"], storm.info["map_summary"]]
-    assert all(boxes)
-    assert not any(map_view._overlaps(first, second) for index, first in enumerate(boxes) for second in boxes[index + 1:])
-
-
-def test_a_note_gives_up_its_later_rows_before_its_alert_when_the_ocean_is_short():
-    from PIL import Image, ImageDraw
-
-    from utils.page_canvas import PageCanvas
-
-    palette = render._palette(DAY)
-    fonts = PageCanvas(palette).font
-    draw = ImageDraw.Draw(Image.new("RGB", (440, 408)))
-    note = {"lines": ["浪高 · 英尺", "今天 9–13", "明天 10–14"],
-            "alert": {"name": "大浪警告", "tone": "alert", "when": "周五 18:00 起"}}
-    frame = (2, 2, 438, 388)
-
-    def placed(room):
-        box = map_view._place_note(draw, palette, fonts, note, lambda centre: None,
-                                   lambda height: range(100, 100 + room - height + 1, 2), [], frame)
-        return box and box[3] - box[1]
-
-    whole = map_view._note_size(draw, fonts, note)[1]
-    assert placed(200) == whole == map_view.NOTE_HEAD + 2 * map_view.NOTE_ROW + 17 + map_view.NOTE_ROW
-    assert placed(whole - 1) == whole - map_view.NOTE_ROW          # without the alert's hours
-    assert placed(whole - map_view.NOTE_ROW - 1) == map_view.NOTE_HEAD + map_view.NOTE_ROW + 17   # one row and the alert
-    assert placed(map_view.NOTE_HEAD + 17) == map_view.NOTE_HEAD + map_view.NOTE_ROW   # then rows without it
-    assert placed(map_view.NOTE_HEAD) == map_view.NOTE_HEAD and placed(map_view.NOTE_HEAD - 1) is None

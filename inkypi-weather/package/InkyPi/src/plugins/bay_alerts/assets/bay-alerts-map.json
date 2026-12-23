@@ -31,6 +31,5 @@
   "license": "Public domain (USGS The National Map; USGS Quaternary Fault and Fold Database)",
   "attribution": "USGS",
   "asset_sha256": "30ce961c88b440dd48b3c104b93c9cb62d1419497cab66ef05672d714ba286c1",
-  "waterlines_sha256": "0ab5f6eb021a821eb522d24dfc1818ef2016dc4fb5bec1ba08ca69dbd9d3d68f",
-  "notes": "Three static 880x816 exports reduced to 440x408. Runtime never contacts the map services. Faults keep only historic and Holocene traces. Water keeps only areas connected to the ocean; water-lining rings (1, 5, 10 px from the coast) are derived from it."
+  "notes": "Three static 880x816 exports reduced to 440x408. Runtime never contacts the map services. Faults keep only historic and Holocene traces. Water keeps only areas connected to the ocean."
 }
