@@ -87,7 +87,7 @@ for each new pair and do not retain native font objects.
 | `lol_info` | Existing Beaufort/Cinzel, Barlow and Rubik roles are game-specific; preserve Korean and other missing-glyph fallback. |
 | `game_deals`, `steam_profile_dashboard` | Existing optional Motiva Sans and price-tag roles already match Steam. Keep. |
 | `stocktracker` | Existing Jost body and large Bodoni financial figure; preserve the contrast rather than putting small prices in display serif. |
-| `weather` | Existing Jost primary temperature and ordinary UI labels provide a useful instrument hierarchy. Keep. |
+| `weather` | Jost carries the temperature over the scene, the hours, the week and the readings; Microsoft YaHei Bold carries the words. Keep. |
 | `clock` | Existing clock-specific digital/display options are part of the chosen clock design. Keep. |
 
 ## Audited candidates retained in this pass

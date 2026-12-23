@@ -42,52 +42,81 @@ def _params(now, *, rain=0.0, icon="01d", aqi_level=1, feels="9"):
     }
 
 
-def test_view_reads_conditions_tips_and_gauges():
+def _html(params, view, **settings):
+    return Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
+        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
+        plugin_settings=settings, style_sheets=[], font_faces=[])
+
+
+def _words(view):
+    return [(item["icon"], item["title"], item["detail"]) for item in view["advice"]]
+
+
+def test_view_reads_conditions_answers_and_gauges():
     now = LA.localize(datetime(2026, 10, 24, 12, 50))
     view = build_view(_params(now), now, art_dir=str(ART_DIR))
 
     assert view["date"] == "10月24日 周六"
     assert view["condition"] == "晴" and view["scene"] == "clear-day"
-    assert view["scene_image"].endswith("clear-day.jpg")
-    assert view["tips"] == ["厚外套", "不用带伞", "注意防晒"]
-    assert view["summary"][-1] == {"icon": "umbrella-off", "text": "24 小时无雨"}
-    # Each tip's pill: its icon and the words it still needs.
-    assert [(mark["icon"], mark["label"]) for mark in view["tip_marks"]] == [
-        ("coat", "厚外套"), ("umbrella-off", "不用伞"), ("shield", "防晒")]
+    assert view["scene_image"].endswith("clear-day.jpg") and "\\" not in view["scene_image"]
+    # What to wear, whether to carry an umbrella, and the strong sun before what the day suits.
+    assert _words(view) == [("coat", "厚外套", "体感 9°"), ("umbrella-closed", "不用带伞", "24 小时无雨"),
+                            ("sun-care", "注意防晒", "紫外线强")]
     assert view["wind"]["name"] == "西南风 3 级" and view["wind"]["heading"] == 45
-    assert view["aqi"]["label"] == "中等" and view["aqi"]["ink"] == "#111418"
-    assert view["aqi"]["value"] == 62 and view["aqi"]["main"] == "PM2.5" and not view["aqi"]["long"]
+    assert view["aqi"]["value"] == 62 and view["aqi"]["main"] == "PM2.5" and view["aqi"]["means"] == "空气中等"
     # One band per US category.
     assert len(view["aqi"]["segments"]) == 6
-    assert view["uv"]["label"] == "强" and 0 < view["uv"]["marker"] < 100
+    assert view["uv"]["label"] == "强" and 0 < view["uv"]["share"] < 1
     assert view["humidity"] == {"value": 55, "feel": "舒适", "fill": 55.0}
+    assert view["pressure"]["name"] == "气压正常" and view["visibility"]["name"] == "能见度很好"
     assert 0.4 < view["sun"]["progress"] < 0.6 and not view["sun"]["night"]
     assert view["sun"]["daylight"] == "10小时53分"
 
 
-def test_rain_ahead_changes_summary_and_umbrella_tip():
+def test_rain_ahead_says_when_to_carry_an_umbrella():
     now = LA.localize(datetime(2026, 10, 24, 12, 0))
     view = build_view(_params(now, rain=0.6, icon="10d"), now)
 
-    # Rain first, as it comes first; the warmest hour after it.
-    assert view["summary"] == [{"icon": "rain", "text": "17:00 起 60%"}, {"icon": "warm", "text": "23:00 21°"}]
-    assert "记得带伞" in view["tips"]
+    assert _words(view)[1] == ("umbrella", "记得带伞", "17:00 起 60%")
     assert view["scene"] == "rain"
-    assert view["hourly"]["any_rain"] is True
     assert any(point["rain_height"] > 0 for point in view["hourly"]["points"])
 
+    late = LA.localize(datetime(2026, 10, 24, 20, 0))
+    assert _words(build_view(_params(late, rain=0.6), late))[1][2] == "明天 01:00 起 60%"
+    snow = build_view(_params(now, rain=0.6, icon="73d"), now)
+    assert _words(snow)[1][:2] == ("umbrella", "下雪带伞") and _words(snow)[2][:2] == ("snow", "小心路滑")
 
-def test_night_uses_night_scene_moon_and_bands():
+
+def test_the_sun_by_day_and_the_moon_by_night_ride_the_panels_arc():
+    def sun(*moment):
+        now = LA.localize(datetime(*moment))
+        return build_view(_params(now), now)["sun"]
+
+    morning, noon, evening = sun(2026, 10, 24, 7, 30), sun(2026, 10, 24, 12, 52), sun(2026, 10, 24, 18, 10)
+    assert morning["x"] < noon["x"] < evening["x"]
+    assert noon["y"] < morning["y"] <= modern_view.SKY_HORIZON and noon["y"] < evening["y"]
+    # At night the way runs from the last sunset to the coming sunrise, across midnight.
+    dusk, small_hours = sun(2026, 10, 24, 18, 40), sun(2026, 10, 25, 6, 40)
+    assert dusk["night"] and small_hours["night"] and dusk["progress"] < 0.1 and small_hours["progress"] > 0.9
+    assert dusk["travelled"].endswith(f"{dusk['x']},{dusk['y']}") and dusk["ahead"].startswith(f"M{dusk['x']},{dusk['y']}")
+    assert modern_view._sun(None, LA.localize(datetime(2026, 10, 24))) == {"night": False}
+
+
+def test_night_uses_the_night_scene_the_moon_and_night_icons():
     now = LA.localize(datetime(2026, 10, 24, 21, 0))
-    view = build_view(_params(now, icon="02n"), now, art_dir=str(ART_DIR))
+    params = _params(now, icon="02n")
+    view = build_view(params, now, art_dir=str(ART_DIR))
 
     assert view["sun"]["night"] is True
     assert view["scene"] == "cloudy-night" and view["scene_image"].endswith("cloudy-night.jpg")
     assert view["moon"]["name"] == "盈凸月"
-    bands = view["hourly"]["night_bands"]
+    points, bands = view["hourly"]["points"], view["hourly"]["night_bands"]
     assert bands and bands[0]["x"] == 0.0
     # Night from 21:00 until the next sunrise at 07:25, then day.
-    assert view["hourly"]["points"][0]["night"] and not view["hourly"]["points"][12]["night"]
+    assert points[0]["night"] and not points[12]["night"]
+    assert points[0]["icon"].endswith("sky/mostly-clear-night.png") and points[12]["icon"].endswith("sky/partly-cloudy.png")
+    html = _html(params, view)
+    assert "waxinggibbous.png" in html and "盈凸月" in html and "距日出" in html
 
 
 def test_hourly_curve_and_week_bars_stay_in_their_boxes():
@@ -103,56 +132,74 @@ def test_hourly_curve_and_week_bars_stay_in_their_boxes():
         assert modern_view.CURVE_TOP <= point["y"] <= hourly["curve_bottom"]
     assert build_view(_params(now, rain=0.5), now)["hourly"]["curve_bottom"] == modern_view.CURVE_BOTTOM
     assert [point["label"] for point in hourly["points"][:4]] == [True, False, False, True]
+    # The first hour is now: it carries the reading shown large, not the forecast's.
+    assert hourly["points"][0]["temperature"] == 11 and hourly["points"][0]["axis"] == "现在"
     week = view["week"]
     assert [day["name"] for day in week[:2]] == ["明天", "周一"] and len(week) == 7
     for day in week:
-        assert 0 <= day["bar_left"] <= 100 and day["bar_left"] + day["bar_width"] <= 104
+        assert day["bar_top"] >= 0 and day["bar_height"] >= modern_view.WEEK_MIN_BAR
+        assert day["bar_top"] + day["bar_height"] <= modern_view.WEEK_BAR_SPAN + 0.1
 
 
-def test_every_scene_has_its_art():
+def test_every_scene_and_icon_is_installed_with_its_record():
+    import hashlib
+    import json
+
+    record = json.loads((ART_DIR / "art.source.json").read_text(encoding="utf-8"))["assets"]
     scenes = {f"{scene}-{part}" if scene in modern_view.SCENES_WITH_NIGHT else scene
               for _label, scene in modern_view.CONDITIONS.values() for part in ("day", "night")}
-    for scene in scenes:
-        assert (ART_DIR / f"{scene}.jpg").is_file(), scene
+    skies = set(modern_view.SKY_ICONS.values()) | set(modern_view.SKY_NIGHT_ICONS.values())
+    life = {icon for _limit, _words, icon in modern_view.CLOTHES}
+    life |= {"umbrella", "umbrella-closed", "run", "laundry", "car", "outdoor", "home", "mask", "wind", "water", "sun-care"}
+    files = {f"{name}.jpg" for name in scenes} | {f"sky/{name}.png" for name in skies} | {f"life/{name}.png" for name in life}
+    assert files == set(record)
+    assert set(modern_view.SKY_ICONS) == set(modern_view.CONDITIONS)
+    for name in files:
+        assert hashlib.sha256((ART_DIR / name).read_bytes()).hexdigest() == record[name]["sha256"], name
 
 
 def test_modern_template_renders_every_section():
     now = LA.localize(datetime(2026, 10, 24, 12, 50))
     params = _params(now)
-    plugin = Weather({"id": "weather"})
-    template = plugin.env.get_template("weather_modern.html")
-    html = template.render(**params, view=build_view(params, now), width=800, height=480, theme={"mode": "day", "css": {}},
-                           plugin_settings={"displayRefreshTime": "true"}, style_sheets=[], font_faces=[])
+    html = _html(params, build_view(params, now, art_dir=str(ART_DIR)), displayRefreshTime="true")
 
-    for text in ("日出日落", "西南风 3 级", "空气质量", "紫外线", "湿度", "生活指数", "24 小时", "未来 7 天", "厚外套", "mw-bubble", "mw-effect",
-                 "scale(1.0)"):
+    for text in ("07:25", "18:18", "距日落", "西南风 3 级", "空气中等", "紫外线强", "湿度舒适", "能见度很好", "气压正常", "24 小时",
+                 "未来 7 天", "厚外套", "08:42", "scale(1.0)", "art/clear-day.jpg", "art/life/coat.png", "art/sky/clear.png"):
         assert text in html, text
-    # Microsoft YaHei Bold draws U+00B7 as a box in Chromium, so separators are drawn in CSS.
+    # Microsoft YaHei Bold draws U+00B7 as a box in Chromium.
     assert "·" not in html
+    assert "08:42" not in _html(params, build_view(params, now))
 
 
-def test_fun_features_follow_the_weather():
+def test_the_page_stands_without_the_readings_a_provider_leaves_out():
+    now = LA.localize(datetime(2026, 10, 24, 12, 50))
+    params = {**_params(now), "data_points": [], "hourly_forecast": [], "forecast": [], "astronomy": None, "feels_like": None}
+    view = build_view(params, now, art_dir=str(ART_DIR))
+    html = _html(params, view)
+    assert "mw-reading" not in html.split("<main", 1)[1].replace("mw-readings", "") and 'class="mw-sky"' not in html
+    assert view["advice"][1]["detail"] == ""
+
+
+def test_the_day_suits_what_its_ratings_say():
     now = LA.localize(datetime(2026, 10, 24, 9, 0))
-    sunny = build_view(_params(now, feels="20"), now, art_dir=str(ART_DIR))
-
-    assert sunny["mascot"]["key"] == "sunny" and sunny["mascot"]["image"].endswith("mascot-sunny.png")
-    assert sunny["sun"]["countdown"].startswith("距日落")
-    assert sunny["best"] and sunny["best"]["width"] > 0
+    params = _params(now, feels="20")
+    params["data_points"][3]["measurement"] = 2
+    sunny = build_view(params, now, art_dir=str(ART_DIR))
     assert [index["name"] for index in sunny["indices"]] == ["跑步", "晾晒", "洗车", "户外"]
     assert all(1 <= index["stars"] <= 5 for index in sunny["indices"])
-    assert sunny["effect"]["kind"] == "rays" and sunny["effect"]["marks"]
+    assert _words(sunny)[2] == ("laundry", "适合晾晒、洗车", "出门正好")
+    assert sunny["best"] and sunny["best"]["width"] > 0
 
     rainy = build_view(_params(now, rain=0.7, icon="10d"), now, art_dir=str(ART_DIR))
-    assert rainy["mascot"]["key"] == "rain" and "下雨" in rainy["mascot"]["line"]
-    assert rainy["effect"]["kind"] == "rain"
-    drying = next(index for index in rainy["indices"] if index["name"] == "晾晒")
-    assert drying["stars"] == 1
-
+    assert next(index for index in rainy["indices"] if index["name"] == "晾晒")["stars"] == 1
+    assert _words(build_view(_params(now, icon="11d"), now))[2][:2] == ("thunder", "打雷别外出")
     late = LA.localize(datetime(2026, 10, 24, 22, 30))
-    night = build_view(_params(late, icon="01n", feels="12"), late, art_dir=str(ART_DIR))
-    assert night["mascot"]["key"] == "night" and night["mascot"]["line"].startswith("晚安")
+    night = build_view(_params(late, icon="01n", feels="3"), late, art_dir=str(ART_DIR))
+    assert _words(night)[2][:2] == ("outdoor", "明天出门好") and _words(night)[2][2].endswith(night["best"]["end"])
+    cold = _params(late, icon="01n", feels="3")
+    cold["hourly_forecast"] = [dict(row, temperature=2) for row in cold["hourly_forecast"]]
+    assert _words(build_view(cold, late))[2] == ("home", "适合待在家", "不宜跑步、晾晒")
     assert night["sun"]["countdown"].startswith("距日出 8小时")
-    assert night["effect"]["kind"] == "stars"
 
 
 def test_an_evening_view_names_tomorrows_hours_as_tomorrow():
@@ -162,233 +209,55 @@ def test_an_evening_view_names_tomorrows_hours_as_tomorrow():
     params["data_points"][3]["measurement"] = 0.4
     view = build_view(params, now, art_dir=str(ART_DIR))
 
-    # Tomorrow's 09:00-16:00 is the best time out, said as tomorrow's everywhere it shows.
+    # Tomorrow's 09:00-16:00 is the best time out, said as tomorrow's.
     assert (view["best"]["day"], view["best"]["start"], view["best"]["end"]) == ("明天 ", "09:00", "16:00")
-    assert view["mascot"]["line"] == "明天 09:00 后出门正好！"
-    assert view["summary"][0] == {"icon": "warm", "text": "明天 04:00 21°"}
     points = view["hourly"]["points"]
     assert points[6]["when"] == "23:00" and points[7]["when"] == "明天 00:00"
-    assert view["hourly"]["midnight"]["x"] == points[7]["x"]
-    # 36 minutes to sunset reads in minutes; a fall to 10° overnight replaces the sun-cream tip.
+    # On the axis the first hour shown of the next day says so, once.
+    assert [point["axis"] for point in points if point["label"]][:5] == ["现在", "20:00", "23:00", "明天 02:00", "05:00"]
+    # 36 minutes to sunset reads in minutes; a fall to 10° overnight stands under the coat.
     assert view["sun"]["countdown"] == "距日落 36分钟"
-    assert view["tips"][-1] == "夜间低至 10°" and view["tip_marks"][-1] == {"icon": "chill", "label": "夜间 10°"}
-
-    plugin = Weather({"id": "weather"})
-    html = plugin.env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    chip = html.split('<span class="mw-best-chip">', 1)[1].split("</span>", 1)[0]
-    assert "</svg>明天 09:00–16:00" in chip and "mw-midnight" in html
+    assert view["advice"][0]["detail"] == "夜间低至 10°"
+    assert "明天 09:00–16:00 最舒服" in _html(params, view)
 
 
-def test_the_summary_says_tomorrow_once_and_the_heading_keeps_one_line():
-    now = LA.localize(datetime(2026, 10, 31, 17, 42))
-    params = _params(now)
-    params["hourly_forecast"][8]["precipitation"] = 0.63
-    view = build_view(params, now, art_dir=str(ART_DIR))
-
-    # Rain at 01:00 and the warmest hour at 04:00 are both tomorrow's: "明天" leads, once.
-    assert [part["text"] for part in view["summary"]] == ["明天 01:00 起 63%", "04:00 21°"]
-    plugin = Weather({"id": "weather"})
-    html = plugin.env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    assert '<span class="mw-section-name">24 小时</span>' in html and "mw-hours-title" in html
-    assert "63%<span class=\"mw-dot mw-note-dot\"" in html and "·" not in html
-
-
-def test_readings_the_icons_name_drop_their_words():
-    now = LA.localize(datetime(2026, 10, 24, 12, 50))
-    params = _params(now)
-    view = build_view(params, now, art_dir=str(ART_DIR))
-    html = Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={"displayRefreshTime": "true"}, style_sheets=[], font_faces=[])
-
-    # A gauge and an eye say pressure and visibility, a sun the daylight, the arrows sunrise and set.
-    for word in ("气压", "能见度", "白昼", "更新", "↑", "↓", "最佳出门"):
-        assert word not in html, word
-    assert html.count('class="mw-g ') >= 15
-    assert [index["icon"] for index in view["indices"]] == ["run", "laundry", "car", "outdoor"]
-
-
-def test_wind_and_visibility_read_plainly():
+def test_wind_visibility_and_pressure_read_plainly():
     now = LA.localize(datetime(2026, 10, 24, 12, 50))
     view = build_view(_params(now), now)
     assert (view["wind"]["beaufort"], view["wind"]["sign"]) == ("微风", "旗帜展开")
-    assert view["visibility"] == {"value": "≥10", "unit": "km"}
+    assert view["visibility"]["value"] == "≥10" and view["visibility"]["unit"] == "km"
     assert modern_view._visibility({"measurement": "≥32.9", "unit": "km"})["value"] == "≥33"
-    assert modern_view._visibility({"measurement": 6.4, "unit": "mi"})["value"] == 6.4
+    near = modern_view._visibility({"measurement": 6.4, "unit": "mi"})
+    assert near["value"] == 6.4 and near["name"] == "能见度很好"
+    assert modern_view._visibility({"measurement": 0.4, "unit": "km"})["name"] == "能见度很差"
+    assert modern_view._pressure({"measurement": 998, "unit": "hPa"})["name"] == "气压偏低"
+    assert modern_view._pressure({"measurement": "N/A", "unit": "hPa"}) == {}
 
 
-def test_every_weather_has_its_mascot():
-    for key in set(modern_view.MASCOTS.values()):
-        assert (ART_DIR / f"mascot-{key}.png").is_file(), key
-
-
-def test_page_effect_is_stable_through_the_day():
-    morning = LA.localize(datetime(2026, 10, 24, 8, 0))
-    evening = LA.localize(datetime(2026, 10, 24, 17, 0))
-    assert modern_view._page_effect("snow", morning) == modern_view._page_effect("snow", evening)
-
-
-def test_every_card_has_its_icon_and_colour_class():
-    now = LA.localize(datetime(2026, 10, 24, 12, 50))
-    params = _params(now)
-    view = build_view(params, now, art_dir=str(ART_DIR))
-    assert set(view["icons"]) == set(modern_view.TILE_ICONS)
-    plugin = Weather({"id": "weather"})
-    html = plugin.env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={"displayRefreshTime": "true"}, style_sheets=[], font_faces=[])
-    for name in ("sun", "wind", "air", "uv", "humidity", "life", "hourly", "week"):
-        assert f"mw-t-{name}" in html and f"icon-{name}.png" in html, name
-
-
-def test_every_card_has_its_own_line_drawing_in_its_colour():
-    import json
-
-    record = json.loads((ART_DIR / "doodles" / "doodles.source.json").read_text(encoding="utf-8"))["assets"]
-    for name in modern_view.CARD_DOODLES:
-        assert (ART_DIR / "doodles" / f"{name}.png").is_file() and f"{name}.png" in record, name
-
-    now = LA.localize(datetime(2026, 10, 24, 12, 50))
-    params = _params(now)
-    view = build_view(params, now, art_dir=str(ART_DIR))
-    assert set(view["doodles"]) == set(modern_view.CARD_DOODLES)
-    assert all("\\" not in path for path in view["doodles"].values())
-    html = Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    # By day the sun card carries the sunrise drawing; every other card its own.
-    for name in ("sun", "wind", "air", "uv", "humidity", "life", "hourly", "week"):
-        assert f'mask="url(#mw-dm-{name})"' in html and f"doodles/{name}.png" in html, name
-    assert "doodles/moon.png" not in html
-    assert build_view(params, now)["doodles"] == {}
-
-
-def test_the_night_hours_are_a_window_onto_a_night_sky():
-    import json
-    import re
-
-    record = json.loads((ART_DIR / "generated_art.source.json").read_text(encoding="utf-8"))["assets"]
-    assert (ART_DIR / modern_view.NIGHT_SKY).is_file() and modern_view.NIGHT_SKY in record
-    now = LA.localize(datetime(2026, 10, 24, 12, 50))
-    params = _params(now)
-    view = build_view(params, now, art_dir=str(ART_DIR))
-    bands = view["hourly"]["night_bands"]
-    assert bands and "\\" not in view["night_sky"] and view["night_sky"].endswith("night-sky.jpg")
-    html = Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    # Each band shows the sky from its own left edge (the moon on the dusk side), dissolving into
-    # the card at its sides, top and foot rather than clipped to a box.
-    skies = re.findall(r'<image href="[^"]*night-sky\.jpg" x="([\d.]+)"[^>]*xMinYMid slice', html)
-    assert [float(x) for x in skies] == [band["x"] for band in bands]
-    assert "clip-path" not in html.split("mw-chart", 1)[1].split("</svg>", 1)[0]
-    for index, band in enumerate(bands, 1):
-        assert 0 < band["fade"] <= modern_view.NIGHT_SKY_MAX_FADE and band["fade_end"] == round(1 - band["fade"], 3)
-        assert f'<g mask="url(#mw-night-sides-{index})">' in html
-        # Eased in from each side: transparent at the edge, opaque a fade's width in.
-        assert band["stops"][0] == (0.0, 0.0) and band["stops"][-1] == (1.0, 0.0)
-        assert (band["fade"], 1.0) in band["stops"] and (band["fade_end"], 1.0) in band["stops"]
-        assert f'<stop offset="{band["fade"]}" stop-color="#fff" stop-opacity="1.0"/>' in html
-    assert html.count('mask="url(#mw-night-ends)"') == len(bands)
-    assert 'class="mw-night"' not in html
-    # Labels over the sky turn light; those by day stay in ink.
-    night_times = [point["time"] for point in view["hourly"]["points"] if point["label"] and point["night"]]
-    day_times = [point["time"] for point in view["hourly"]["points"][1:] if point["label"] and not point["night"]]
-    assert night_times and day_times
-    assert all(f'class="mw-time mw-on-sky">{time}<' in html for time in night_times)
-    assert all(f'class="mw-time">{time}<' in html for time in day_times)
-    # Without the picture the bands stay a flat tint.
-    plain = build_view(params, now)
-    assert plain["night_sky"] == ""
-
-
-def test_the_heros_readings_are_each_led_by_an_icon():
-    now = LA.localize(datetime(2026, 10, 24, 12, 50))
-    params = _params(now)
-    view = build_view(params, now, art_dir=str(ART_DIR))
-    html = Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    condition = html.split('<div class="mw-condition">', 1)[1].split("</div>", 1)[0]
-    # The sky now before the condition, a thermometer before the feel; arrows before high and low.
-    assert 'class="mw-cond-icon"' in condition and condition.index("mw-cond-icon") < condition.index(view["condition"])
-    assert condition.index("mw-mini-feels") < condition.index("体感")
-    readings = html.split('<div class="mw-range">', 1)[1].split("</div>", 1)[0]
-    # The arrows say high and low: the readings are the degrees alone.
-    assert readings.index("mw-mini-high") < readings.index(f">{view['high']}°") < readings.index("mw-mini-low")
-    assert "最高" not in readings and "最低" not in readings
-
-
-def test_the_hero_illustration_follows_the_weather_the_hour_wind_and_heat():
-    def art(code, night=False, force=0, celsius=18):
-        return Path(modern_view._hero_art(str(ART_DIR), code, night, force, celsius)).stem
-
-    assert art("01") == "clear-day" and art("01", celsius=34) == "hot-day" and art("01", night=True) == "clear-night"
-    assert art("04", force=7) == "windy-day" and art("02", night=True, force=7) == "windy-night"
-    assert art("11") == "thunder" and art("11", night=True) == "thunder-night"
-    assert art("53", night=True) == "rain-night" and art("73", night=True) == "snow-night"
-    assert art("10") == "sun-shower" and art("50") == "fog-day" and art("56") == "freezing-rain"
-    assert modern_view._hero_art(str(ART_DIR), "99", False, 0, 18) == ""
-
-
-def test_every_hero_illustration_is_installed_with_its_record():
-    import json
-
-    names = set(modern_view.HERO_ART.values()) | set(modern_view.HERO_NIGHT.values()) | {"windy", "hot"}
-    record = json.loads((ART_DIR / "hero" / "hero.source.json").read_text(encoding="utf-8"))["assets"]
-    for name in names:
-        candidates = [f"{name}.png", f"{name}-day.png"]
-        assert any((ART_DIR / "hero" / file).is_file() and file in record for file in candidates), name
-
-
-def test_the_template_shows_the_hero_illustration_over_the_plain_icon():
-    now = LA.localize(datetime(2026, 10, 24, 12, 0))
-    view = build_view(_params(now, icon="11d"), now, art_dir=str(ART_DIR))
-    assert Path(view["hero_art"]).name == "thunder.png"
-    html = (ART_DIR.parent / "render" / "weather_modern.html").read_text(encoding="utf-8")
-    assert "v.hero_art or current_day_icon" in html
-
-
-def test_a_place_with_its_own_wordmark_shows_it_by_day_and_night():
+def test_a_place_with_its_own_wordmark_shows_it_over_the_scene():
     now = LA.localize(datetime(2026, 10, 24, 12, 50))
     params = {**_params(now), "title": "Fremont, California"}
     view = build_view(params, now, art_dir=str(ART_DIR))
-    assert Path(view["place_mark"]["day"]).name == "fremont-california.png"
-    assert Path(view["place_mark"]["night"]).name == "fremont-california-night.png"
-    assert build_view({**params, "title": "Oakland, California"}, now, art_dir=str(ART_DIR))["place_mark"] is None
-
-    plugin = Weather({"id": "weather"})
-    html = plugin.env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    assert "mw-place-day" in html and "fremont-california-night.png" in html
-    assert '<div class="mw-place">Fremont, California</div>' not in html
+    assert Path(view["place_mark"]).name == "fremont-california-night.png"
+    assert '<div class="mw-place">' not in _html(params, view)
+    other = {**params, "title": "Oakland, California"}
+    view = build_view(other, now, art_dir=str(ART_DIR))
+    assert view["place_mark"] == "" and '<div class="mw-place">Oakland, California</div>' in _html(other, view)
 
 
-def test_us_aqi_categories_set_the_dial_chip_and_advice():
+def test_us_aqi_categories_set_the_dial_and_advice():
     now = LA.localize(datetime(2026, 10, 24, 12, 50))
-    labels = []
-    for level in range(6):
-        view = build_view(_params(now, aqi_level=level), now)
-        labels.append(view["aqi"]["label"])
-        assert view["aqi"]["level"] == level
-    assert labels == ["良好", "中等", "对敏感人群不健康", "不健康", "非常不健康", "危险"]
-
-    sensitive = build_view(_params(now, aqi_level=2), now)
-    assert sensitive["aqi"]["long"] and sensitive["aqi"]["ink"] == "#111418"
-    assert sensitive["mascot"]["line"] == "空气不好，少开窗"
-    assert build_view(_params(now, aqi_level=3), now)["aqi"]["ink"] == "#ffffff"
+    views = [build_view(_params(now, aqi_level=level), now) for level in range(6)]
+    assert [view["aqi"]["label"] for view in views] == ["良好", "中等", "对敏感人群不健康", "不健康", "非常不健康", "危险"]
+    assert [view["aqi"]["level"] for view in views] == list(range(6))
+    assert views[2]["aqi"]["means"] == "对敏感人群不健康" and views[3]["aqi"]["means"] == "空气不健康"
+    assert [_words(view)[2][1] for view in views[1:3]] == ["注意防晒", "关好门窗"]
     # The needle moves with the value inside its band: 128 sits right of 101.
     low = dict(_params(now, aqi_level=2))
     low["data_points"] = [dict(point, measurement=101) if point["label"] == "Air Quality" else point
                           for point in low["data_points"]]
-    assert build_view(low, now)["aqi"]["needle_x"] < sensitive["aqi"]["needle_x"]
-    runs = {level: next(index["stars"] for index in build_view(_params(now, aqi_level=level), now)["indices"]
-                        if index["name"] == "跑步") for level in (0, 1, 2)}
+    assert build_view(low, now)["aqi"]["needle_x"] < views[2]["aqi"]["needle_x"]
+    runs = [next(index["stars"] for index in view["indices"] if index["name"] == "跑步") for view in views[:3]]
     assert runs[0] > runs[1] > runs[2]
 
 
@@ -403,24 +272,20 @@ def test_nowcast_shows_only_when_rain_is_likely_within_two_hours():
     wet["nowcast"] = [{"time": time, "precipitation": amount, "chance": chance} for time, amount, chance in
                       zip(times, [0, 0, 0.1, 0.4, 1.2, 0.8, 0.3, 0.1], [10, 25, 45, 70, 85, 80, 60, 40])]
     view = build_view(wet, now)
-    assert view["nowcast"]["headline"] == "13:15 起有雨"
-    assert view["nowcast"]["chance"] == "85%" and view["nowcast"]["amount"] == "2.9 mm"
-    assert [bar["shade"] for bar in view["nowcast"]["bars"]][:5] == ["light", "light", "rain", "rain", "heavy"]
-    assert all(0 < bar["height"] <= 20 for bar in view["nowcast"]["bars"])
+    assert _words(view)[1] == ("umbrella", "13:15 起有雨", "85%")
+    bars = view["advice"][1]["bars"]
+    assert [bar["shade"] for bar in bars][:5] == ["light", "light", "rain", "rain", "heavy"]
+    assert all(0 < bar["height"] <= modern_view.NOWCAST_BAR_HEIGHT and bar["x"] + bar["width"] <= 54 for bar in bars)
 
     raining = _params(now)
     raining["nowcast"] = [{"time": time, "precipitation": amount, "chance": 90 if amount else 10}
                           for time, amount in zip(times, [0.5, 0.5, 0.2, 0, 0, 0, 0, 0])]
-    assert build_view(raining, now)["nowcast"]["headline"] == "13:30 前后雨停"
-
-    html = Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
-        **wet, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    # The bars take the mascot's bubble; separators stay drawn.
-    assert "mw-nowcast" in html and "mw-bubble" not in html and "·" not in html
+    assert build_view(raining, now)["nowcast"]["headline"] == "13:30 雨停"
+    html = _html(wet, view)
+    assert "mw-nowcast" in html and "mw-nowcast" not in _html(dry, build_view(dry, now))
 
 
-def test_daily_peaks_show_on_the_uv_wind_and_week_cards():
+def test_daily_peaks_show_on_the_uv_wind_and_week_readings():
     now = LA.localize(datetime(2026, 10, 24, 9, 0))
     params = _params(now)
     params["data_points"] = [dict(point, measurement=1.2) if point["label"] == "UV Index" else point
@@ -429,19 +294,17 @@ def test_daily_peaks_show_on_the_uv_wind_and_week_cards():
     params["forecast"][2].update(rain_hours=3.0)
     view = build_view(params, now)
 
-    assert view["uv"]["peak"] == "5" and view["uv"]["peak_marker"] > view["uv"]["marker"]
-    assert view["wind"]["gust"] == "9.3"
+    assert view["uv"]["peak"] == "5" and view["wind"]["gust"] == "9.3"
     assert [day["rain_hours"] for day in view["week"]][:3] == ["", "3h", ""]
     assert view["week_rain"] is True
-    html = Weather({"id": "weather"}).env.get_template("weather_modern.html").render(
-        **params, view=view, width=800, height=480, theme={"mode": "day", "css": {}},
-        plugin_settings={}, style_sheets=[], font_faces=[])
-    for text in ("最高 5", "阵风 9.3", "3h", "mw-uv-peak"):
+    html = _html(params, view)
+    for text in ("最高 5", "阵风 9.3", "3h", "mw-day-rain"):
         assert text in html, text
 
-    # Without the daily figures the cards look as before.
+    # Without the daily figures those lines go.
     plain = build_view(_params(now), now)
     assert plain["uv"]["peak"] == "" and plain["wind"]["gust"] == "" and plain["week_rain"] is False
+    assert "mw-day-rain" not in _html(_params(now), plain)
 
 
 def _openweather(now, *, high, low, current, condition=None):
@@ -483,23 +346,26 @@ def test_smoke_is_called_smoke_and_bad_air_is_said_before_poor_sight():
         params = dict(_params(now, icon="50d", aqi_level=level), condition_id=condition_id)
         return build_view(params, now)
 
+    def says(level, condition_id):
+        shown = view(level, condition_id)
+        return shown["condition"], shown["advice"][2]["title"]
+
     assert smoke["condition_id"] == 711
-    assert (view(4, 711)["condition"], view(4, 711)["mascot"]["line"]) == ("烟", "空气不好，少开窗")
-    assert view(4, 741)["mascot"]["line"] == "空气不好，少开窗"
-    assert (view(0, 741)["condition"], view(0, 741)["mascot"]["line"]) == ("雾", "雾大，开车慢一点")
-    assert view(0, 721)["condition"] == "霾" and "雾" not in view(0, 721)["mascot"]["line"]
-    assert view(0, 781)["condition"] == "龙卷风" and "雾" not in view(0, 781)["mascot"]["line"]
+    assert says(4, 711) == ("烟", "关好门窗") and says(4, 741)[1] == "关好门窗"
+    assert says(0, 741) == ("雾", "慢点开车")
+    assert says(0, 721)[0] == "霾" and says(0, 721)[1] != "慢点开车"
+    assert says(0, 781)[0] == "龙卷风" and says(0, 781)[1] != "慢点开车"
     # Open-Meteo's fog comes without an id.
-    assert view(0, None)["condition"] == "雾"
+    assert says(0, None)[0] == "雾"
 
 
 def test_a_slight_chance_of_rain_is_not_called_dry():
     now = LA.localize(datetime(2026, 12, 22, 12, 0))
 
-    def rain_part(chance):
-        return build_view(_params(now, rain=chance), now)["summary"][-1]
+    def umbrella(chance):
+        return _words(build_view(_params(now, rain=chance), now))[1]
 
-    assert rain_part(0.38) == {"icon": "rain", "text": "最高 38%"}
-    assert rain_part(0.2) == {"icon": "rain", "text": "最高 20%"}
-    assert rain_part(0.19) == {"icon": "umbrella-off", "text": "24 小时无雨"}
-    assert "起 40%" in " ".join(part["text"] for part in build_view(_params(now, rain=0.4), now)["summary"])
+    assert umbrella(0.38) == ("umbrella-closed", "不用带伞", "降雨最高 38%")
+    assert umbrella(0.2)[2] == "降雨最高 20%"
+    assert umbrella(0.19)[2] == "24 小时无雨"
+    assert umbrella(0.4) == ("umbrella", "记得带伞", "17:00 起 40%")
