@@ -1,0 +1,280 @@
+{
+  "generator": "image/gpt-image-2.6-sunburst (Creative Claw)",
+  "generated": "2026-12-23",
+  "use": "the modern Weather page: sky/ marks a condition, life/ what to wear, carry and do, and the scenes fill the left panel",
+  "processing": "icons trimmed to alpha above 24 and contained in 128 x 128; scenes cropped and resized to 592 x 960, JPEG quality 88 (tools/build_weather_assets.py)",
+  "assets": {
+    "sky/clear.png": {
+      "source": "icons-weather.png",
+      "cell": 0,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "c5b57e6984a29a47f1a647cbf10348a5ded4125812e05f233f175b46e3de1539"
+    },
+    "sky/clear-night.png": {
+      "source": "icons-weather.png",
+      "cell": 1,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "19b9bb5bc25c959cb220a471edcf27c5ffc081f1ec53b9277066c8050981551a"
+    },
+    "sky/mostly-clear.png": {
+      "source": "icons-weather.png",
+      "cell": 2,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "9d29447ca13ae369e7492e78851d2d47f80fd89f32328b207d2e4eff492e203d"
+    },
+    "sky/mostly-clear-night.png": {
+      "source": "icons-weather.png",
+      "cell": 3,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "7233cd796dd6d44985b4c7bd9ca47b60abdf3609d97cb31966addcb9f86fa969"
+    },
+    "sky/partly-cloudy.png": {
+      "source": "icons-weather.png",
+      "cell": 4,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "b9d89ef66e5a9dc51a7308814a1e4cf01e8491354427365f25382f511f328486"
+    },
+    "sky/overcast.png": {
+      "source": "icons-weather.png",
+      "cell": 5,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "971bba590be288690542a59e750e81a3ef9ac9b7a4d19e8f78ffa5891ee663c7"
+    },
+    "sky/drizzle.png": {
+      "source": "icons-weather.png",
+      "cell": 6,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "48035864b7310b824dc6043630c4574bea3143a62139253234f5bb0a11582ba1"
+    },
+    "sky/rain.png": {
+      "source": "icons-weather.png",
+      "cell": 7,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "4fbcc70c9e82dd1c9393a77228d5249b25ae312a9e774b265457002e360f688e"
+    },
+    "sky/heavy-rain.png": {
+      "source": "icons-weather.png",
+      "cell": 8,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "a9c6683ad3461076b44fecb7ad5f18a8666d3562613e4daeb08609fd73d7e5f6"
+    },
+    "sky/shower.png": {
+      "source": "icons-weather.png",
+      "cell": 9,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "757aad375b32e5b63ec084de6684836ab9bda11edba9bca35d4d6381082339af"
+    },
+    "sky/shower-night.png": {
+      "source": "icons-weather.png",
+      "cell": 10,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "f0467456336132a1993cd12ed5c472f412bba5aecc6477aded4ff5bfd28229c1"
+    },
+    "sky/thunder.png": {
+      "source": "icons-weather.png",
+      "cell": 11,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "4e3d7bb74aac7cfa2993f6a8ac0c8e8a52d2f40610085b90c9c059164bcb07a9"
+    },
+    "sky/fog.png": {
+      "source": "icons-weather.png",
+      "cell": 12,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "e62731b0bf9ca3c2a33baba219a5aaeb83e04a9bb53cab80ad9b2e3cb0b7c340"
+    },
+    "sky/snow.png": {
+      "source": "icons-weather.png",
+      "cell": 13,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "b6b6d97b7cb2f957102c30cb3b990094e52506b44554b839eba7be71cbd43d18"
+    },
+    "sky/heavy-snow.png": {
+      "source": "icons-weather.png",
+      "cell": 14,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "b31bc89afd7fdf3d5911db7d5614423074d001fa2d0a38892585096f5ee598bf"
+    },
+    "sky/freezing-rain.png": {
+      "source": "icons-weather.png",
+      "cell": 15,
+      "job_id": "bf0e489f-80cc-48fd-a5a0-6df73e9d28a7",
+      "source_sha256": "8c35470d48e6259ba2f77131dcf032948139e94cd405f59353ecd3bee2f061aa",
+      "sha256": "4e96501c6650e5d9e810cd0d7eda0434fd8d885eeb8eadf045d3cef9459008c8"
+    },
+    "life/puffer.png": {
+      "source": "icons-life.png",
+      "cell": 0,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "598f869888e1ce6d2dc6a334dcfed390cb59c2fa5e017cfb7ecacd728b55161a"
+    },
+    "life/coat.png": {
+      "source": "icons-life.png",
+      "cell": 1,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "426c5d1a2ec9e8edd2a8e6badb88d7cefb112cb9e749896f2094532a26658c96"
+    },
+    "life/hoodie.png": {
+      "source": "icons-life.png",
+      "cell": 2,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "1c66b3d09076a3432310e3d00a1cd6484345c8c20aeb0818af0b0c2bae3310cc"
+    },
+    "life/shirt.png": {
+      "source": "icons-life.png",
+      "cell": 3,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "eeda506464a3746c0535959664a781e92d46d283d26f8b9ef603497edbfc6623"
+    },
+    "life/tee.png": {
+      "source": "icons-life.png",
+      "cell": 4,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "5db4d26a29b62aa29703c7909947222fb8a19bf374d1f62c3ef807d05339ac22"
+    },
+    "life/umbrella.png": {
+      "source": "icons-life.png",
+      "cell": 5,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "2d48da04f18a7d1faed5b35a6ca29689a1ff88437fd4da4f4da4f3319aa78423"
+    },
+    "life/umbrella-closed.png": {
+      "source": "icons-life.png",
+      "cell": 6,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "a322f3acb1ee6116c4da859e31c914d45135860582f286b92fd2220bdbc99fa7"
+    },
+    "life/sun-care.png": {
+      "source": "icons-life.png",
+      "cell": 7,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "0bacbe84b3a1b0083489bbd3ee1b0c2a63b84f26d0739e213a0bcf267d0a48d7"
+    },
+    "life/run.png": {
+      "source": "icons-life.png",
+      "cell": 8,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "a7e7077e1ea991abb0540b8322745391a04d96c17d2ae053905cae4a2fec162a"
+    },
+    "life/laundry.png": {
+      "source": "icons-life.png",
+      "cell": 9,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "ba729016fab5754ce362cbfdc405ccc4703243504616e5853b61d70bff8e4b44"
+    },
+    "life/car.png": {
+      "source": "icons-life.png",
+      "cell": 10,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "fd56786383fd5d231a55d2ec397df61dfd07fd4a5b9dffb8122aecc29e5d2656"
+    },
+    "life/outdoor.png": {
+      "source": "icons-life.png",
+      "cell": 11,
+      "job_id": "588d2126-b85f-4254-9401-9d92204def9e",
+      "source_sha256": "224634fd4f9fc651aa9b618db15d2cd8f187a690ceb26f3fa8eb4b6876de1a61",
+      "sha256": "42a83001ce69f4ff4268803fe0208deb5a2b26f8e58720f11e4e0510b6ddc7ed"
+    },
+    "life/home.png": {
+      "source": "icons-more.png",
+      "cell": 0,
+      "job_id": "39168958-1cb5-4f0a-8d36-bd93db36ac2a",
+      "source_sha256": "f0ef0e378d13112a3254365f647342fcbcdccf226e48ea6ef0bd987e7c5fb1bd",
+      "sha256": "d18353754b095aad76f9715689c156cd276c03607836552942f6f28f1986f624"
+    },
+    "life/mask.png": {
+      "source": "icons-more.png",
+      "cell": 1,
+      "job_id": "39168958-1cb5-4f0a-8d36-bd93db36ac2a",
+      "source_sha256": "f0ef0e378d13112a3254365f647342fcbcdccf226e48ea6ef0bd987e7c5fb1bd",
+      "sha256": "258a10c0fa2460da3566236705ee329dc1932cdf3e304cb4138c528ce8fdcab1"
+    },
+    "life/wind.png": {
+      "source": "icons-more.png",
+      "cell": 2,
+      "job_id": "39168958-1cb5-4f0a-8d36-bd93db36ac2a",
+      "source_sha256": "f0ef0e378d13112a3254365f647342fcbcdccf226e48ea6ef0bd987e7c5fb1bd",
+      "sha256": "a6211558c261e0faccb24f939a70e9e1355bd84796c0e5d00c5d33863eabe2c4"
+    },
+    "life/water.png": {
+      "source": "icons-more.png",
+      "cell": 3,
+      "job_id": "39168958-1cb5-4f0a-8d36-bd93db36ac2a",
+      "source_sha256": "f0ef0e378d13112a3254365f647342fcbcdccf226e48ea6ef0bd987e7c5fb1bd",
+      "sha256": "3fb1d891c9a69ebdac124f4fb966cbe79c719bac8767a3b8aae226fe2c25803a"
+    },
+    "clear-day.jpg": {
+      "source": "scene-clear-day.png",
+      "job_id": "5480d615-f9e0-4046-bf63-d91e9b8c121f",
+      "source_sha256": "26d1c6d9fadad083ca32464fbcef3a34d51f13bf32d09c28edbfd8349fafc175",
+      "sha256": "9fd78e4a669ad101f9e307c7eb664093384f9ec43c443c2a743218a59dc84a81"
+    },
+    "clear-night.jpg": {
+      "source": "scene-clear-night.png",
+      "job_id": "bd150169-05bf-481d-9f36-6b01264c77fb",
+      "source_sha256": "36bce8ba0ee2bfc6eb0934ccaf6b062d7d2fd7256cd4ef50f8ac680069fa1ae9",
+      "sha256": "eb7453c281a781aa1e8caa8edb0cd8a0384cc6ceee08b18d8b717787118b3e0b"
+    },
+    "cloudy-day.jpg": {
+      "source": "scene-cloudy-day.png",
+      "job_id": "4ac8508f-3d60-4b3b-807e-2c80b11f1c95",
+      "source_sha256": "1525501a9e6172a6fcdf1f945b3f04edc5e592f0205c4d69e1b60d0f96ab1e96",
+      "sha256": "e47489e063a8cb99a3c93f0b12f51126c22b1ff8a7633351d426a6da731121c4"
+    },
+    "cloudy-night.jpg": {
+      "source": "scene-cloudy-night.png",
+      "job_id": "50b28807-00f9-4e56-84df-fc11bb7b570e",
+      "source_sha256": "3085d88c2d309b7b692a76ede1696ac97c160a9191912520bd4bf8edf300a8f6",
+      "sha256": "a704cbb12e43dc576b8e6530e9c1f1eed0759a0c2959aa40db9a7d22efb119ce"
+    },
+    "rain.jpg": {
+      "source": "scene-rain.png",
+      "job_id": "bf10ac93-9816-4ee2-893a-2ad448c39d62",
+      "source_sha256": "daa99791425860ff4f5af3bdf1f4b08e26c4634d2aa289cfb124883680eed57b",
+      "sha256": "ba606cccfc26503ce285f824dc296c868319465b46ccfd0f1618b254cd281f11"
+    },
+    "thunder.jpg": {
+      "source": "scene-thunder.png",
+      "job_id": "24060509-3358-4d78-9cc9-d81dd0d4fb86",
+      "source_sha256": "69e4c4e0104d857cf1de48e343817554425beaa3f2e436bce2030613fd7ea621",
+      "sha256": "bf23ad17e0c78e572cf26a2f606559b47474ee36366f99376dac9f7a88035522"
+    },
+    "fog.jpg": {
+      "source": "scene-fog.png",
+      "job_id": "22803455-74a3-482a-b33c-7b24cd139e4a",
+      "source_sha256": "33270459a2f211abd83672dc4035c6760c302d8392a70c8da9d274ef672b25be",
+      "sha256": "cd8f26d2725cc38cc3912d1ec376c2ffec8b17e685cbd87716b8a059de49bfaa"
+    },
+    "snow.jpg": {
+      "source": "scene-snow.png",
+      "job_id": "d2fcd64a-8f97-40e0-a704-2a3c2820591a",
+      "source_sha256": "353cf417551980dd4ea409af4c4503843d502a1f3c1104bdce9e0f0436f3996d",
+      "sha256": "93dc9571fb4fb9a546122041201310852530222b94aec8befc36371134669723"
+    }
+  }
+}

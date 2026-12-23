@@ -1,215 +1,125 @@
 {% extends "plugin.html" %}
-{% from "weather_glyphs.html" import glyph %}
 
 {% block content %}
 {% set v = view %}
 {% set deg = "°" if units != "standard" else "" %}
-{# A card's own line drawing behind its readings: the card's colour, masked by the drawing tiled from the card's corner. #}
-{% macro doodle(name, path, tile) %}{% if path %}<svg class="mw-doodle" aria-hidden="true"><defs><pattern id="mw-dp-{{ name }}" patternUnits="userSpaceOnUse" width="{{ tile }}" height="{{ tile }}"><image href="{{ path }}" width="{{ tile }}" height="{{ tile }}"/></pattern><mask id="mw-dm-{{ name }}"><rect width="100%" height="100%" fill="url(#mw-dp-{{ name }})"/></mask></defs><rect width="100%" height="100%" mask="url(#mw-dm-{{ name }})" class="mw-doodle-ink"/></svg>{% endif %}{% endmacro %}
 <div class="mw theme-{{ theme.mode|default('day') }}"
-     style="--bg: {{ theme.css.background|default('#ffffff') }}; --panel: {{ theme.css.panel|default('#ffffff') }}; --ink: {{ theme.css.ink|default('#111418') }}; --muted: {{ theme.css.muted|default('#4a525c') }};">
+     style="--bg: {{ theme.css.background|default('#ffffff') }}; --ink: {{ theme.css.ink|default('#111418') }};">
   {% set page_scale = [(width or 800) / 800, (height or 480) / 480]|min %}
   <div class="mw-page" style="transform: scale({{ page_scale }});">
-    {# The whole page is the weather's scene; the cards float on it and the hero is a window onto it. #}
-    {% if v.scene_image %}<img class="mw-backdrop" src="{{ v.scene_image }}" alt="">{% endif %}
 
-    <svg class="mw-effect mw-effect-{{ v.effect.kind }}" viewBox="0 0 800 44" preserveAspectRatio="none">
-      {% for m in v.effect.marks %}
-        {% if m.shape == "ray" %}<polygon points="{{ m.points }}" class="mw-fx-ray"/>
-        {% elif m.shape == "star" %}<circle cx="{{ m.x }}" cy="{{ m.y }}" r="{{ m.r }}" class="mw-fx-star"/>
-        {% elif m.shape == "cloud" %}<g class="mw-fx-cloud-shade" transform="translate({{ m.x + 1 }} {{ m.y + 2 }})"><circle cx="0" cy="6" r="7"/><circle cx="10" cy="2" r="9"/><circle cx="22" cy="6" r="7"/><rect x="0" y="6" width="22" height="7"/></g><g class="mw-fx-cloud" transform="translate({{ m.x }} {{ m.y }})"><circle cx="0" cy="6" r="7"/><circle cx="10" cy="2" r="9"/><circle cx="22" cy="6" r="7"/><rect x="0" y="6" width="22" height="7"/></g>
-        {% elif m.shape == "drop" %}<line x1="{{ m.x1 }}" y1="{{ m.y1 }}" x2="{{ m.x2 }}" y2="{{ m.y2 }}" class="mw-fx-drop"/>
-        {% elif m.shape == "bolt" %}<polygon points="{{ m.points }}" class="mw-fx-bolt"/>
-        {% elif m.shape == "flake" %}<g class="mw-fx-flake" transform="translate({{ m.x }} {{ m.y }})"><line x1="-{{ m.r }}" y1="0" x2="{{ m.r }}" y2="0"/><line x1="0" y1="-{{ m.r }}" x2="0" y2="{{ m.r }}"/><line x1="-{{ m.r * 0.7 }}" y1="-{{ m.r * 0.7 }}" x2="{{ m.r * 0.7 }}" y2="{{ m.r * 0.7 }}"/><line x1="-{{ m.r * 0.7 }}" y1="{{ m.r * 0.7 }}" x2="{{ m.r * 0.7 }}" y2="-{{ m.r * 0.7 }}"/></g>
-        {% elif m.shape == "wave" %}<path d="{{ m.d }}" class="mw-fx-wave"/>
-        {% endif %}
-      {% endfor %}
-    </svg>
+    {# The left panel: the bay under today's sky, filled to the page's edges. #}
+    <section class="mw-scene mw-scene-{{ v.scene }}">
+      {% if v.scene_image %}<img class="mw-scene-art" src="{{ v.scene_image }}" alt="">{% endif %}
 
-    <header class="mw-top">
-      {% if v.place_mark %}<div class="mw-place mw-place-mark"><img class="mw-place-day" src="{{ v.place_mark.day }}" alt="{{ title }}"><img class="mw-place-night" src="{{ v.place_mark.night }}" alt=""></div>{% else %}<div class="mw-place">{{ title }}</div>{% endif %}
-      <div class="mw-date">{{ v.date }}</div>
-      {% if plugin_settings.displayRefreshTime == "true" and v.updated %}<div class="mw-updated">{{ glyph("refresh") }}{{ v.updated }}</div>{% endif %}
-    </header>
+      <header class="mw-top">
+        {% if v.place_mark %}<img class="mw-place-mark" src="{{ v.place_mark }}" alt="{{ title }}">{% else %}<div class="mw-place">{{ title }}</div>{% endif %}
+        <div class="mw-date"><span>{{ v.date }}</span>{% if plugin_settings.displayRefreshTime == "true" and v.updated %}<span class="mw-updated"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3M19.8 3.8v4.6h-4.6"/></svg>{{ v.updated }}</span>{% endif %}</div>
+      </header>
 
-    <section class="mw-hero">
-      <div class="mw-hero-veil"></div>
-      {% if v.mascot.image %}<img class="mw-mascot" src="{{ v.mascot.image }}" alt="">{% endif %}
-      <div class="mw-hero-body">
-        {# The weather itself stands large beside the temperature, filling the hero's right. #}
-        <div class="mw-temp-row">
-          <div class="mw-temp">{{ current_temperature }}<span class="mw-temp-unit">{{ temperature_unit }}</span></div>
-          <img class="mw-hero-icon{% if v.hero_art %} mw-hero-drawing{% endif %}" src="{{ v.hero_art or current_day_icon }}" alt="">
-        </div>
-        {# Each reading led by its icon: the sky now, a thermometer, a warm up and a cool down arrow. #}
-        <div class="mw-condition">
-          {% if current_day_icon %}<img class="mw-cond-icon" src="{{ current_day_icon }}" alt="">{% endif %}
-          <span>{{ v.condition }}</span>
-          <span class="mw-dot" aria-hidden="true"></span>
-          <svg class="mw-mini mw-mini-feels" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 14.2V5a2.5 2.5 0 0 1 5 0v9.2a4.6 4.6 0 1 1-5 0z" fill="none" stroke="currentColor" stroke-width="2.2"/><path d="M12 8.5v8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><circle cx="12" cy="17.9" r="2.6" fill="currentColor"/></svg>
-          <span>体感 {{ feels_like }}{{ deg }}</span>
-        </div>
+      <div class="mw-now">
+        <div class="mw-temp{{ ' mw-temp-long' if current_temperature|string|length > 2 else '' }}">{{ current_temperature }}<span class="mw-temp-unit">{{ temperature_unit }}</span></div>
         <div class="mw-range">
-          <span class="mw-range-item"><svg class="mw-mini mw-mini-high" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l7 8h-4.5V21h-5v-9.5H5z" fill="currentColor"/></svg>{{ v.high }}{{ deg }}</span>
-          <span class="mw-range-item"><svg class="mw-mini mw-mini-low" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5l-7-8h4.5V3h5v9.5H19z" fill="currentColor"/></svg>{{ v.low }}{{ deg }}</span>
-        </div>
-        {# Rain due within two hours takes the mascot's bubble: 15-minute bars (height the chance,
-           shade the amount) beside when it starts or stops. #}
-        {% if v.nowcast %}
-        <div class="mw-nowcast">
-          <svg class="mw-nowcast-bars" viewBox="0 0 {{ v.nowcast.width }} {{ v.nowcast.height + 2 }}" width="{{ v.nowcast.width }}" height="{{ v.nowcast.height + 2 }}" aria-hidden="true">
-            {% for bar in v.nowcast.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="1.5" class="mw-nc mw-nc-{{ bar.shade }}"/>{% endfor %}
-            <line x1="0" y1="{{ v.nowcast.height + 1 }}" x2="{{ v.nowcast.width }}" y2="{{ v.nowcast.height + 1 }}" class="mw-nc-base"/>
-          </svg>
-          <div class="mw-nowcast-text"><div class="mw-nowcast-head">{{ v.nowcast.headline }}</div><div class="mw-nowcast-detail">{{ v.nowcast.chance }}<span class="mw-dot mw-note-dot" aria-hidden="true"></span>{{ v.nowcast.amount }}</div></div>
-        </div>
-        {% elif v.mascot.line %}<div class="mw-bubble">{{ v.mascot.line }}</div>{% endif %}
-        <div class="mw-tips">{% for tip in v.tip_marks %}<span class="mw-tip">{{ glyph(tip.icon) }}{{ tip.label }}</span>{% endfor %}</div>
-      </div>
-    </section>
-
-    <section class="mw-tiles">
-      <div class="mw-tile {{ 'mw-t-moon' if v.sun.night and v.moon else 'mw-t-sun' }}">
-        {% set sky = 'moon' if v.sun.night and v.moon else 'sun' %}{{ doodle(sky, v.doodles[sky], v.doodle_tile) }}
-        {% if v.sun.night and v.moon %}
-        <div class="mw-tile-title">今夜月相</div>
-        <div class="mw-moon">
-          <img src="{{ v.moon.icon }}" alt="">
-          <div><div class="mw-big">{{ v.moon.name }}</div><div class="mw-small">亮面 {{ v.moon.percent }}%</div></div>
-        </div>
-        <div class="mw-small mw-foot mw-countdown">{{ glyph("hourglass") }}{{ v.sun.countdown }}</div>
-        {% else %}
-        <div class="mw-tile-title">{% if v.icons.sun %}<img class="mw-tile-icon" src="{{ v.icons.sun }}" alt="">{% endif %}日出日落</div>
-        <svg class="mw-arc" viewBox="0 0 120 66">
-          <path d="M14,58 A46,46 0 0,1 106,58" class="mw-arc-track"/>
-          <line x1="6" y1="58" x2="114" y2="58" class="mw-horizon"/>
-          {% if v.sun.x is defined %}<circle cx="{{ v.sun.x }}" cy="{{ v.sun.y }}" r="7" class="mw-sun"/>{% endif %}
-        </svg>
-        <div class="mw-arc-times"><span>{{ glyph("sunrise") }}{{ v.sun.rise }}</span><span>{{ glyph("sunset") }}{{ v.sun.set }}</span></div>
-        <div class="mw-foot"><div class="mw-small mw-countdown">{{ glyph("hourglass") }}{{ v.sun.countdown }}</div><div class="mw-daylight">{{ glyph("daylight") }}{{ v.sun.daylight }}</div></div>
-        {% endif %}
-      </div>
-
-      <div class="mw-tile mw-t-wind">
-        {{ doodle("wind", v.doodles.wind, v.doodle_tile) }}
-        <div class="mw-tile-title">{% if v.icons.wind %}<img class="mw-tile-icon" src="{{ v.icons.wind }}" alt="">{% endif %}风</div>
-        {% if v.wind %}
-        <div class="mw-wind">
-          <svg viewBox="0 0 64 64" class="mw-compass">
-            <circle cx="32" cy="32" r="27" class="mw-ring"/>
-            <text x="32" y="12" class="mw-cardinal">北</text><text x="56" y="36" class="mw-cardinal">东</text>
-            <text x="32" y="60" class="mw-cardinal">南</text><text x="8" y="36" class="mw-cardinal">西</text>
-            <g transform="rotate({{ v.wind.heading }} 32 32)">
-              <polygon points="32,15 39,40 32,35 25,40" class="mw-needle"/>
-            </g>
-          </svg>
-          <div><div class="mw-big">{{ v.wind.speed }}<span class="mw-unit">{{ v.wind.unit }}</span></div>
-          <div class="mw-small">{{ v.wind.name }}</div></div>
-        </div>
-        <div class="mw-foot mw-wind-sign">{{ glyph("leaf") }}{{ v.wind.beaufort }}<span class="mw-dot" aria-hidden="true"></span>{% if v.wind.gust %}阵风 {{ v.wind.gust }}{% else %}{{ v.wind.sign }}{% endif %}</div>
-        {% endif %}
-      </div>
-
-      <div class="mw-tile mw-t-air">
-        {{ doodle("air", v.doodles.air, v.doodle_tile) }}
-        <div class="mw-tile-title">{% if v.icons.air %}<img class="mw-tile-icon" src="{{ v.icons.air }}" alt="">{% endif %}空气质量</div>
-        {% if v.aqi %}
-        <svg class="mw-gauge" viewBox="0 0 100 52">
-          {% for segment in v.aqi.segments %}<path d="{{ segment.d }}" stroke="{{ segment.colour }}" class="mw-gauge-band"/>{% endfor %}
-          <line x1="50" y1="46" x2="{{ v.aqi.needle_x }}" y2="{{ v.aqi.needle_y }}" class="mw-gauge-needle"/>
-          <circle cx="50" cy="46" r="4" class="mw-gauge-hub"/>
-        </svg>
-        <div class="mw-gauge-value{{ ' mw-aqi-long' if v.aqi.long else '' }}"><span class="mw-big">{{ v.aqi.value }}</span>{% if v.aqi.main %}<span class="mw-aqi-main">{{ v.aqi.main }}</span>{% endif %}<span class="mw-chip" style="background: {{ v.aqi.colour }}; color: {{ v.aqi.ink }}">{{ v.aqi.label }}</span></div>
-        {% endif %}
-      </div>
-
-      <div class="mw-tile mw-t-uv">
-        {{ doodle("uv", v.doodles.uv, v.doodle_tile) }}
-        <div class="mw-tile-title">{% if v.icons.uv %}<img class="mw-tile-icon" src="{{ v.icons.uv }}" alt="">{% endif %}紫外线</div>
-        {% if v.uv %}
-        <div class="mw-uv-now"><div class="mw-big">{{ v.uv.value }} <span class="mw-word">{{ v.uv.label }}</span></div>{% if v.uv.peak %}<span class="mw-uv-peak-label">最高 {{ v.uv.peak }}</span>{% endif %}</div>
-        <div class="mw-uv-bar">{% if v.uv.peak %}<span class="mw-uv-peak" style="left: {{ v.uv.peak_marker }}%"></span>{% endif %}<span class="mw-uv-marker" style="left: {{ v.uv.marker }}%"></span></div>
-        <div class="mw-small mw-foot mw-uv-advice">{{ glyph("shield") }}{{ v.uv.advice }}</div>
-        {% endif %}
-      </div>
-
-      <div class="mw-tile mw-t-humidity">
-        {{ doodle("humidity", v.doodles.humidity, v.doodle_tile) }}
-        <div class="mw-tile-title">{% if v.icons.humidity %}<img class="mw-tile-icon" src="{{ v.icons.humidity }}" alt="">{% endif %}湿度</div>
-        {% if v.humidity %}
-        <div class="mw-humid">
-          <svg viewBox="0 0 40 52" class="mw-drop">
-            <defs><clipPath id="mw-drop-clip"><path d="M20,3 C28,16 36,25 36,34 A16,16 0 0,1 4,34 C4,25 12,16 20,3 Z"/></clipPath></defs>
-            <rect x="0" y="{{ 52 - v.humidity.fill * 0.49 }}" width="40" height="52" clip-path="url(#mw-drop-clip)" class="mw-drop-fill"/>
-            <path d="M20,3 C28,16 36,25 36,34 A16,16 0 0,1 4,34 C4,25 12,16 20,3 Z" class="mw-drop-outline"/>
-          </svg>
-          <div><div class="mw-big">{{ v.humidity.value }}<span class="mw-unit">%</span></div><div class="mw-small">{{ v.humidity.feel }}</div></div>
-        </div>
-        {% endif %}
-        <div class="mw-foot mw-extra">{% if v.pressure %}<div>{{ glyph("gauge") }}{{ v.pressure.value }} {{ v.pressure.unit }}</div>{% endif %}{% if v.visibility %}<div>{{ glyph("eye") }}{{ v.visibility.value }} {{ v.visibility.unit }}</div>{% endif %}</div>
-      </div>
-
-      <div class="mw-tile mw-t-life">
-        {{ doodle("life", v.doodles.life, v.doodle_tile) }}
-        <div class="mw-tile-title">{% if v.icons.life %}<img class="mw-tile-icon" src="{{ v.icons.life }}" alt="">{% endif %}生活指数</div>
-        <div class="mw-indices">
-          {% for index in v.indices %}
-          <div class="mw-index"><span class="mw-index-name">{{ glyph(index.icon) }}{{ index.name }}</span><svg class="mw-stars" viewBox="0 0 74 12">{% for star in range(5) %}<polygon transform="translate({{ star * 15.5 }} 0)" points="6,0.6 7.6,4.2 11.5,4.5 8.5,7.1 9.4,11 6,8.9 2.6,11 3.5,7.1 0.5,4.5 4.4,4.2" class="mw-star {{ 'on' if star < index.stars else 'off' }}"/>{% endfor %}</svg></div>
-          {% endfor %}
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l7.5 8.5h-5V21h-5v-9h-5z"/></svg>{{ v.high }}{{ deg }}</span>
+          <span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5L4.5 12h5V3h5v9h5z"/></svg>{{ v.low }}{{ deg }}</span>
         </div>
       </div>
-    </section>
+      <div class="mw-condition"><span class="mw-condition-name">{{ v.condition }}</span><span class="mw-feels">体感 {{ feels_like }}{{ deg }}</span></div>
 
-    <section class="mw-hours mw-t-hourly">
-      {{ doodle("hourly", v.doodles.hourly, v.doodle_tile) }}
-      <div class="mw-section-title mw-hours-title">{% if v.icons.hourly %}<img class="mw-tile-icon" src="{{ v.icons.hourly }}" alt="">{% endif %}<span class="mw-section-name">24 小时</span><span class="mw-section-note">{% for part in v.summary %}{% if not loop.first %}<span class="mw-dot mw-note-dot" aria-hidden="true"></span>{% endif %}{{ glyph(part.icon, "mw-g-rain-cloud" if part.icon == "rain" else "") }}{{ part.text }}{% endfor %}</span>{% if v.best %}<span class="mw-best-chip">{{ glyph("walk") }}{{ v.best.day }}{{ v.best.start }}–{{ v.best.end }}</span>{% endif %}</div>
-      {% if v.hourly.points %}
-      <svg viewBox="0 0 {{ v.hourly.width }} {{ v.hourly.height }}" class="mw-chart">
-        <defs><linearGradient id="mw-area-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="mw-area-top"/><stop offset="1" class="mw-area-foot"/></linearGradient>
-        {# The night sky dissolves into the card: its sides fade over a band-sized share (one mask a
-           band), its top fades in and its foot softens (one mask for all). #}
-        {% if v.night_sky %}{% for band in v.hourly.night_bands %}<linearGradient id="mw-night-side-{{ loop.index }}">{% for offset, opacity in band.stops %}<stop offset="{{ offset }}" stop-color="#fff" stop-opacity="{{ opacity }}"/>{% endfor %}</linearGradient>
-        <mask id="mw-night-sides-{{ loop.index }}" maskContentUnits="objectBoundingBox"><rect width="1" height="1" fill="url(#mw-night-side-{{ loop.index }})"/></mask>{% endfor %}
-        <linearGradient id="mw-night-edge" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.08" stop-color="#fff" stop-opacity="0.1"/><stop offset="0.16" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.26" stop-color="#fff" stop-opacity="0.92"/><stop offset="0.32" stop-color="#fff"/><stop offset="0.88" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0.35"/></linearGradient>
-        <mask id="mw-night-ends" maskContentUnits="objectBoundingBox"><rect width="1" height="1" fill="url(#mw-night-edge)"/></mask>{% endif %}</defs>
-        {% if v.night_sky %}{% for band in v.hourly.night_bands %}<g mask="url(#mw-night-sides-{{ loop.index }})"><image href="{{ v.night_sky }}" x="{{ band.x }}" y="0" width="{{ band.width }}" height="{{ v.hourly.height }}" preserveAspectRatio="xMinYMid slice" mask="url(#mw-night-ends)" class="mw-night-sky"/></g>{% endfor %}
-        {% else %}{% for band in v.hourly.night_bands %}<rect x="{{ band.x }}" y="0" width="{{ band.width }}" height="{{ v.hourly.height }}" class="mw-night"/>{% endfor %}{% endif %}
-        {% if v.best %}<rect x="{{ v.best.x }}" y="14" width="{{ v.best.width }}" height="84" rx="6" class="mw-best"/>{% endif %}
-        {% if v.hourly.midnight %}{% set mid = v.hourly.midnight %}
-        {% set sky = ' mw-on-sky' if v.night_sky and mid.night else '' %}
-        <line x1="{{ mid.x }}" y1="2" x2="{{ mid.x }}" y2="{{ v.hourly.rain_base }}" class="mw-midnight{{ sky }}"/>
-        <text x="{{ mid.x + (4 if mid.anchor == 'start' else -4) }}" y="11" text-anchor="{{ mid.anchor }}" class="mw-midnight-label{{ sky }}">{{ mid.label }}</text>
-        {% endif %}
-        <path d="{{ v.hourly.area }}" class="mw-area"/>
-        {% for point in v.hourly.points %}{% if point.rain_height > 0 %}
-        <rect x="{{ point.x - v.hourly.bar_width / 2 }}" y="{{ v.hourly.rain_base - point.rain_height }}" width="{{ v.hourly.bar_width }}" height="{{ point.rain_height }}" class="mw-rain{{ ' mw-on-sky' if v.night_sky and point.night else '' }}"/>
-        {% endif %}{% endfor %}
-        <path d="{{ v.hourly.path }}" class="mw-curve"/>
-        {% for point in v.hourly.points %}{% if point.label %}
-        <circle cx="{{ point.x }}" cy="{{ point.y }}" r="{{ 4 if point.extreme else 3 }}" class="mw-point {{ point.extreme }}"/>
-        {% set sky = ' mw-on-sky' if v.night_sky and point.night else '' %}
-        <text x="{{ point.x }}" y="{{ point.y - 7 }}" class="mw-temp-label{{ sky }}">{{ point.temperature }}°</text>
-        <image href="{{ point.icon }}" x="{{ point.x - 9 }}" y="98" width="18" height="18"/>
-        <text x="{{ point.x }}" y="{{ v.hourly.height - 2 }}" class="mw-time{{ sky }}">{{ "现在" if loop.first else point.time }}</text>
-        {% endif %}{% endfor %}
+      {# The sun by day, the moon in its phase by night, where it stands between rise and set. #}
+      {% if v.sun.x is defined %}
+      <svg class="mw-sky" viewBox="0 0 296 480" aria-hidden="true">
+        <defs><radialGradient id="mw-sun-face"><stop offset="0" stop-color="#ffe45c"/><stop offset="1" stop-color="#ffb300"/></radialGradient></defs>
+        <path d="{{ v.sun.travelled }}" class="mw-travelled"/>
+        <path d="{{ v.sun.ahead }}" class="mw-ahead"/>
+        {% if v.sun.night and v.moon %}<image href="{{ v.moon.icon|replace('\\', '/') }}" x="{{ v.sun.x - 17 }}" y="{{ v.sun.y - 17 }}" width="34" height="34"/>
+        {% else %}<circle cx="{{ v.sun.x }}" cy="{{ v.sun.y }}" r="15" fill="url(#mw-sun-face)" class="mw-sun"/>{% endif %}
       </svg>
+      <footer class="mw-sun-times">
+        {% if v.sun.night %}
+        <span><b>{{ v.sun.set }}</b>日落</span><span class="mw-countdown">{% if v.moon %}<b>{{ v.moon.name }}</b>{% endif %}{{ v.sun.countdown }}</span><span><b>{{ v.sun.rise }}</b>日出</span>
+        {% else %}
+        <span><b>{{ v.sun.rise }}</b>日出</span><span class="mw-countdown"><b>{{ v.sun.countdown }}</b>白昼 {{ v.sun.daylight }}</span><span><b>{{ v.sun.set }}</b>日落</span>
+        {% endif %}
+      </footer>
       {% endif %}
     </section>
 
-    <section class="mw-week mw-t-week">
-      {{ doodle("week", v.doodles.week, v.doodle_tile) }}
-      <div class="mw-section-title">{% if v.icons.week %}<img class="mw-tile-icon" src="{{ v.icons.week }}" alt="">{% endif %}未来 7 天</div>
-      {% for day in v.week %}
-      <div class="mw-day">
-        <span class="mw-day-name">{{ day.name }}</span>
-        <img class="mw-day-icon" src="{{ day.icon }}" alt="">
-        {% if v.week_rain %}<span class="mw-day-rain">{% if day.rain_hours %}<svg class="mw-day-drop" viewBox="0 0 10 13" aria-hidden="true"><path d="M5 .8C7.2 4 9.2 6.4 9.2 8.6a4.2 4.2 0 0 1-8.4 0C.8 6.4 2.8 4 5 .8z"/></svg>{{ day.rain_hours }}{% endif %}</span>{% endif %}
-        <span class="mw-day-low">{{ day.low }}{{ deg }}</span>
-        <span class="mw-day-track"><span class="mw-day-bar" style="left: {{ day.bar_left }}%; width: {{ day.bar_width }}%"></span></span>
-        <span class="mw-day-high">{{ day.high }}{{ deg }}</span>
-      </div>
-      {% endfor %}
-    </section>
+    <main class="mw-data">
+      {# What to wear, whether to carry an umbrella, what the day suits. #}
+      <section class="mw-advice">
+        {% for item in v.advice %}
+        <div class="mw-tip">
+          {% if item.image %}<img src="{{ item.image }}" alt="">{% endif %}
+          <div><div class="mw-tip-title{{ ' mw-tip-long' if item.title|length > 5 else '' }}">{{ item.title }}</div>
+          <div class="mw-tip-detail">{% if item.bars %}<svg class="mw-nowcast" viewBox="0 0 54 15" aria-hidden="true">{% for bar in item.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" class="mw-nc-{{ bar.shade }}"/>{% endfor %}<line x1="0" y1="14.5" x2="54" y2="14.5"/></svg>{% endif %}{{ item.detail }}</div></div>
+        </div>
+        {% endfor %}
+      </section>
+
+      <section class="mw-hours">
+        <h2>24 小时{% if v.best %}<span class="mw-best">{{ v.best.day }}{{ v.best.start }}–{{ v.best.end }} 最舒服</span>{% endif %}</h2>
+        {% if v.hourly.points %}
+        <svg viewBox="0 0 {{ v.hourly.width }} {{ v.hourly.height }}" class="mw-chart">
+          <defs><linearGradient id="mw-warmth" gradientUnits="userSpaceOnUse" x1="0" y1="{{ v.hourly.curve_top }}" x2="0" y2="{{ v.hourly.curve_bottom }}"><stop offset="0" class="mw-warm"/><stop offset="1" class="mw-cool"/></linearGradient></defs>
+          {% for point in v.hourly.points %}{% if point.rain_height > 0 %}<rect x="{{ point.x - v.hourly.bar_width / 2 }}" y="{{ v.hourly.rain_base - point.rain_height }}" width="{{ v.hourly.bar_width }}" height="{{ point.rain_height }}" class="mw-rain"/>{% endif %}{% endfor %}
+          <path d="{{ v.hourly.path }}" class="mw-curve"/>
+          {# The daylight strip: gold by day, navy by night, green under the best hours out. #}
+          <rect x="0" y="113" width="{{ v.hourly.width }}" height="6" rx="3" class="mw-daylight"/>
+          {% for band in v.hourly.night_bands %}<rect x="{{ band.x }}" y="113" width="{{ band.width }}" height="6" rx="3" class="mw-night"/>{% endfor %}
+          {% if v.best %}<rect x="{{ v.best.x }}" y="113" width="{{ v.best.width }}" height="6" rx="3" class="mw-best-hours"/>{% endif %}
+          {% for point in v.hourly.points %}{% if point.label %}
+          <circle cx="{{ point.x }}" cy="{{ point.y }}" r="{{ 5 if loop.first else 3.5 }}" class="mw-point{{ ' mw-point-now' if loop.first else '' }}"/>
+          <text x="{{ point.x }}" y="{{ point.y - 9 }}" class="mw-hour-temp">{{ point.temperature }}°</text>
+          <image href="{{ point.icon }}" x="{{ point.x - 14 }}" y="81" width="28" height="28"/>
+          <text x="{{ point.x }}" y="133" class="mw-hour">{{ point.axis }}</text>
+          {% endif %}{% endfor %}
+        </svg>
+        {% endif %}
+      </section>
+
+      <section class="mw-week">
+        <h2>未来 7 天</h2>
+        <div class="mw-days">
+          {% for day in v.week %}
+          <div class="mw-day">
+            <div class="mw-day-name">{{ day.name }}</div>
+            <img src="{{ day.icon }}" alt="">
+            {% if v.week_rain %}<div class="mw-day-rain">{% if day.rain_hours %}<svg viewBox="0 0 10 13" aria-hidden="true"><path d="M5 .8C7.2 4 9.2 6.4 9.2 8.6a4.2 4.2 0 0 1-8.4 0C.8 6.4 2.8 4 5 .8z"/></svg>{{ day.rain_hours }}{% endif %}</div>{% endif %}
+            <div class="mw-day-range" style="padding-top: {{ day.bar_top }}px"><div>{{ day.high }}{{ deg }}</div><i style="height: {{ day.bar_height }}px"></i><div>{{ day.low }}{{ deg }}</div></div>
+          </div>
+          {% endfor %}
+        </div>
+      </section>
+
+      {# The readings: each a small dial that shows it, its figure and what it means. #}
+      <section class="mw-readings">
+        {% if v.wind %}<div class="mw-reading">
+          <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17.5" class="mw-dial"/><path d="M20 2.500v5M20 32.500v5M2.5 20h5M32.5 20h5" class="mw-ticks"/><path d="M20 7l7.5 22L20 24.5 12.5 29z" transform="rotate({{ v.wind.heading }} 20 20)" fill="#d8324a"/></svg>
+          <div><div class="mw-figure">{{ v.wind.speed }}<small>{{ v.wind.unit }}</small></div><div class="mw-means">{{ v.wind.name }}{% if v.wind.gust %} 阵风 {{ v.wind.gust }}{% endif %}</div></div>
+        </div>{% endif %}
+        {% if v.aqi %}<div class="mw-reading">
+          <svg viewBox="0 0 40 40" aria-hidden="true">{% for segment in v.aqi.segments %}<path d="{{ segment.d }}" stroke="{{ segment.colour }}" class="mw-band"/>{% endfor %}<path d="M20 27L{{ v.aqi.needle_x }} {{ v.aqi.needle_y }}" class="mw-hand"/><circle cx="20" cy="27" r="3.5" class="mw-hub"/></svg>
+          <div><div class="mw-figure">{{ v.aqi.value }}{% if v.aqi.main %}<small>{{ v.aqi.main }}</small>{% endif %}</div><div class="mw-means">{{ v.aqi.means }}</div></div>
+        </div>{% endif %}
+        {% if v.uv %}<div class="mw-reading">
+          <svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="16.5" class="mw-dial"/><circle cx="20" cy="20" r="16.5" pathLength="100" stroke="{{ v.uv.colour }}" stroke-dasharray="{{ v.uv.share * 100 }} 100" transform="rotate(-90 20 20)" class="mw-share"/><circle cx="20" cy="20" r="5" fill="#ff9f0a"/><path d="M20 10.500v2.500M20 27v2.500M10.5 20H13M27 20h2.500M13.3 13.300l1.8 1.800M24.9 24.900l1.8 1.800M13.3 26.700l1.8-1.800M24.9 15.100l1.8-1.8" stroke="#ff9f0a" stroke-width="2.2" stroke-linecap="round"/></svg>
+          <div><div class="mw-figure">{{ v.uv.value }}</div><div class="mw-means">紫外线{{ v.uv.label }}{% if v.uv.peak %} 最高 {{ v.uv.peak }}{% endif %}</div></div>
+        </div>{% endif %}
+        {% if v.humidity %}<div class="mw-reading">
+          <svg viewBox="0 0 40 40" aria-hidden="true"><defs><clipPath id="mw-drop"><path d="M20 2C27 12 33 18.5 33 25.500a13 13 0 0 1-26 0C7 18.5 13 12 20 2z"/></clipPath></defs><rect y="{{ 38.5 - v.humidity.fill * 0.365 }}" width="40" height="40" clip-path="url(#mw-drop)" fill="#2b86f0"/><path d="M20 2C27 12 33 18.5 33 25.500a13 13 0 0 1-26 0C7 18.5 13 12 20 2z" class="mw-drop-line"/></svg>
+          <div><div class="mw-figure">{{ v.humidity.value }}<small>%</small></div><div class="mw-means">湿度{{ v.humidity.feel }}</div></div>
+        </div>{% endif %}
+        {% if v.visibility %}<div class="mw-reading">
+          <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M2 20S9 8.5 20 8.5 38 20 38 20 31 31.5 20 31.5 2 20 2 20z" class="mw-eye"/><circle cx="20" cy="20" r="7" fill="#12a08f"/><circle cx="20" cy="20" r="3" class="mw-hub"/></svg>
+          <div><div class="mw-figure">{{ v.visibility.value }}<small>{{ v.visibility.unit }}</small></div><div class="mw-means">{{ v.visibility.name }}</div></div>
+        </div>{% endif %}
+        {% if v.pressure %}<div class="mw-reading">
+          <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M8 32.500A17 17 0 1 1 32 32.5" class="mw-arc"/><path d="M20 21V9.5" transform="rotate({{ v.pressure.turn }} 20 21)" stroke="#7048e8" stroke-width="3.5" stroke-linecap="round"/><circle cx="20" cy="21" r="3.5" class="mw-hub"/></svg>
+          <div><div class="mw-figure">{{ v.pressure.value }}<small>{{ v.pressure.unit }}</small></div><div class="mw-means">{{ v.pressure.name }}</div></div>
+        </div>{% endif %}
+      </section>
+    </main>
 
   </div>
 </div>
