@@ -91,7 +91,9 @@ class WorkerRecoveryCooldown:
         self._not_before: float | None = None
 
     @classmethod
-    def for_refresh_task(cls, refresh_task: Any, reason: str, min_interval_seconds: float):
+    def for_refresh_task(
+        cls, refresh_task: Any, reason: str, min_interval_seconds: float
+    ) -> WorkerRecoveryCooldown:
         from runtime.runtime_status import recovery_events
 
         device_config = getattr(refresh_task, "device_config", None)

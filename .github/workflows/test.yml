@@ -65,7 +65,8 @@ jobs:
 
   full-and-clean-archive:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Each suite takes 12 to 19 minutes, depending on the runner.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

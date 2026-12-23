@@ -99,6 +99,21 @@ def test_ci_actions_are_sha_pinned_and_jobs_are_bounded():
     assert (REPO_ROOT / "tools/run_simulated_soak.py").is_file()
 
 
+def test_the_audit_exception_lasts_only_as_long_as_its_reason():
+    """The one ignored advisory is in Pillow 13.0.0's ImageMath, which nothing here may call."""
+    security = (REPO_ROOT / ".github/workflows/security.yml").read_text(encoding="utf-8")
+    assert re.findall(r"--ignore-vuln[ =](\S+)", security) == ["CVE-2026-137940"] * 2
+
+    for name in ("requirements.txt", "requirements-dev.txt"):
+        lock = (PROJECT_ROOT / "install" / name).read_text(encoding="utf-8")
+        assert re.search(r"^pillow==13\.0\.0 ", lock, flags=re.MULTILINE), (
+            f"{name} has another Pillow: remove the CVE-2026-137940 exception from security.yml"
+        )
+    users = [path.name for path in (PROJECT_ROOT / "src").rglob("*.py")
+             if "ImageMath" in path.read_text(encoding="utf-8")]
+    assert users == []
+
+
 def test_ci_whitespace_gate_checks_committed_changes():
     workflow = (REPO_ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8")
 
@@ -169,4 +184,6 @@ def test_gitleaks_exceptions_are_exact_historical_fingerprints():
         # Two more of the same kind (added 2026-12-21).
         "7f9456b2a6b573c7c1d07c8b54365bd474c43007:inkypi-weather/package/InkyPi/tests/test_sports_extra_feeds.py:generic-api-key:300",
         "7f9456b2a6b573c7c1d07c8b54365bd474c43007:inkypi-weather/package/InkyPi/tests/test_sports_extra_feeds.py:generic-api-key:305",
+        # An assertion on the names of the archive's key types (added 2026-12-23).
+        "c3457e5e6745c091c9ec8fdaeb34208c8336e095:inkypi-weather/package/InkyPi/tests/test_release_state_backup.py:generic-api-key:237",
     }

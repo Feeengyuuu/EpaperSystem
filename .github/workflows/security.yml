@@ -27,10 +27,13 @@ jobs:
           cache-dependency-path: inkypi-weather/package/InkyPi/install/requirements-dev.txt
       - name: Install hash-locked audit environment
         run: python -m pip install --require-hashes -r inkypi-weather/package/InkyPi/install/requirements-dev.txt
+      # CVE-2026-137940: an ImageMath divide or modulo can crash on a crafted image. Pillow 13.0.0 is
+      # the newest release and has no fix yet; nothing here calls ImageMath. Remove the exception with
+      # the next Pillow upgrade (test_requirements_contract.py fails until that is done).
       - name: Audit runtime and development locks
         run: |
-          python -m pip_audit --strict --require-hashes --disable-pip -r inkypi-weather/package/InkyPi/install/requirements.txt
-          python -m pip_audit --strict --require-hashes --disable-pip -r inkypi-weather/package/InkyPi/install/requirements-dev.txt
+          python -m pip_audit --strict --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r inkypi-weather/package/InkyPi/install/requirements.txt
+          python -m pip_audit --strict --require-hashes --disable-pip --ignore-vuln CVE-2026-137940 -r inkypi-weather/package/InkyPi/install/requirements-dev.txt
 
   secret-scan:
     runs-on: ubuntu-latest
