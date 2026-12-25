@@ -55,6 +55,13 @@ LADDER_BOX = (545, 780, 151)
 
 # The three columns' headings stand on one line; each column's type keeps inside its x range.
 HEADING_Y = 202
+# Each region stands under a line of light in its own colour, thicker over the heading and shining
+# down behind it. The line passes from one region's colour into the next one's over JOINT_BLEND to
+# each side of the joint, a small gem, from which a fainter light comes down between the two.
+REGIONS = ((0, 306), (312, 574), (580, 800))
+LIGHT_TOP, LIGHT_FOOT, LIGHT_THICK, LIGHT_THIN = 186, 218, 5, 2
+LIGHT_SHINE = 0.34
+JOINT_BLEND, JOINT_CLEAR = 22, 12
 GAME_COLUMN = (16, 292)
 HOURS_COLUMN = (318, 570)
 FRIEND_COLUMN = (586, 796)
@@ -93,11 +100,12 @@ FRIEND_ROW_H, FRIEND_PAIR_H = 42, 40
 # Portraits alone, as (size, how many to a line, step across, line height); the small ones are for
 # a crowd that would not all have a place otherwise.
 FRIEND_FACES = ((34, 4, 52, 42), (22, 6, 35, 27))
-# Quiet scenes for the part of the friends' column nobody stands in, one per hour in turn.
+# Night scenes behind the friends who are not on a game's art, one per hour in turn. Each is lit up or
+# dimmed to this average lightness (0-255), brightened at most this many times.
 FRIEND_BACKDROP_DIR = Path(__file__).resolve().parent / "assets" / "friend_backdrops"
 FRIEND_BACKDROPS = ("desk", "valley", "alley", "nebula")
-FRIEND_BACKDROP_LEAST = 90
-FRIEND_BACKDROP_STRENGTH = 0.55
+FRIEND_BACKDROP_LEAST = 40
+FRIEND_BACKDROP_LIGHT, FRIEND_BACKDROP_GAIN = 40, 2.0
 
 
 def _palette(hue):
@@ -143,6 +151,12 @@ def game_palette(art):
     x = sum(weight * math.cos(2 * math.pi * hue) for hue, weight in family)
     y = sum(weight * math.sin(2 * math.pi * hue) for hue, weight in family)
     return _palette((math.atan2(y, x) / (2 * math.pi)) % 1.0)
+
+
+def _between(first, second, share):
+    """The colour ``share`` (kept within 0-1) of the way from ``first`` to ``second``."""
+    share = min(1.0, max(0.0, share))
+    return tuple(round(one + (two - one) * share) for one, two in zip(first, second))
 
 
 def _appid(value):
@@ -446,9 +460,62 @@ class _Console:
         if symbol is not None:
             self.image.paste(Image.new("RGB", symbol.size, colour), (round(x), round(y - size / 2)), symbol)
 
+    def region_light(self, region, colour, heading_right):
+        """A region's shine on the page behind its heading, and the thicker light over the heading."""
+        left, right = REGIONS[region]
+        size = (right - left, LIGHT_FOOT - LIGHT_TOP)
+        down, along = Image.new("L", (1, size[1])), Image.new("L", (size[0], 1))
+        down.putdata([round(255 * LIGHT_SHINE * (1 - y / size[1]) ** 2) for y in range(size[1])])
+        along.putdata([round(255 * (1 - 0.75 * x / size[0])) for x in range(size[0])])
+        self.image.paste(Image.new("RGB", size, colour), (left, LIGHT_TOP),
+                         ImageChops.multiply(down.resize(size), along.resize(size)))
+        # Slanted at its end, and at its start where it leaves a joint.
+        start = left + JOINT_CLEAR if region else left
+        end, slant = min(heading_right + 6, right) - start, LIGHT_THICK if region else 0
+        self.shape((start, LIGHT_TOP, start + end, LIGHT_TOP + LIGHT_THICK), lambda pen, scale: pen.polygon(
+            ((0, 0), (end * scale, 0), ((end - LIGHT_THICK) * scale, LIGHT_THICK * scale),
+             (slant * scale, LIGHT_THICK * scale)), fill=colour))
+
+    def region_lines(self, colours):
+        """One line of light over all regions, its colour passing into the next region's at each joint,
+        and a light coming down between every two, thinner and fainter towards the foot."""
+        joints = [(before[1] + after[0]) // 2 for before, after in zip(REGIONS, REGIONS[1:])]
+        for x in range(SIZE[0]):
+            colour = colours[0]
+            for joint, following in zip(joints, colours[1:]):
+                colour = _between(colour, following, (x - joint) / (2 * JOINT_BLEND) + 0.5)
+            for y in range(LIGHT_THIN):
+                self.image.putpixel((x, LIGHT_TOP + y), colour)
+        for joint, colour, following in zip(joints, colours, colours[1:]):
+            both = _between(colour, following, 0.5)
+            for y in range(LIGHT_TOP + LIGHT_THIN, SIZE[1]):
+                depth = (y - LIGHT_TOP) / (SIZE[1] - LIGHT_TOP)
+                for x, strength in ((-2, 0.45 * (1 - depth)), (-1, 1), (0, 1), (1, 0.45 * (1 - depth))):
+                    self.image.putpixel((joint + x, y), _between(self.c["canvas"], both, strength * (1 - 0.8 * depth)))
+            self.joint(joint, both)
+
+    def joint(self, x, colour):
+        """A lit gem where the lines meet, cut like the rank ladder's: a glow, dark setting, the colour
+        and a bright heart."""
+        y, reach = LIGHT_TOP + LIGHT_THIN / 2, 15
+        glow = Image.new("L", (2 * reach, 2 * reach))
+        glow.putdata([round(150 * max(0.0, 1 - math.hypot(across + 0.5 - reach, down + 0.5 - reach) / reach) ** 1.5)
+                      for down in range(2 * reach) for across in range(2 * reach)])
+        self.image.paste(Image.new("RGB", glow.size, colour), (x - reach, round(y) - reach), glow)
+
+        def paint(pen, scale):
+            middle = 10 * scale
+            for half, fill in ((9, self.c["canvas"]), (7, colour), (3.2, WHITE)):
+                half *= scale
+                pen.polygon(((middle - half, middle), (middle, middle - half), (middle + half, middle),
+                             (middle, middle + half)), fill=fill)
+        self.shape((x - 10, round(y) - 10, x + 10, round(y) + 10), paint)
+
     def heading(self, column, symbol, value, colour=None):
-        """A column's heading; returns its right edge."""
+        """A column's heading under its region's light; returns its right edge."""
         colour = colour or self.c["accent"]
+        region = (GAME_COLUMN, HOURS_COLUMN, FRIEND_COLUMN).index(column)
+        self.region_light(region, colour, column[0] + 26 + self.width(value, 18, True))
         self.symbol(symbol, column[0], HEADING_Y, 20, colour)
         return self.text((column[0] + 26, HEADING_Y), value, 18, True, colour)
 
@@ -710,7 +777,8 @@ class _Console:
         left, right = HOURS_COLUMN
         recent_ids = {_appid(game.get("appid")) for game in self.data.get("recent_games") or []}
         favorites = any(row["appid"] not in recent_ids and not row["playing"] for row in rows)
-        self.heading(HOURS_COLUMN, "heading_hours", "最近 / 常玩" if favorites or not rows else "最近游玩")
+        self.heading(HOURS_COLUMN, "heading_hours", "最近 / 常玩" if favorites or not rows else "最近游玩",
+                     MEDALS[0])
         self.text((right, HEADING_Y + 1), "累计时长", 12, anchor="rm")
         if not rows:
             self.text((left, HOURS_TOP + 18), "没有公开的近期游戏数据", 14)
@@ -827,9 +895,9 @@ class _Console:
 
     def friends(self):
         data = self.data
-        self.heading(FRIEND_COLUMN, "heading_friends", "在线好友")
+        self.heading(FRIEND_COLUMN, "heading_friends", "在线好友", STEAM_ONLINE)
         counter = f"{_value(data.get('online_friend_count'))}/{_value(data.get('friend_count'))}"
-        self.text((788, HEADING_Y), counter, 16, True, self.c["accent"], anchor="rm")
+        self.text((788, HEADING_Y), counter, 16, True, STEAM_ONLINE, anchor="rm")
         # Order at display time so saved data and remarks follow the presence rule.
         friends = sorted((friend for friend in data.get("friends", []) or []
                           if _number(friend.get("personastate")) > 0),
@@ -838,8 +906,8 @@ class _Console:
         if not friends:
             unavailable = data.get("friend_count") is None or _number(data.get("online_friend_count")) > 0
             empty = "当时没有在线好友" if data.get("_cached_source_stale") else "目前没有在线好友"
-            self.text((FRIEND_COLUMN[0], HOURS_TOP + 18), "好友列表暂不可用" if unavailable else empty, 14)
-            self._friend_backdrop(FRIENDS_TOP + 40)
+            self._friend_backdrop(FRIENDS_TOP)
+            self.text((FRIEND_COLUMN[0], HOURS_TOP + 18), "好友列表暂不可用" if unavailable else empty, 14, outline=2)
             return
         total = max(len(friends), _number(data.get("online_friend_count")))
         playing = [friend for friend in friends if friend.get("gameid") or friend.get("gameextrainfo")]
@@ -877,10 +945,10 @@ class _Console:
                     icons[appid] = retain(self.plugin._game_square_icon(data, appid, FRIEND_GAME_ICON))
             portraits = {id(friend): retain(avatar)
                          for friend, avatar in load_mosaic_avatars(self.plugin, records, 46)} if records else {}
+            self._friend_backdrop(FRIENDS_TOP + len(rows) * FRIEND_PLAYING_PITCH)
             for index, friend in enumerate(rows):
                 self._playing_friend(friend, FRIENDS_TOP + index * FRIEND_PLAYING_PITCH, art, icons, portraits)
-            bottom = self._other_friends(shown, total - len(rows) - len(shown), top, plan, icons, portraits)
-        self._friend_backdrop(bottom)
+            self._other_friends(shown, total - len(rows) - len(shown), top, plan, icons, portraits)
 
     def _words(self, y, height, name, second):
         """A friend's name over a second fact, each a (size, lines, x) block, centred in ``height``;
@@ -922,7 +990,7 @@ class _Console:
             self.paste(icon, (text_x, game_y - FRIEND_GAME_ICON / 2))
 
     def _other_friends(self, friends, more, top, plan, icons, portraits):
-        """Everyone else, as many as possible with their names; returns where they end."""
+        """Everyone else, as many as possible with their names."""
         singles, pairs, lines, (face, across, step, line_height) = plan
         left, right = FRIEND_COLUMN
         y = top
@@ -939,7 +1007,7 @@ class _Console:
                 self._words(y + 3 + size / 2 - pitch / 2, pitch, (*name, x),
                             (*self.fit(status, right - x, ((1, 12), (1, 11), (1, 10))), x))
                 y += pitch
-            return y
+            return
         named, faces = friends[:pairs * 2], friends[pairs * 2:]
         for index, friend in enumerate(named):
             x, row_y = left + 3 + index % 2 * 106, y + index // 2 * FRIEND_PAIR_H
@@ -948,7 +1016,7 @@ class _Console:
             size, words = self.fit(self.plugin._friend_display_id(friend), (left + 101 if index % 2 == 0 else 798) - text_x,
                                    ((1, 13), (1, 12), (1, 11), (2, 12), (2, 11), (2, 10), (3, 10)), True)
             for number, line in enumerate(words):
-                self.text((text_x, row_y + 19 + (number - (len(words) - 1) / 2) * (size + 1)), line, size, True)
+                self.text((text_x, row_y + 19 + (number - (len(words) - 1) / 2) * (size + 1)), line, size, True, outline=2)
         y += pairs * FRIEND_PAIR_H
         places = [*faces, None] if more else faces
         for start in range(0, len(places), across):
@@ -958,9 +1026,8 @@ class _Console:
                 if friend is not None:
                     self._face(friend, x, y + 3, face, portraits, icons if face > 30 else None)
                 else:
-                    self.text((x + face / 2, y + 3 + face / 2), f"+{more}", face // 2, True, anchor="mm")
+                    self.text((x + face / 2, y + 3 + face / 2), f"+{more}", face // 2, True, anchor="mm", outline=2)
             y += line_height
-        return y
 
     def _face(self, friend, x, y, size, portraits, icons=None):
         """A round portrait in its presence ring (Steam's: green in a game, blue online, amber away or
@@ -989,9 +1056,7 @@ class _Console:
         return GREEN if playing else (STEAM_ONLINE if state in (1, 5, 6) else AWAY)
 
     def _friend_backdrop(self, top):
-        """This hour's quiet scene in what is left of the column under the friends, when there is
-        enough of it to look at."""
-        top = round(top) + 8
+        """This hour's night scene behind everyone under ``top``, as light as their words allow."""
         size = (SIZE[0] - FRIEND_ART_LEFT, SIZE[1] - top)
         if size[1] < FRIEND_BACKDROP_LEAST:
             return
@@ -1006,7 +1071,8 @@ class _Console:
         except OSError:
             return
         with scene:
-            self.picture(scene, (FRIEND_ART_LEFT, top), FRIEND_BACKDROP_STRENGTH)
+            gain = min(FRIEND_BACKDROP_GAIN, FRIEND_BACKDROP_LIGHT / max(1, ImageStat.Stat(scene.convert("L")).mean[0]))
+            self.picture(scene.point(lambda value: min(255, round(value * gain))), (FRIEND_ART_LEFT, top))
 
 
 def render_console(plugin, data, dimensions, theme_context=None):
@@ -1024,6 +1090,7 @@ def render_console(plugin, data, dimensions, theme_context=None):
     # Finish the bounded game-art acquisition before optional friend avatars can
     # spend time on the network.  These columns do not overlap.
     console.friends()
+    console.region_lines((GREEN if focus["playing"] else console.c["accent"], MEDALS[0], STEAM_ONLINE))
     if tuple(dimensions) != SIZE:
         return console.image.resize(tuple(dimensions), Image.Resampling.LANCZOS)
     return console.image

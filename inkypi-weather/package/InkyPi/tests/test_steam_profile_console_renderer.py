@@ -398,15 +398,38 @@ def test_game_palette_takes_the_hue_of_the_art_and_skips_grey_art():
         assert sum(palette["accent"]) > 3 * 150
 
 
-def test_the_page_takes_the_colours_of_the_game_being_played(plugin, data, drawn, monkeypatch):
+def test_the_page_takes_the_colours_of_its_game(plugin, data, drawn, monkeypatch):
     monkeypatch.setattr(plugin, "_game_background", lambda _data, appid, size, zoom=1.0: Image.new(
         "RGB", size, (200, 40, 30) if str(appid) == "108600" else (40, 150, 140)))
     for appid, colour in (("108600", (200, 40, 30)), ("730", (40, 150, 140))):
         drawn.clear()
-        data["profile"].update(gameid=appid)
-        render_console(plugin, data, (800, 480))
-        heading, = [line for line in drawn if line.value == "在线好友"]
+        data["profile"].update(gameid=None, gameextrainfo=None)
+        data["recent_games"] = [{"appid": int(appid), "name": "A game", "playtime_2weeks": 60, "playtime_forever": 600}]
+        image = render_console(plugin, data, (800, 480))
+        heading = next(line for line in drawn if line.value == "最近游玩")
         assert abs(hue(heading.fill) - hue(colour)) < 0.05
+        # The line over the game's region is in the same colour; the friends' is always Steam's blue.
+        assert image.getpixel((150, console_renderer.LIGHT_TOP)) == heading.fill
+        friends, = [line for line in drawn if line.value == "在线好友"]
+        assert friends.fill == image.getpixel((790, console_renderer.LIGHT_TOP)) == console_renderer.STEAM_ONLINE
+
+
+def test_the_regions_lines_run_through_and_meet_in_a_gem(plugin, data):
+    image = render_console(plugin, data, (800, 480))
+    top, dark = console_renderer.LIGHT_TOP, sum(image.getpixel((306, 300)))
+    for before, after in zip(console_renderer.REGIONS, console_renderer.REGIONS[1:]):
+        joint = (before[1] + after[0]) // 2
+        # The gem has a white heart, and its dark setting keeps it off the lines.
+        assert min(image.getpixel((joint, top + 1))) > 230
+        assert sum(image.getpixel((joint + 8, top + 1))) < 200
+        # The light that comes down between the pictures grows fainter and never touches them.
+        down = [sum(image.getpixel((joint, y))) for y in range(top + 14, 480)]
+        assert down == sorted(down, reverse=True) and down[0] > 2 * down[-1] > 2 * dark
+    # Past the gems the line is whole, and passes from colour to colour without a step.
+    line = [image.getpixel((x, top)) for x in range(800)]
+    assert all(max(pixel) > 180 for x, pixel in enumerate(line) if min(abs(x - 309), abs(x - 577)) > 11)
+    assert max(abs(one - two) for x in (*range(280, 297), *range(589, 620))
+               for one, two in zip(line[x], line[x + 1])) < 12
 
 
 # --- the game of the page --------------------------------------------------------------------
@@ -506,8 +529,7 @@ def test_the_art_is_reflected_under_the_words_to_the_pages_foot(plugin, data, dr
     # The title is not repeated upside down, and nothing passes the picture's side.
     assert all(green < max(red, blue) for red, green, blue in
                image.crop((right - 12, foot, right, 480)).get_flattened_data())
-    assert image.crop((right, foot, console_renderer.HOURS_ART[0], 480)).getcolors() == [
-        ((console_renderer.HOURS_ART[0] - right) * (480 - foot), DEFAULT_PALETTE["canvas"])]
+    assert image.crop((right, foot, right + 1, 480)).getcolors() == [(480 - foot, DEFAULT_PALETTE["canvas"])]
 
 
 def test_white_words_stand_clear_on_the_reflection_of_a_white_picture():
@@ -704,7 +726,7 @@ def test_a_friends_words_stay_readable_over_bright_art(plugin, data, drawn, monk
     ends = {image.getpixel((x, y)) for x in (console_renderer.FRIEND_ART_LEFT, 799)
             for y in (console_renderer.FRIENDS_TOP, console_renderer.FRIENDS_TOP + console_renderer.FRIEND_PLAYING_H - 1)}
     assert len(ends) == 1 and 30 < sum(ends.pop()) / 3 < 60
-    assert image.getpixel((799, console_renderer.FRIENDS_TOP - 1)) == image.getpixel((575, 300))
+    assert image.getpixel((799, console_renderer.FRIENDS_TOP - 1)) == image.getpixel((306, 300))
 
 
 def test_a_friends_game_without_art_or_icon_keeps_ring_and_name(plugin, data, drawn, monkeypatch):
@@ -728,6 +750,23 @@ def test_a_portraits_ring_is_the_friends_presence(plugin, presence, colour):
         console._face(friend, 300, 100, 34, {id(friend): avatar})
     assert _has(console.image.crop((296, 96, 338, 138)), colour)
     assert console.image.getpixel((317, 117)) == FACE
+
+
+@pytest.mark.parametrize("playing, others, top", [(0, 5, 218), (0, 9, 218), (2, 6, 218 + 2 * 58)])
+def test_the_hours_night_scene_stands_behind_the_friends_who_are_not_playing(
+        plugin, data, drawn, monkeypatch, playing, others, top):
+    monkeypatch.setattr(plugin, "_game_background",
+                        lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (90, 20, 20)))
+    crowd(data, playing, others)
+    image = render_console(plugin, data, (800, 480))
+    # To the screen's edge and foot, and only from where no game's art stands.
+    assert len(image.crop((790, top, 800, 480)).getcolors(1 << 16)) > 100
+    assert playing == 0 or len(image.crop((790, 218, 800, 218 + 54)).getcolors(1 << 16)) == 1
+    # Held down for the words, which are all outlined on it.
+    scene = image.crop((740, top, 800, 480)).convert("L").resize((1, 1), Image.Resampling.BOX).getpixel((0, 0))
+    assert 8 < scene < 90
+    names = [line for line in drawn if line.box[0] > FRIEND_COLUMN[0] and line.box[1] > 218 and len(line.value) > 2]
+    assert names and all(line.outline == 2 for line in names)
 
 
 def test_an_empty_column_gets_the_hours_quiet_scene(plugin, data):
@@ -754,11 +793,11 @@ def test_style_version_moves_on_while_previous_cache_stays_compatible():
         STEAM_DASHBOARD_STYLE_VERSION,
     )
 
-    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-reflected-art-v58"
+    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-region-lights-v59"
     # The device redraws from what the released version saved until its next refresh.
     assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:3] == (
-        "midnight-console-larger-avatar-v57", "midnight-console-title-on-hero-v56",
-        "midnight-console-listed-game-art-v55")
+        "midnight-console-reflected-art-v58", "midnight-console-larger-avatar-v57",
+        "midnight-console-title-on-hero-v56")
     assert STEAM_DASHBOARD_STYLE_VERSION not in STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES
 
 
