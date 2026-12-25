@@ -249,7 +249,7 @@ def test_the_most_played_stand_as_bars_on_one_scale(monkeypatch):
     blue = overview_page.ACCENTS["day"]["blue"]
 
     def ends(row):
-        y = overview_page.ROWS_TOP + row * overview_page.ROW_H + 28
+        y = overview_page.ROWS_TOP + row * overview_page.ROW_H + 32
         solid = [x for x in range(left, right + 1) if image.getpixel((x, y)) == blue]
         shown = [x for x in range(left, right + 1) if image.getpixel((x, y)) != (255, 255, 255)]
         return max(solid) - left, max(shown) - left
@@ -612,3 +612,35 @@ def test_a_badge_gives_its_white_drawing_without_its_disc():
         assert glyph.width < badge.width and glyph.height < badge.height
         assert 0.15 < sum(value > 128 for value in glyph.getchannel("A").get_flattened_data()) / (glyph.width * glyph.height) < 0.95
     assert overview_titles.white_glyph(Image.new("RGBA", (64, 64), (0, 0, 80, 255))) is None
+
+
+@pytest.mark.parametrize("art, ink", [
+    ((230, 140, 20), overview_titles.BLACK),  # an orange stays bright rather than turn brown
+    ((40, 110, 200), overview_titles.WHITE), ((200, 40, 60), overview_titles.WHITE),
+    ((250, 250, 250), overview_titles.WHITE), ((0, 0, 0), overview_titles.WHITE)])
+def test_a_games_name_reads_on_the_colour_of_its_art(art, ink):
+    colour, chosen = overview_titles.art_colour(Image.new("RGB", (460, 215), art))
+
+    assert chosen == ink and overview_page.contrast_ratio(chosen, colour) >= overview_titles.NAME_CONTRAST
+
+
+def test_a_small_vivid_part_names_the_colour_of_a_grey_cover():
+    art = Image.new("RGB", (460, 215), (120, 118, 112))
+    art.paste((20, 90, 220), (0, 0, 120, 100))
+    (red, green, blue), _ink = overview_titles.art_colour(art)
+    assert blue > 2 * red and blue > green
+
+
+def test_both_boards_lay_the_games_name_on_a_band_from_its_art_and_a_game_without_art_on_the_page():
+    buffer = BytesIO()
+    Image.new("RGB", (460, 215), (40, 110, 200)).save(buffer, "PNG")
+    art = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+    games = [{"rank": 1, "name": "A", "current_players": 5, "image": art}, {"rank": 2, "name": "B", "current_players": 4}]
+    page = _plugin()._render_live_overview((800, 480), [{"table_variant": "top_games", "games": games},
+                                                       {"table_variant": "trending", "games": games}], {}, {"mode": "day"}, "")
+
+    colour, _ink = overview_titles.art_colour(Image.new("RGB", (460, 215), (40, 110, 200)))
+    top, second = overview_page.ROWS_TOP + 1, overview_page.ROWS_TOP + overview_page.ROW_H + 1
+    for x in (overview_page.COVER[0] + 2, overview_page.MOVERS_LEFT + overview_page.COVER[0] + 2):
+        assert page.getpixel((x, top)) == colour
+        assert page.getpixel((x, second)) == (255, 255, 255)

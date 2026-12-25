@@ -1,7 +1,7 @@
 """The live overview page: two boards of games under one line of Steam's own figures.
 
 Drawn natively (no browser), and laid out to be read at a glance: every game leads with its art, its
-name and one large figure, and says the rest on one quiet line, in rows of one height on both sides.
+name on a band of that art's colour and one large figure, and says the rest on one quiet line, in rows of one height on both sides.
 On the left the seven most played games, their players as bars on one scale (the paler end is the
 last 24 hours' peak); on the right the five movers, each gain beside its 48-hour line, over the art
 of the week's best sellers. The header's skyline is data: a building an hour, as tall as the users
@@ -21,7 +21,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from plugins.base_plugin import steam_studios
 from plugins.steam_charts.overview_skyline import draw_skyline
-from plugins.steam_charts.overview_titles import WHITE, draw_ribbon, white_glyph
+from plugins.steam_charts.overview_titles import WHITE, draw_name_band, draw_ribbon, white_glyph
 from utils.flat_icons import draw_icon
 from utils.image_badges import draw_image_badge
 from utils.theme_utils import contrast_ratio
@@ -39,9 +39,11 @@ PLAYED_RIBBON, SIDE_RIBBON = 296, 206
 PLAYED_LEFT, PLAYED_RIGHT, MOVERS_LEFT, MOVERS_RIGHT = 0, 452, 468, 792
 ROW_H, COVER, TEXT_GAP = 58, (124, 58), 10
 PLAYED_ROWS, MOVER_ROWS = 7, 5
+# The band under a game's name, from its art to the board's end.
+PLAYED_BAND_H, MOVER_BAND_H, PLAYED_BAND_RIGHT = 25, 20, 460
 # The best sellers' art (published 231x87) fills what the movers leave of their column.
 SELLERS_TOP, SELLERS_ART_TOP, SELLER_GRID = ROWS_TOP + MOVER_ROWS * ROW_H + 2, 390, (3, 2)
-BAR_H, MOVER_SPARK_W = 9, 66
+BAR_H, MOVER_SPARK_W = 8, 66
 # The paler tone that carries a bar on to its peak.
 PEAK_TONE = 0.32
 # A studio's official logo is drawn to one area rather than one height, so a wide wordmark and a
@@ -264,15 +266,16 @@ class LiveOverviewMixin:
         current, peak = game.get("current_players"), game.get("peak_24h")
         number = f"{current:,}" if isinstance(current, (int, float)) else str(game.get("current_players_fmt") or "--")
         number_font = self._font(21, "bold")
-        draw.text((PLAYED_RIGHT, top + 20), number, font=number_font, fill=colors["ink"], anchor="rs")
-        self._overview_name(draw, (left, top + 5), str(game.get("name") or ""),
-                            PLAYED_RIGHT - draw.textlength(number, font=number_font) - 12 - left, colors, 17)
+        ink = self._overview_name_band(image, (PLAYED_LEFT + COVER[0], top, PLAYED_BAND_RIGHT, top + PLAYED_BAND_H), game, colors)
+        draw.text((PLAYED_RIGHT, top + 20), number, font=number_font, fill=ink, anchor="rs")
+        self._overview_name(draw, (left, top + 4), str(game.get("name") or ""),
+                            PLAYED_RIGHT - draw.textlength(number, font=number_font) - 12 - left, ink, 17)
         for value, colour in ((peak, _blend(colors["blue"], colors["paper"], PEAK_TONE)), (current, colors["blue"])):
             if isinstance(value, (int, float)) and value > 0 and scale:
-                draw.rectangle((left, top + 26, left + max(2, (PLAYED_RIGHT - left) * value / scale), top + 25 + BAR_H),
+                draw.rectangle((left, top + 29, left + max(2, (PLAYED_RIGHT - left) * value / scale), top + 28 + BAR_H),
                                fill=colour)
 
-        middle, small = top + 47, self._font(11)
+        middle, small = top + 48, self._font(11)
         record, released = game.get("peak_all"), _release_date(str(store.get("release") or ""))
         text = f"历史最高 {wan(record)}" if isinstance(record, (int, float)) else f"{released:%Y/%m/%d} 上线" if released else \
             "尚未发售" if store.get("release") else ""
@@ -318,7 +321,8 @@ class LiveOverviewMixin:
         colour over a dashed line at the week's average; then the studio and the price."""
         left, top, right = box
         store = game.get("store") or {}
-        self._overview_name(draw, (left, top + 4), str(game.get("name") or ""), right - left, colors, 15)
+        ink = self._overview_name_band(image, (MOVERS_LEFT + COVER[0], top, 800, top + MOVER_BAND_H), game, colors)
+        self._overview_name(draw, (left, top + 2), str(game.get("name") or ""), right - left, ink, 15)
         change, current = self._overview_change(game), game.get("current_players")
         colour = colors["up"] if (change or 0) >= 0 else colors["down"]
         column = right - MOVER_SPARK_W
@@ -352,14 +356,22 @@ class LiveOverviewMixin:
         return x
 
     # -- what both boards print ------------------------------------------------------
-    def _overview_name(self, draw, xy, name, room, colors, largest):
+    def _overview_name(self, draw, xy, name, room, ink, largest):
         """A game's name, smaller before it is cut short; returns its width."""
         sizes = [size for size in NAME_SIZES if size <= largest]
         font = next((self._font(size, "bold") for size in sizes
                      if draw.textlength(name, font=self._font(size, "bold")) <= room), self._font(sizes[-1], "bold"))
         text = self._overview_clip(draw, name, font, room)
-        draw.text((xy[0], xy[1] + largest - 2), text, font=font, fill=colors["ink"], anchor="ls")
+        draw.text((xy[0], xy[1] + largest - 2), text, font=font, fill=ink, anchor="ls")
         return draw.textlength(text, font=font)
+
+    def _overview_name_band(self, image, box, game, colors):
+        """The ground of a game's name in its art's colour; returns the ink for what stands on it
+        (the page's own without any art)."""
+        art = self._decode_data_image(game.get("image"))
+        if art is None:
+            return colors["ink"]
+        return draw_name_band(image, box, art)
 
     def _overview_reviews(self, image, draw, xy, store, room, colors):
         """How many percent of a game's reviews are positive by a thumb, after Steam's word for it
