@@ -20,6 +20,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps, ImageStat
 from plugins.steam_profile_dashboard.avatar_frame import AVATAR_BOX, AVATAR_SIZE, OVERLAY_SIZE
 from plugins.steam_profile_dashboard.friend_avatars import MOSAIC_PORTRAITS, load_mosaic_avatars
 from plugins.steam_profile_dashboard.rank_ladder import TIERS, rank_border, rank_for
+from plugins.steam_profile_dashboard.reflection import reflection
 from plugins.steam_profile_dashboard.sidebar_assets import sidebar_asset
 
 
@@ -34,7 +35,8 @@ AWAY = (234, 176, 72)
 MEDALS = ((249, 202, 77), (196, 212, 226), (222, 160, 96))
 PLAIN = (222, 214, 206)
 
-# Every picture on the page fills its box to a clean edge; none fades into the page.
+# Every picture on the page fills its box to a clean edge; none fades into the page. Only the focus
+# game's art goes on below its own, as its reflection under the words.
 # The banner's profile background is never stronger than this, nor
 # lighter on average (0-255) than this under the type.
 BANNER_BOX = (0, 0, 800, 186)
@@ -56,7 +58,8 @@ HEADING_Y = 202
 GAME_COLUMN = (16, 292)
 HOURS_COLUMN = (318, 570)
 FRIEND_COLUMN = (586, 796)
-# The focus game's art: left, top, right; it ends this far above the title, which stands on the page.
+# The focus game's art: left, top, right; it ends this far above the title, which stands on the
+# art's reflection with everything under it.
 GAME_ART = (0, 218, 306)
 GAME_ART_GAP = 9
 GAME_ART_SHARED = 0.85
@@ -625,15 +628,18 @@ class _Console:
         art_size = (art_right - x, round(first_y - size / 2 - GAME_ART_GAP - y))
         art = None
         if appid:
-            art = self.plugin._game_title_art(data, appid, art_size)
-            if art is None:
-                art = self.plugin._game_background(data, appid, art_size, zoom=GAME_ART_ZOOM)
+            titled = self.plugin._game_title_art(data, appid, art_size)
+            if titled is None:
+                art = bare = self.plugin._game_background(data, appid, art_size, zoom=GAME_ART_ZOOM)
             else:
+                art, bare = titled
                 # A store header is shown whole: the lines under it share what it is taller or shorter by.
                 moved = round((art.height - art_size[1]) * GAME_ART_SHARED)
                 first_y, status_y = first_y + moved, status_y + moved
         if art is not None:
             self.picture(art, (x, y))
+            foot = y + art.height
+            self.picture(reflection(bare, SIZE[1] - foot, self.c["canvas"]), (x, foot))
         else:
             # No art at all: the plain page with a quiet controller where the art would stand.
             self.symbol("heading_game", x + (art_size[0] - 110) / 2, (HEADING_Y + 14 + first_y - size) / 2, 110,
@@ -647,7 +653,7 @@ class _Console:
         # The game's latest announcement takes the AppID's place once it is known.
         news = _news_label(_game_progress(data, appid).get("news"))
         detail = f"{status} · {news}" if news else (f"{status} · AppID {appid}" if appid else status)
-        self.text((text_x, status_y), detail, 13, outline=1)
+        self.text((text_x, status_y), detail, 13, outline=2)
         if achievements:
             y = status_y + 10 + FACT_GAP
             self._achievement_bar(achievements, y)
@@ -666,10 +672,10 @@ class _Console:
         icon = sidebar_asset("badges", 17)
         if icon is not None:
             self.paste(icon, (left, y - 9))
-        end = self.text((left + 24, y), "成就", 13)
-        end = self.text((end + 6, y), f"{unlocked}/{total}", 14, True)
+        end = self.text((left + 24, y), "成就", 13, outline=2)
+        end = self.text((end + 6, y), f"{unlocked}/{total}", 14, True, outline=2)
         share = f"{round(100 * unlocked / total)}%"
-        self.text((right, y), share, 13, True, anchor="rm")
+        self.text((right, y), share, 13, True, anchor="rm", outline=2)
         bar_right = right - self.width(share, 13, True) - 9
         self.bar(end + 10, y - 3, bar_right, unlocked / total, 6, self.c["accent"])
 
@@ -692,10 +698,10 @@ class _Console:
         left, right = GAME_COLUMN
         self.shape((left + 1, y - 8, left + 16, y + 8), lambda pen, scale: pen.polygon(
             ((7.5 * scale, 0), (15 * scale, 7 * scale), (7.5 * scale, 16 * scale), (0, 7 * scale)), fill=MEDALS[0]))
-        end = self.text((left + 24, y), "最稀有", 13)
-        self.text((right, y), rarest["percent"], 13, True, anchor="rm")
+        end = self.text((left + 24, y), "最稀有", 13, outline=2)
+        self.text((right, y), rarest["percent"], 13, True, anchor="rm", outline=2)
         xy = (end + 6, y) if rarest["lines"] == 1 else (left + 24, y + FACT_GAP - 5)
-        self.text(xy, rarest["name"], rarest["size"], True)
+        self.text(xy, rarest["name"], rarest["size"], True, outline=2)
 
     # --- hours -------------------------------------------------------------------------------
 

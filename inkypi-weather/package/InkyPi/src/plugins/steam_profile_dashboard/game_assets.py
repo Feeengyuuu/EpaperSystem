@@ -242,7 +242,8 @@ class SteamGameAssets:
 
     def get_title_art(self, appid, size, record=None):
         """The hero art with the game's title logo on it in ``size``; without either, the store header,
-        which carries the title, whole at that width and near that height (HEADER_GIVE); else None."""
+        which carries the title, whole at that width and near that height (HEADER_GIVE); else None.
+        Beside it the same picture without the logo, for its reflection (a header is what it is)."""
         appid = _appid(appid)
         with self._lock:
             hero = self._picture(appid, size, "hero", record)
@@ -255,7 +256,8 @@ class SteamGameAssets:
             height = round(header.height * size[0] / header.width)
             if not size[1] - HEADER_GIVE[0] <= height <= size[1] + HEADER_GIVE[1]:
                 return None
-            return header.convert("RGB").resize((size[0], height), Image.Resampling.LANCZOS)
+            header = header.convert("RGB").resize((size[0], height), Image.Resampling.LANCZOS)
+            return header, header
 
     def get_background(self, appid, size, record=None):
         return self._get(appid, size, "background", record)

@@ -44,7 +44,7 @@ def test_the_title_stands_beside_the_subject_wherever_that_is(figure, side):
 @pytest.mark.parametrize("logo", [(640, 90), (300, 300), (60, 400), (3, 2)])
 def test_the_picture_is_filled_to_its_edges_and_holds_the_whole_title(size, logo):
     art = Image.new("RGB", (960, 310), (40, 60, 90))
-    result = subject.title_art(art, title(size=logo), size)
+    result, _bare = subject.title_art(art, title(size=logo), size)
     assert result.mode == "RGB" and result.size == size
     drawn = ImageChops.difference(result, Image.new("RGB", size, (40, 60, 90))).convert("L").getbbox()
     assert drawn[0] > 0 and drawn[1] >= 0 and drawn[2] < size[0] and drawn[3] <= size[1]
@@ -53,13 +53,22 @@ def test_the_picture_is_filled_to_its_edges_and_holds_the_whole_title(size, logo
 
 
 def test_art_the_title_reads_on_is_left_as_it_is():
-    result = subject.title_art(Image.new("RGB", (960, 310), (40, 60, 90)), title(), SIZE)
+    result, _bare = subject.title_art(Image.new("RGB", (960, 310), (40, 60, 90)), title(), SIZE)
     assert {colour for _count, colour in result.getcolors(SIZE[0] * SIZE[1])} == {(40, 60, 90), (255, 255, 255)}
+
+
+def test_the_same_picture_without_the_title_comes_beside_it():
+    # Toned for the title too: the reflection made from it is the shown picture's own.
+    art, bare = subject.title_art(hero((690, 940), (245, 235, 10)), title((250, 240, 20)), SIZE)
+    box = ImageChops.difference(art, bare).getbbox()
+    assert art.size == bare.size == SIZE and box is not None
+    assert (box[2] - box[0]) * (box[3] - box[1]) < 0.4 * SIZE[0] * SIZE[1]
+    assert max(bare.getpixel((2, 2))) < 245
 
 
 @pytest.mark.parametrize("ink, ground", [((170, 15, 20), (10, 10, 10)), ((255, 255, 255), (40, 60, 90))])
 def test_a_title_that_differs_in_colour_leaves_dark_art_dark(ink, ground):
-    result = subject.title_art(Image.new("RGB", (960, 310), ground), title(ink), SIZE)
+    result, _bare = subject.title_art(Image.new("RGB", (960, 310), ground), title(ink), SIZE)
     assert {colour for _count, colour in result.getcolors(SIZE[0] * SIZE[1])} == {ground, ink}
 
 
@@ -70,7 +79,7 @@ def test_a_title_with_its_own_outline_leaves_the_art_as_it_is():
     for x in range(0, 400, 12):
         pen.rectangle((x, 0, x + 3, 90), fill=(0, 0, 0, 255))
         pen.rectangle((x + 6, 0, x + 9, 90), fill=(255, 255, 255, 255))
-    result = subject.title_art(Image.new("RGB", (960, 310), (128, 120, 128)), logo, SIZE)
+    result, _bare = subject.title_art(Image.new("RGB", (960, 310), (128, 120, 128)), logo, SIZE)
     assert result.getpixel((2, 2)) == result.getpixel((303, 123)) == (128, 120, 128)
 
 
@@ -83,13 +92,13 @@ def test_a_title_with_no_free_side_is_set_smaller_rather_than_over_the_subject()
 
 def test_art_is_never_dimmed_to_a_black_field():
     grey = title((128, 128, 128))
-    result = subject.title_art(Image.new("RGB", (960, 310), (128, 128, 128)), grey, SIZE)
+    result, _bare = subject.title_art(Image.new("RGB", (960, 310), (128, 128, 128)), grey, SIZE)
     assert result.getpixel((2, 2))[0] >= 0.55 * 128
 
 
 @pytest.mark.parametrize("ink, ground, darker", [((250, 240, 20), (245, 235, 10), True), ((20, 20, 24), (40, 40, 44), False)])
 def test_a_title_as_light_as_its_art_gets_the_whole_picture_toned(ink, ground, darker):
-    result = subject.title_art(Image.new("RGB", (960, 310), ground), title(ink), SIZE)
+    result, _bare = subject.title_art(Image.new("RGB", (960, 310), ground), title(ink), SIZE)
     grounds = {colour for _count, colour in result.getcolors(SIZE[0] * SIZE[1])} - {ink}
     # One even tone to the edges: no plate and no outline round the title, whose own colour is kept.
     assert len(grounds) == 1

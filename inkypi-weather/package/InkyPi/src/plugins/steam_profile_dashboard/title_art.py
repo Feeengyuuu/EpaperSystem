@@ -148,11 +148,13 @@ def _toned(art, logo, corner):
 
 
 def title_art(hero, logo, size):
-    """``size`` of the hero's art, filled to its edges, with the title set where it hides least."""
+    """``size`` of the hero's art, filled to its edges, with the title set where it hides least, and
+    the same picture without the title."""
     titles = [_sized(logo, size, share) for share in SMALLER]
     box, corner, index = _arrange(hero, size, [title.size for title in titles])
     logo = titles[index]
     art = hero.convert("RGB").resize(size, Image.Resampling.LANCZOS, box=box)
-    art = _toned(art, logo, corner)
+    bare = _toned(art, logo, corner)
+    art = bare.copy()
     art.paste(logo, corner, logo)
-    return art
+    return art, bare

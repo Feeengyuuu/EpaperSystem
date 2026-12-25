@@ -36,8 +36,9 @@ STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
 STEAM_COMMUNITY_PROFILE_URL = "https://steamcommunity.com/profiles/{steam_id}/"
 DEFAULT_STEAM_ID = "76561198176386838"
 STEAM_NAME_DISPLAY_VERSION = "zh-store-full-single-fetch-v1"
-STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-larger-avatar-v57"
+STEAM_DASHBOARD_STYLE_VERSION = "midnight-console-reflected-art-v58"
 STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES = (
+    "midnight-console-larger-avatar-v57",
     "midnight-console-title-on-hero-v56",
     "midnight-console-listed-game-art-v55",
     "midnight-console-profile-banner-v54",
@@ -1164,7 +1165,8 @@ class SteamProfileDashboard(BasePlugin):
         ) if appid else None
 
     def _game_title_art(self, data, appid, size):
-        """The game's hero art with its title logo on it, or its store header; None without either."""
+        """The game's hero art with its title logo on it, or its store header, beside the same picture
+        without the logo; None without either."""
         appid = self._normalize_appid(appid)
         return self._official_game_assets().get_title_art(
             appid, size, record=self._game_record(data, appid),

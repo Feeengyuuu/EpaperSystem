@@ -408,16 +408,17 @@ def cut_out(size=(640, 360), box=(20, 120, 620, 240), colour=(250, 250, 250, 255
 def test_a_games_title_is_set_on_its_hero_and_both_are_kept_for_an_offline_redraw(tmp_path):
     session = Session(store_hero(), picture((1920, 620), (90, 40, 30)), cut_out())
     with SteamGameAssets(tmp_path, session) as provider:
-        art = provider.get_title_art(APPID, (306, 126))
+        art, bare = provider.get_title_art(APPID, (306, 126))
     assert [url for _method, url, _kwargs in session.calls] == [game_assets.STORE_ITEMS_URL, HERO, LOGO]
     assert art.size == (306, 126)
     colours = {colour for _count, colour in art.getcolors(306 * 126)}
     assert any(colour[0] == 90 for colour in colours) and (250, 250, 250) in colours
+    assert bare.size == art.size and (250, 250, 250) not in {colour for _count, colour in bare.getcolors(306 * 126)}
     # Kept without its clear margins, and drawn again without a request.
     with Image.open(tmp_path / f"{APPID}-logo.png") as kept:
         assert kept.mode == "RGBA" and kept.size == (480, 96)
     with SteamGameAssets(tmp_path, read_only=True) as later:
-        assert later.get_title_art(APPID, (306, 126)).tobytes() == art.tobytes()
+        assert later.get_title_art(APPID, (306, 126))[0].tobytes() == art.tobytes()
         assert later.diagnostics["requests"] == 0
 
 
@@ -426,8 +427,8 @@ def test_a_game_without_a_cut_out_title_shows_its_store_header_and_is_not_asked_
     session = Session(store_hero(), picture((1920, 620), (90, 40, 30)), logo, details(), picture())
     with SteamGameAssets(tmp_path, session) as provider:
         # The whole header at the place's width, whatever its height comes to: no crop takes its title.
-        art = provider.get_title_art(APPID, (306, 126))
-        assert art.size == (306, 143) and art.getpixel((150, 60)) == (30, 80, 120)
+        art, bare = provider.get_title_art(APPID, (306, 126))
+        assert bare is art and art.size == (306, 143) and art.getpixel((150, 60)) == (30, 80, 120)
     assert [url for _method, url, _kwargs in session.calls][-3:] == [LOGO, game_assets.APPDETAILS_URL, HEADER]
     later = Session()
     with SteamGameAssets(tmp_path, later) as provider:
@@ -457,6 +458,6 @@ def test_a_photographic_hero_is_the_same_when_first_shown_and_when_redrawn_from_
     stream = BytesIO()
     noise.save(stream, "PNG")
     with SteamGameAssets(tmp_path, Session(store_hero(), Response(stream.getvalue()), cut_out())) as provider:
-        first = provider.get_title_art(APPID, (306, 126))
+        first, _bare = provider.get_title_art(APPID, (306, 126))
     with SteamGameAssets(tmp_path, read_only=True) as later:
-        assert later.get_title_art(APPID, (306, 126)).tobytes() == first.tobytes()
+        assert later.get_title_art(APPID, (306, 126))[0].tobytes() == first.tobytes()

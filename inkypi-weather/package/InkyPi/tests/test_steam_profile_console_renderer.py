@@ -84,7 +84,7 @@ def plugin(monkeypatch):
 
     monkeypatch.setattr(plugin, "_game_background", background)
     monkeypatch.setattr(plugin, "_game_title_art", lambda _data, appid, size: (
-        plugin.asset_calls.append(("title", str(appid), size)) or Image.new("RGB", size, (130, 110, 70))))
+        plugin.asset_calls.append(("title", str(appid), size)) or (Image.new("RGB", size, (130, 110, 70)),) * 2))
     monkeypatch.setattr(plugin, "_next_avatar_frame", lambda: load_avatar_frame("12"))
     monkeypatch.setattr(plugin, "_game_square_icon", icon)
     monkeypatch.setattr(plugin, "_avatar_image", avatar)
@@ -469,7 +469,7 @@ def test_the_art_fills_its_box_to_a_clean_edge(plugin, data, drawn, monkeypatch,
     monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
     # Without the art that carries the title, the game's plain art stands there.
     monkeypatch.setattr(plugin, "_game_title_art",
-                        lambda _data, _appid, size: Image.new("RGB", size, (235, 235, 225)) if titled else None)
+                        lambda _data, _appid, size: (Image.new("RGB", size, (235, 235, 225)),) * 2 if titled else None)
     monkeypatch.setattr(plugin, "_game_background",
                         lambda _data, _appid, size, zoom=1.0: Image.new("RGB", size, (235, 235, 225)))
     image = render_console(plugin, data, (800, 480))
@@ -479,7 +479,45 @@ def test_the_art_fills_its_box_to_a_clean_edge(plugin, data, drawn, monkeypatch,
     # Whole from the heading to just above the title, and nothing of it past its sides.
     assert column == list(range(top, column[-1] + 1)) and title.box[1] - 14 < column[-1] < title.box[1]
     assert image.crop((left, top, right, column[-1] + 1)).getcolors() == [(right * len(column), (235, 235, 225))]
-    assert image.getpixel((right, top + 5)) == image.getpixel((left, column[-1] + 1)) == DEFAULT_PALETTE["canvas"]
+    assert image.getpixel((right, top + 5)) == DEFAULT_PALETTE["canvas"]
+
+
+def test_the_art_is_reflected_under_the_words_to_the_pages_foot(plugin, data, drawn, monkeypatch):
+    monkeypatch.setattr(console_renderer, "game_palette", lambda _art: None)
+
+    def titled(_data, _appid, size):
+        # A title in green, and a picture whose left half is red.
+        bare = Image.new("RGB", size, (30, 60, 220))
+        bare.paste((220, 40, 30), (0, 0, size[0] // 2, size[1]))
+        art = bare.copy()
+        art.paste((0, 255, 0), (size[0] - 110, size[1] - 40, size[0] - 10, size[1] - 5))
+        return art, bare
+
+    monkeypatch.setattr(plugin, "_game_title_art", titled)
+    image = render_console(plugin, data, (800, 480))
+    left, top, right = console_renderer.GAME_ART
+    foot = next(y for y in range(top, 480) if image.getpixel((2, y)) != (220, 40, 30))
+    title, = [line for line in drawn if line.value == "Project Zomboid" and line.size >= 20]
+    assert foot < title.box[1]
+    # Each side keeps its colour down to the last row, and grows darker.
+    for x, channel in ((2, 0), (right - 3, 2)):
+        near, far = image.getpixel((x, foot + 1)), image.getpixel((x, 479))
+        assert near[channel] == max(near) and far[channel] == max(far) and near[channel] > far[channel] > 40
+    # The title is not repeated upside down, and nothing passes the picture's side.
+    assert all(green < max(red, blue) for red, green, blue in
+               image.crop((right - 12, foot, right, 480)).get_flattened_data())
+    assert image.crop((right, foot, console_renderer.HOURS_ART[0], 480)).getcolors() == [
+        ((console_renderer.HOURS_ART[0] - right) * (480 - foot), DEFAULT_PALETTE["canvas"])]
+
+
+def test_white_words_stand_clear_on_the_reflection_of_a_white_picture():
+    from plugins.steam_profile_dashboard.reflection import LIGHT, reflection
+
+    water = reflection(Image.new("RGB", (306, 60), (255, 255, 255)), 130, (6, 10, 14))
+    # Taller than the picture itself, and whole.
+    assert water.size == (306, 130) and max(water.convert("L").getextrema()) <= LIGHT[0] + 12
+    dark = reflection(Image.new("RGB", (306, 60)), 130, (6, 10, 14))
+    assert max(dark.convert("L").getextrema()) <= 14
 
 
 # --- hours -----------------------------------------------------------------------------------
@@ -716,11 +754,11 @@ def test_style_version_moves_on_while_previous_cache_stays_compatible():
         STEAM_DASHBOARD_STYLE_VERSION,
     )
 
-    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-larger-avatar-v57"
+    assert STEAM_DASHBOARD_STYLE_VERSION == "midnight-console-reflected-art-v58"
     # The device redraws from what the released version saved until its next refresh.
     assert STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES[:3] == (
-        "midnight-console-title-on-hero-v56", "midnight-console-listed-game-art-v55",
-        "midnight-console-profile-banner-v54")
+        "midnight-console-larger-avatar-v57", "midnight-console-title-on-hero-v56",
+        "midnight-console-listed-game-art-v55")
     assert STEAM_DASHBOARD_STYLE_VERSION not in STEAM_CACHED_DISPLAY_COMPATIBLE_STYLES
 
 
@@ -764,7 +802,7 @@ def test_a_store_header_shown_whole_moves_the_lines_under_it(plugin, data, drawn
     def page(extra):
         drawn.clear()
         monkeypatch.setattr(plugin, "_game_title_art", lambda _data, _appid, size: (
-            sizes.append(size) or Image.new("RGB", (size[0], size[1] + extra), (235, 235, 225))))
+            sizes.append(size) or (Image.new("RGB", (size[0], size[1] + extra), (235, 235, 225)),) * 2))
         image = render_console(plugin, data, (800, 480))
         title, = [line for line in drawn if line.value == "Project Zomboid" and line.size >= 20]
         return image, title, max(line.box[3] for line in drawn if line.box[0] < 300)
