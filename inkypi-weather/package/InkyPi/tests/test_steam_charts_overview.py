@@ -6,6 +6,7 @@ import sys
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image, ImageDraw
@@ -614,33 +615,48 @@ def test_a_badge_gives_its_white_drawing_without_its_disc():
     assert overview_titles.white_glyph(Image.new("RGBA", (64, 64), (0, 0, 80, 255))) is None
 
 
-@pytest.mark.parametrize("art, ink", [
-    ((230, 140, 20), overview_titles.BLACK),  # an orange stays bright rather than turn brown
-    ((40, 110, 200), overview_titles.WHITE), ((200, 40, 60), overview_titles.WHITE),
-    ((250, 250, 250), overview_titles.WHITE), ((0, 0, 0), overview_titles.WHITE)])
-def test_a_games_name_reads_on_the_colour_of_its_art(art, ink):
-    colour, chosen = overview_titles.art_colour(Image.new("RGB", (460, 215), art))
+@pytest.mark.parametrize("art", [(255, 255, 255), (250, 200, 60), (120, 160, 240), (30, 30, 40)])
+def test_a_games_name_reads_in_white_on_a_strip_of_any_art(art):
+    page = Image.new("RGB", (400, 60))
+    overview_titles.draw_name_band(page, (10, 10, 346, 35), Image.new("RGB", (336, 33), art))
 
-    assert chosen == ink and overview_page.contrast_ratio(chosen, colour) >= overview_titles.NAME_CONTRAST
-
-
-def test_a_small_vivid_part_names_the_colour_of_a_grey_cover():
-    art = Image.new("RGB", (460, 215), (120, 118, 112))
-    art.paste((20, 90, 220), (0, 0, 120, 100))
-    (red, green, blue), _ink = overview_titles.art_colour(art)
-    assert blue > 2 * red and blue > green
+    assert overview_page.contrast_ratio(overview_titles.WHITE, page.getpixel((100, 20))) >= overview_titles.NAME_CONTRAST
+    assert page.getpixel((9, 20)) == page.getpixel((100, 36)) == (0, 0, 0)
 
 
-def test_both_boards_lay_the_games_name_on_a_band_from_its_art_and_a_game_without_art_on_the_page():
+def _data_uri(colour):
     buffer = BytesIO()
-    Image.new("RGB", (460, 215), (40, 110, 200)).save(buffer, "PNG")
-    art = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
-    games = [{"rank": 1, "name": "A", "current_players": 5, "image": art}, {"rank": 2, "name": "B", "current_players": 4}]
+    Image.new("RGB", (460, 215), colour).save(buffer, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode()
+
+
+def test_both_boards_lay_the_games_name_on_its_key_art_else_its_cover_else_the_page():
+    games = [{"rank": 1, "name": "A", "current_players": 5, "image": _data_uri((200, 0, 0)), "strip": _data_uri((0, 0, 200))},
+             {"rank": 2, "name": "B", "current_players": 4, "image": _data_uri((200, 0, 0)), "strip": ""},
+             {"rank": 3, "name": "C", "current_players": 3}]
     page = _plugin()._render_live_overview((800, 480), [{"table_variant": "top_games", "games": games},
                                                        {"table_variant": "trending", "games": games}], {}, {"mode": "day"}, "")
 
-    colour, _ink = overview_titles.art_colour(Image.new("RGB", (460, 215), (40, 110, 200)))
-    top, second = overview_page.ROWS_TOP + 1, overview_page.ROWS_TOP + overview_page.ROW_H + 1
     for x in (overview_page.COVER[0] + 2, overview_page.MOVERS_LEFT + overview_page.COVER[0] + 2):
-        assert page.getpixel((x, top)) == colour
-        assert page.getpixel((x, second)) == (255, 255, 255)
+        key_art, cover, bare = (page.getpixel((x, overview_page.ROWS_TOP + row * overview_page.ROW_H + 1)) for row in range(3))
+        assert key_art[2] > 80 and key_art[0] == 0
+        assert cover[0] > 80 and cover[2] == 0
+        assert bare == (255, 255, 255)
+
+
+def test_only_a_strip_of_the_key_art_is_kept(monkeypatch, tmp_path):
+    plugin, asked = _plugin(), []
+    art = Image.new("RGB", (1920, 620), (10, 20, 30))
+    buffer = BytesIO()
+    art.save(buffer, "JPEG")
+    monkeypatch.setattr(plugin, "cache_dir", lambda **_kwargs: tmp_path)
+    monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client", lambda: SimpleNamespace(
+        request_bytes=lambda method, url, **_kwargs: asked.append(url) or SimpleNamespace(data=buffer.getvalue())))
+    item = {"assets": {"asset_url_format": "steam/apps/1/${FILENAME}?t=2", "library_hero": "library_hero.jpg"}}
+
+    strip = plugin._decode_data_image(plugin._item_art(item, "library_hero", overview_titles.STRIP_SIZE))
+    whole = plugin._decode_data_image(plugin._item_art(item, "library_hero"))
+
+    assert strip.size == overview_titles.STRIP_SIZE and whole.size == (800, 258)
+    assert asked == [store_data.ASSET_URL + "steam/apps/1/library_hero.jpg?t=2"] * 2
+    assert plugin._item_art({}, "library_hero", overview_titles.STRIP_SIZE) == ""

@@ -5,6 +5,7 @@ from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.context_cache import write_context
 from plugins.steam_charts import store_data
 from plugins.steam_charts.overview_page import LiveOverviewMixin
+from plugins.steam_charts.overview_titles import STRIP_CENTRING, STRIP_SIZE
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import (
     font_file_uri,
@@ -1415,7 +1416,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         return games
 
     def _apply_store_metadata(self, games, include_images=True):
-        details, covers = {}, {}
+        details, covers, strips = {}, {}, {}
         items = self._store_items([str(game["app_id"]) for game in games if game.get("app_id") is not None])
         for game in games:
             app_id = game.get("app_id")
@@ -1453,14 +1454,18 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
             if key not in covers:
                 covers[key] = self._resolve_cover_image(app_id, primary, secondary) or self._item_art(item, "header")
-            game["image"] = covers[key]
+                strips[key] = self._item_art(item, "library_hero", STRIP_SIZE)
+            game["image"], game["strip"] = covers[key], strips[key]
         if include_images:
             self._attach_studio_logos(games, items)
 
-    def _item_art(self, item, kind):
-        """One of a store item's pictures as a data URI, or ""."""
+    def _item_art(self, item, kind, strip=None):
+        """One of a store item's pictures, or a ``strip`` of that size cut from it, as a data URI, or ""."""
+        url = store_data.art_url(item, kind)
+        if not url:
+            return ""
         try:
-            return self._image_url_to_data_uri(store_data.art_url(item, kind))
+            return self._image_url_to_data_uri(url, strip) if strip else self._image_url_to_data_uri(url)
         except TaskCancelled:
             raise
         except Exception as error:
@@ -2077,10 +2082,13 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 if isinstance(entry, dict) and isinstance(entry.get("stats"), dict) and entry["stats"]
                 and isinstance(entry.get("at"), (int, float)) and not isinstance(entry.get("at"), bool)}
 
-    def _image_url_to_data_uri(self, image_url):
+    def _image_url_to_data_uri(self, image_url, strip=None):
+        """The picture as a data URI, no larger than the page or, with ``strip``, only a strip of
+        that size cut from it (key art is 1920x620: kept whole it would weigh megabytes a refresh)."""
         if not image_url:
             return ""
-        path = self.cache_dir(leaf="media") / ("capsule_" + hashlib.sha256(image_url.encode("utf-8")).hexdigest() + ".png")
+        key = image_url + (f"#strip{strip[0]}x{strip[1]}" if strip else "")
+        path = self.cache_dir(leaf="media") / ("capsule_" + hashlib.sha256(key.encode("utf-8")).hexdigest() + ".png")
 
         def fetch():
             payload = get_http_client().request_bytes(
@@ -2088,7 +2096,10 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 max_bytes=STEAM_CAPSULE_IMAGE_LIMITS.max_bytes,
             ).data
             image = safe_open_image(payload, limits=STEAM_CAPSULE_IMAGE_LIMITS)
-            image.thumbnail((800, 480), Image.Resampling.LANCZOS)
+            if strip:
+                image = ImageOps.fit(image.convert("RGB"), strip, method=Image.Resampling.LANCZOS, centering=STRIP_CENTRING)
+            else:
+                image.thumbnail((800, 480), Image.Resampling.LANCZOS)
             image.info["resource_downloaded_bytes"] = len(payload)
             return image
 

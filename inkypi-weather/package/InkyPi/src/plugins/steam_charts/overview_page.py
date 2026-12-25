@@ -1,7 +1,7 @@
 """The live overview page: two boards of games under one line of Steam's own figures.
 
 Drawn natively (no browser), and laid out to be read at a glance: every game leads with its art, its
-name on a band of that art's colour and one large figure, and says the rest on one quiet line, in rows of one height on both sides.
+name on a strip of its key art and one large figure, and says the rest on one quiet line, in rows of one height on both sides.
 On the left the seven most played games, their players as bars on one scale (the paler end is the
 last 24 hours' peak); on the right the five movers, each gain beside its 48-hour line, over the art
 of the week's best sellers. The header's skyline is data: a building an hour, as tall as the users
@@ -366,12 +366,13 @@ class LiveOverviewMixin:
         return draw.textlength(text, font=font)
 
     def _overview_name_band(self, image, box, game, colors):
-        """The ground of a game's name in its art's colour; returns the ink for what stands on it
-        (the page's own without any art)."""
-        art = self._decode_data_image(game.get("image"))
+        """A strip of the game's key art (its cover's without any) under its name; returns the ink
+        for what stands on it (the page's own without either)."""
+        art = self._decode_data_image(game.get("strip")) or self._decode_data_image(game.get("image"))
         if art is None:
             return colors["ink"]
-        return draw_name_band(image, box, art)
+        draw_name_band(image, box, art)
+        return WHITE
 
     def _overview_reviews(self, image, draw, xy, store, room, colors):
         """How many percent of a game's reviews are positive by a thumb, after Steam's word for it

@@ -1,18 +1,16 @@
 """The grounds of the live overview's titles.
 
 A section's is a ribbon of the section's own colour, slanted at its end, with the title in white on
-it and, where there is room, a figure of what the section lists. A game's is a band in the colour of
-its art."""
+it and, where there is room, a figure of what the section lists. A game's is a strip of its own key
+art, dimmed under white lettering."""
 
 from __future__ import annotations
 
-import colorsys
-
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops, ImageDraw, ImageOps
 
 from utils.theme_utils import contrast_ratio
 
-WHITE, BLACK = (255, 255, 255), (0, 0, 0)
+WHITE = (255, 255, 255)
 # Deep enough for white lettering by day and by night.
 RIBBONS = {"played": (18, 84, 148), "movers": (4, 120, 87), "sellers": (178, 24, 56)}
 # The ribbon's slant, then the two strokes that carry it on (offset and width).
@@ -20,12 +18,12 @@ SLANT, STROKES = 10, ((5, 6), (15, 3))
 # The figures' share of white over the ribbon.
 FIGURE_TONE = 0.3
 SCALE = 4
-# The least contrast of a game's name with its ground.
-NAME_CONTRAST = 5.5
-# How much a vivid tone outweighs a larger dull one, and the saturation below which art is grey.
-VIVID, GREY = 3, 0.3
-# Orange to yellow (hues in turns) turns brown when deepened: those grounds stay bright under black.
-WARM, WARM_VALUE = (0.065, 0.2), 0.95
+# A game's name lies on a strip of its art cut this wide and tall (enough for either board's band),
+# from a little above the art's middle, where the faces and the horizon are.
+STRIP_SIZE, STRIP_CENTRING = (336, 33), (0.5, 0.38)
+# How much black the strip is dimmed with: the first share under which all but its brightest
+# pixels give white this contrast.
+DIMS, NAME_CONTRAST, BRIGHT_SHARE = (0.42, 0.48, 0.54, 0.6, 0.66), 4.5, 0.15
 
 
 def _tone(colour, amount):
@@ -94,33 +92,13 @@ def draw_ribbon(image, box, section):
     image.paste(layer, (left, top), layer)
 
 
-def art_colour(art):
-    """The colour a game's art is remembered by: its most vivid large tone, with the ink that
-    reads on it: white on a deepened colour, black on a bright orange or yellow."""
-    small = art.convert("RGB").resize((92, 43), Image.Resampling.LANCZOS)
-    weights = {}
-    for pixel in small.get_flattened_data():
-        hue, saturation, value = colorsys.rgb_to_hsv(*(part / 255 for part in pixel))
-        bucket = weights.setdefault(int(hue * 12) % 12, [0.0, 0.0, 0.0, 0.0])
-        weight = saturation ** VIVID * value + 0.0005
-        for index, part in enumerate(pixel):
-            bucket[index] += part * weight
-        bucket[3] += weight
-    red, green, blue, weight = max(weights.values(), key=lambda bucket: bucket[3])
-    hue, saturation, _value = colorsys.rgb_to_hsv(red / weight / 255, green / weight / 255, blue / weight / 255)
-    if saturation > GREY:
-        saturation = min(0.88, max(saturation * 1.15, 0.6))
-    if saturation > GREY and WARM[0] <= hue <= WARM[1]:
-        return tuple(round(part * 255) for part in colorsys.hsv_to_rgb(hue, saturation, WARM_VALUE)), BLACK
-    for step in range(75, 15, -3):
-        colour = tuple(round(part * 255) for part in colorsys.hsv_to_rgb(hue, saturation, step / 100))
-        if contrast_ratio(WHITE, colour) >= NAME_CONTRAST:
-            break
-    return colour, WHITE
-
-
 def draw_name_band(image, box, art):
-    """The ground of a game's name, beside its art and in its colour; returns the name's ink."""
-    colour, ink = art_colour(art)
-    image.paste(colour, box)
-    return ink
+    """The ground of a game's name: a strip of its art across the box, dim enough for WHITE."""
+    left, top, right, bottom = box
+    strip = ImageOps.fit(art.convert("RGB"), (right - left, bottom - top), method=Image.Resampling.LANCZOS,
+                         centering=STRIP_CENTRING)
+    by_light = sorted(strip.get_flattened_data(), key=lambda pixel: contrast_ratio(WHITE, pixel))
+    bright = by_light[int(len(by_light) * BRIGHT_SHARE)]
+    dim = next((share for share in DIMS if contrast_ratio(WHITE, tuple(round(part * (1 - share)) for part in bright))
+                >= NAME_CONTRAST), DIMS[-1])
+    image.paste(Image.blend(strip, Image.new("RGB", strip.size), dim), (left, top))

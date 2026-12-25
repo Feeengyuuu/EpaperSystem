@@ -95,7 +95,7 @@ def store_items(client, appids):
 
 def art_url(item, kind):
     """The address of one of a store item's pictures (``header`` 460x215, ``small_capsule``
-    231x87), or ""."""
+    231x87, ``library_hero`` 1920x620), or ""."""
     assets = (item or {}).get("assets") if isinstance((item or {}).get("assets"), dict) else {}
     layout, name = str(assets.get("asset_url_format") or ""), str(assets.get(kind) or "")
     return ASSET_URL + layout.replace("${FILENAME}", name) if name and layout.startswith("steam/apps/") else ""
