@@ -141,7 +141,7 @@ def test_combined_page_downloads_the_homepage_once(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "get_http_client", Client)
     monkeypatch.setattr(module.steamcharts_rate_limiter, "wait", lambda: None)
     monkeypatch.setattr(plugin, "_fetch_chart_data_batch", lambda *args, **kwargs: {})
-    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
+    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, **_options: None)
     monkeypatch.setattr(plugin, "_studio_wordmark", lambda name, state, budget: ("", budget))
 
     groups = plugin._fetch_combined_chart_groups(5, show_images=False)
@@ -196,7 +196,8 @@ def test_combined_boards_share_details_and_art_but_keep_each_rows_metrics(monkey
         assert studios == ([2, "logo"] if include_images else [])
         if include_images:
             assert first[0]["image"] == second[1]["image"] == "cover-730"
-            assert first[1]["store"]["studio_logo"] == second[0]["store"]["studio_logo"]
+            # Only the movers' rows show a studio, so only they are given its mark.
+            assert first[1]["store"]["studio_logo"] and "studio_logo" not in second[0]["store"]
 
 
 def test_cancelling_the_homepage_download_is_not_reported_as_a_failed_fetch(monkeypatch):

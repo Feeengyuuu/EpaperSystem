@@ -1,10 +1,11 @@
 """The live overview page: two boards of games under one line of Steam's own figures.
 
 Drawn natively (no browser), and laid out to be read at a glance: every game leads with its art, its
-name on a strip of its key art and one large figure, and says the rest on one quiet line, in rows of one height on both sides.
-On the left the seven most played games, their players as bars on one scale (the paler end is the
-last 24 hours' peak); on the right the five movers, each gain beside its 48-hour line, over the art
-of the week's best sellers. The header's skyline is data: a building an hour, as tall as the users
+name on a strip of its key art and one large figure. The five movers, which change by the hour, have
+the wide board on the left: each gain beside its 48-hour line, over the studio, the reviews and the
+price. The most played hardly change places, so they stand small on the right: seven names and
+players over bars on one scale (the paler end is the last 24 hours' peak), above the art of the
+week's best sellers. The header's skyline is data: a building an hour, as tall as the users
 then online (overview_skyline).
 
 A mover's gain is its players now over its average in the week before, which is dashed on its line.
@@ -34,16 +35,16 @@ SOURCE_ICON_SIZE = 16
 HEADER_H, SKYLINE_LEFT, SKYLINE_TOP = 47, 268, 18
 SECTION_TOP, ROWS_TOP = 49, 74
 # How far a section's ribbon runs from its board's left edge.
-PLAYED_RIBBON, SIDE_RIBBON = 296, 206
-# Both boards share one row and one size of art (Steam's own 460x215), at each board's left end.
-PLAYED_LEFT, PLAYED_RIGHT, MOVERS_LEFT, MOVERS_RIGHT = 0, 452, 468, 792
-ROW_H, COVER, TEXT_GAP = 58, (124, 58), 10
-PLAYED_ROWS, MOVER_ROWS = 7, 5
-# The band under a game's name, from its art to the board's end.
-PLAYED_BAND_H, MOVER_BAND_H, PLAYED_BAND_RIGHT = 25, 20, 460
-# The best sellers' art (published 231x87) fills what the movers leave of their column.
-SELLERS_TOP, SELLERS_ART_TOP, SELLER_GRID = ROWS_TOP + MOVER_ROWS * ROW_H + 2, 390, (3, 2)
-BAR_H, MOVER_SPARK_W = 8, 66
+MOVERS_RIBBON, SIDE_RIBBON = 296, 206
+# Each board: its left edge, where its text ends and where its games' bands end. Every row has its
+# art (Steam's own 460x215) at its left end; the movers' five rows fill the page's height.
+MOVERS_LEFT, MOVERS_RIGHT, MOVERS_END = 0, 452, 460
+SIDE_LEFT, SIDE_RIGHT, SIDE_END = 468, 792, 800
+MOVER_ROWS, MOVER_ROW_H, MOVER_COVER_W, MOVER_BAND_H = 5, 81, 174, 27
+PLAYED_ROWS, PLAYED_ROW_H, PLAYED_COVER_W, PLAYED_BAND_H = 7, 41, 88, 24
+TEXT_GAP, BAR_H, MOVER_SPARK_W = 10, 9, 108
+# The best sellers' art (published 231x87) fills what the most played leave of their column.
+SELLERS_TOP, SELLERS_ART_TOP, SELLER_GRID = ROWS_TOP + PLAYED_ROWS * PLAYED_ROW_H + 2, 387, (3, 2)
 # The paler tone that carries a bar on to its peak.
 PEAK_TONE = 0.32
 # A studio's official logo is drawn to one area rather than one height, so a wide wordmark and a
@@ -237,17 +238,17 @@ class LiveOverviewMixin:
     # -- the most played -------------------------------------------------------------
     def _overview_played(self, image, draw, group, colors):
         games = (group.get("games") or [])[:PLAYED_ROWS]
-        self._overview_heading(image, draw, "played", (PLAYED_LEFT, SECTION_TOP, PLAYED_LEFT + PLAYED_RIBBON, ROWS_TOP),
-                               PLAYED_RIGHT, "live", f"在线人数 TOP {len(games) or PLAYED_ROWS}", "", colors)
+        self._overview_heading(image, draw, "played", (SIDE_LEFT, SECTION_TOP, SIDE_LEFT + SIDE_RIBBON, ROWS_TOP),
+                               SIDE_RIGHT, "live", f"在线人数 TOP {len(games) or PLAYED_ROWS}", "", colors)
         # One scale for all the bars: the most any of them had in the last 24 hours.
         counts = [value for game in games for value in (game.get("current_players"), game.get("peak_24h"))
                   if isinstance(value, (int, float))]
         if any(isinstance(game.get("peak_24h"), (int, float)) for game in games):
-            self._overview_bar_key(draw, PLAYED_RIGHT, (SECTION_TOP + ROWS_TOP) / 2, colors)
+            self._overview_bar_key(draw, SIDE_RIGHT, (SECTION_TOP + ROWS_TOP) / 2, colors)
         for index, game in enumerate(games):
-            top = ROWS_TOP + index * ROW_H
-            self._overview_cover(image, draw, (PLAYED_LEFT, top), COVER, game, colors)
-            self._overview_badges(image, draw, (PLAYED_LEFT, top), COVER, game, colors)
+            top, cover = ROWS_TOP + index * PLAYED_ROW_H, (PLAYED_COVER_W, PLAYED_ROW_H)
+            self._overview_cover(image, draw, (SIDE_LEFT, top), cover, game, colors)
+            self._overview_badges(image, draw, (SIDE_LEFT, top), cover, game, colors)
             self._overview_played_row(image, draw, top, game, max(counts, default=0), colors)
 
     def _overview_bar_key(self, draw, right, middle, colors):
@@ -260,34 +261,24 @@ class LiveOverviewMixin:
             right -= 26
 
     def _overview_played_row(self, image, draw, top, game, scale, colors):
-        """Beside the art: the name and the players now, their bar, then the studio, the reviews and
-        the all-time record."""
-        left, store = PLAYED_LEFT + COVER[0] + TEXT_GAP, game.get("store") or {}
+        """Beside the art: the name and the players now, over their bar."""
+        band_left = SIDE_LEFT + PLAYED_COVER_W
+        left = band_left + TEXT_GAP
         current, peak = game.get("current_players"), game.get("peak_24h")
         number = f"{current:,}" if isinstance(current, (int, float)) else str(game.get("current_players_fmt") or "--")
-        number_font = self._font(21, "bold")
-        ink = self._overview_name_band(image, (PLAYED_LEFT + COVER[0], top, PLAYED_BAND_RIGHT, top + PLAYED_BAND_H), game, colors)
-        draw.text((PLAYED_RIGHT, top + 20), number, font=number_font, fill=ink, anchor="rs")
-        self._overview_name(draw, (left, top + 4), str(game.get("name") or ""),
-                            PLAYED_RIGHT - draw.textlength(number, font=number_font) - 12 - left, ink, 17)
+        number_font = self._font(18, "bold")
+        ink = self._overview_name_band(image, (band_left, top, SIDE_END, top + PLAYED_BAND_H), game, colors)
+        draw.text((SIDE_RIGHT, top + 19), number, font=number_font, fill=ink, anchor="rs")
+        self._overview_name(draw, (left, top + 6), str(game.get("name") or ""),
+                            SIDE_RIGHT - draw.textlength(number, font=number_font) - 8 - left, ink, 15)
         for value, colour in ((peak, _blend(colors["blue"], colors["paper"], PEAK_TONE)), (current, colors["blue"])):
             if isinstance(value, (int, float)) and value > 0 and scale:
-                draw.rectangle((left, top + 29, left + max(2, (PLAYED_RIGHT - left) * value / scale), top + 28 + BAR_H),
+                draw.rectangle((left, top + 28, left + max(2, (SIDE_RIGHT - left) * value / scale), top + 27 + BAR_H),
                                fill=colour)
-
-        middle, small = top + 48, self._font(11)
-        record, released = game.get("peak_all"), _release_date(str(store.get("release") or ""))
-        text = f"历史最高 {wan(record)}" if isinstance(record, (int, float)) else f"{released:%Y/%m/%d} 上线" if released else \
-            "尚未发售" if store.get("release") else ""
-        text_left = PLAYED_RIGHT - draw.textlength(text, font=small)
-        draw.text((text_left, middle), text, font=small, fill=colors["ink"], anchor="lm")
-        room = text_left - 12 - left
-        x = left + self._overview_studio(image, draw, (left, middle), store, room - 54, colors) + 6
-        self._overview_reviews(image, draw, (x, middle), store, left + room - x, colors)
 
     # -- the best sellers ------------------------------------------------------------
     def _overview_sellers(self, image, draw, group, colors):
-        """The week's best sellers under the movers: their store capsules, which carry the games' own
+        """The week's best sellers under the most played: their store capsules, which carry the games' own
         names, side by side to the page's right and bottom edges."""
         columns, lines = SELLER_GRID
         rows = [row for row in group.get("sellers") or [] if self._decode_data_image(row.get("image")) is not None]
@@ -295,12 +286,12 @@ class LiveOverviewMixin:
         if not rows:
             return
         top = SELLERS_ART_TOP
-        self._overview_heading(image, draw, "sellers", (MOVERS_LEFT, SELLERS_TOP, MOVERS_LEFT + SIDE_RIBBON, top),
-                               MOVERS_RIGHT, "price", f"本周热销 TOP {len(rows)}", "Steam 美区", colors)
+        self._overview_heading(image, draw, "sellers", (SIDE_LEFT, SELLERS_TOP, SIDE_LEFT + SIDE_RIBBON, top),
+                               SIDE_RIGHT, "price", f"本周热销 TOP {len(rows)}", "Steam 美区", colors)
         for index, row in enumerate(rows):
             column, line = index % columns, index // columns
-            x, y = (MOVERS_LEFT + (800 - MOVERS_LEFT) * column // columns, top + (480 - top) * line // lines)
-            size = (MOVERS_LEFT + (800 - MOVERS_LEFT) * (column + 1) // columns - x, top + (480 - top) * (line + 1) // lines - y)
+            x, y = (SIDE_LEFT + (SIDE_END - SIDE_LEFT) * column // columns, top + (480 - top) * line // lines)
+            size = (SIDE_LEFT + (SIDE_END - SIDE_LEFT) * (column + 1) // columns - x, top + (480 - top) * (line + 1) // lines - y)
             self._overview_cover(image, draw, (x, y), size, row, colors)
             draw_image_badge(image, draw, (x + 3, y + 3), str(row.get("rank") or index + 1), font=self._font(11, "bold"))
 
@@ -308,37 +299,43 @@ class LiveOverviewMixin:
     def _overview_movers(self, image, draw, group, colors):
         games = (group.get("games") or [])[:MOVER_ROWS]
         note = "较前 7 天均值" if any(_week_base(game) for game in games) else "24 小时涨幅"
-        self._overview_heading(image, draw, "movers", (MOVERS_LEFT, SECTION_TOP, MOVERS_LEFT + SIDE_RIBBON, ROWS_TOP),
+        self._overview_heading(image, draw, "movers", (MOVERS_LEFT, SECTION_TOP, MOVERS_LEFT + MOVERS_RIBBON, ROWS_TOP),
                                MOVERS_RIGHT, "trending", "热门飙升", note, colors)
         for index, game in enumerate(games):
-            top = ROWS_TOP + index * ROW_H
-            self._overview_cover(image, draw, (MOVERS_LEFT, top), COVER, game, colors)
-            self._overview_badges(image, draw, (MOVERS_LEFT, top), COVER, game, colors)
-            self._overview_mover_row(image, draw, (MOVERS_LEFT + COVER[0] + TEXT_GAP, top, MOVERS_RIGHT), game, colors)
+            top = ROWS_TOP + index * MOVER_ROW_H
+            # The last row takes the page's odd pixel too.
+            cover = (MOVER_COVER_W, MOVER_ROW_H if index < MOVER_ROWS - 1 else 480 - top)
+            self._overview_cover(image, draw, (MOVERS_LEFT, top), cover, game, colors)
+            self._overview_badges(image, draw, (MOVERS_LEFT, top), cover, game, colors)
+            self._overview_mover_row(image, draw, top, game, colors)
 
-    def _overview_mover_row(self, image, draw, box, game, colors):
-        """The name; the gain and the players now beside the 48-hour line, which wears the gain's
-        colour over a dashed line at the week's average; then the studio and the price."""
-        left, top, right = box
-        store = game.get("store") or {}
-        ink = self._overview_name_band(image, (MOVERS_LEFT + COVER[0], top, 800, top + MOVER_BAND_H), game, colors)
-        self._overview_name(draw, (left, top + 2), str(game.get("name") or ""), right - left, ink, 15)
+    def _overview_mover_row(self, image, draw, top, game, colors):
+        """Beside the art: the name; the gain and the players now before the 48-hour line, which
+        wears the gain's colour over a dashed line at the week's average; then the studio, the
+        reviews and the price."""
+        band_left, right = MOVERS_LEFT + MOVER_COVER_W, MOVERS_RIGHT
+        left, store = band_left + TEXT_GAP, game.get("store") or {}
+        ink = self._overview_name_band(image, (band_left, top, MOVERS_END, top + MOVER_BAND_H), game, colors)
+        self._overview_name(draw, (left, top + 5), str(game.get("name") or ""), right - left, ink, 18)
         change, current = self._overview_change(game), game.get("current_players")
         colour = colors["up"] if (change or 0) >= 0 else colors["down"]
-        column = right - MOVER_SPARK_W
-        x = left
+        column, x, base = right - MOVER_SPARK_W, left, top + 54
         if isinstance(change, (int, float)):
             text = f"{change:+,.0f}%"
-            draw.text((x, top + 38), text, font=self._font(19, "bold"), fill=colour, anchor="ls")
-            x += draw.textlength(text, font=self._font(19, "bold")) + 5
+            draw.text((x, base), text, font=self._font(25, "bold"), fill=colour, anchor="ls")
+            x += draw.textlength(text, font=self._font(25, "bold")) + 7
+        count_font = self._font(12)
         count = f"{current:,} 人" if isinstance(current, (int, float)) else str(game.get("current_players_fmt") or "")
-        count = next((form for form in (count, f"{wan(current)}人") if x + draw.textlength(form, font=self._font(11)) <= column - 4), "")
-        draw.text((x, top + 38), count, font=self._font(11), fill=colors["ink"], anchor="ls")
+        count = next((form for form in (count, f"{wan(current)}人") if x + draw.textlength(form, font=count_font) <= column - 6), "")
+        draw.text((x, base), count, font=count_font, fill=colors["ink"], anchor="ls")
         spark = game.get("spark") or []
         if len(spark) > 1:
-            self._overview_spark(draw, (column, top + 21, right - 3, top + 38), spark, colour, colors, base=_week_base(game))
-        price_left = self._overview_price(draw, (right, top + 54), store, colors)
-        self._overview_studio(image, draw, (left, top + 49), store, price_left - 8 - left, colors)
+            self._overview_spark(draw, (column, top + 33, right - 3, base), spark, colour, colors, base=_week_base(game))
+        middle = top + 69
+        room = self._overview_price(draw, (right, middle + 5), store, colors) - 10 - left
+        reviews_w = 45 if store.get("review_percent") is not None else 0
+        x = left + self._overview_studio(image, draw, (left, middle), store, room - reviews_w, colors) + 4
+        self._overview_reviews(image, draw, (x, middle), store, left + room - x, colors)
 
     def _overview_price(self, draw, xy, store, colors):
         """The price ending at ``xy`` on its baseline, after Steam's own discount block; returns

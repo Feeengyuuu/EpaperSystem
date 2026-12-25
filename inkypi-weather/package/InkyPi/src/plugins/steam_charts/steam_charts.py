@@ -367,7 +367,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             _SHARED_HOMEPAGE.reset(shared_homepage)
         # Both boards use the same store region, language pair and capsule size.
         # Enrich them together while keeping every board's original row objects.
-        self._apply_store_metadata([game for games in fetched for game in games], include_images=show_images)
+        # Only the movers' rows show who made the game.
+        movers = next(games for config, games in zip(COMBINED_CHART_GROUPS, fetched) if config["table_variant"] == "trending")
+        self._apply_store_metadata([game for games in fetched for game in games], include_images=show_images, studios_of=movers)
         for group_config, games in zip(COMBINED_CHART_GROUPS, fetched):
             # Ranked by the figure the row shows, so the board reads in order: the players now, or
             # a mover's gain (a row without one keeps its place after those that have it).
@@ -404,10 +406,10 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             return []
 
     def _official_top_games(self, rows):
-        """The most played board's games from Steam's own chart, with SteamCharts' history of each
-        (none for a game SteamCharts does not follow)."""
-        stats = self._fetch_chart_data_batch([int(row["appid"]) for row in rows], sparkline_hours=30 * 24,
-                                             sparkline_style="bars")
+        """The most played board's games from Steam's own chart. Its bars need only the day's peak, so
+        SteamCharts' history (megabytes a game) is asked for no more than the games without one."""
+        peakless = [int(row["appid"]) for row in rows if not row["peak"]]
+        stats = self._fetch_chart_data_batch(peakless, sparkline_hours=30 * 24, sparkline_style="bars") if peakless else {}
         games = []
         for rank, row in enumerate(rows, start=1):
             app_id = int(row["appid"])
@@ -1415,7 +1417,8 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
         return games
 
-    def _apply_store_metadata(self, games, include_images=True):
+    def _apply_store_metadata(self, games, include_images=True, studios_of=None):
+        """Each game's names, store facts and pictures, with a studio mark for ``studios_of`` (all)."""
         details, covers, strips = {}, {}, {}
         items = self._store_items([str(game["app_id"]) for game in games if game.get("app_id") is not None])
         for game in games:
@@ -1457,7 +1460,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 strips[key] = self._item_art(item, "library_hero", STRIP_SIZE)
             game["image"], game["strip"] = covers[key], strips[key]
         if include_images:
-            self._attach_studio_logos(games, items)
+            self._attach_studio_logos(games if studios_of is None else studios_of, items)
 
     def _item_art(self, item, kind, strip=None):
         """One of a store item's pictures, or a ``strip`` of that size cut from it, as a data URI, or ""."""

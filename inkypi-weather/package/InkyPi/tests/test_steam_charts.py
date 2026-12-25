@@ -220,7 +220,8 @@ def test_generate_image_combined_mode_renders_two_top_five_live_groups(tmp_path,
             }
         ]
 
-    def fake_apply(games, include_images):
+    def fake_apply(games, include_images, studios_of):
+        assert [game["app_id"] for game in studios_of] == [730]
         calls["metadata_batches"].append(([game["app_id"] for game in games], include_images))
 
     def fail_render(*_args, **_kwargs):

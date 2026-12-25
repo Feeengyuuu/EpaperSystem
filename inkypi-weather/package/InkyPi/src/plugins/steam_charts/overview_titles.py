@@ -30,15 +30,6 @@ def _tone(colour, amount):
     return tuple(round(255 * amount + part * (1 - amount)) for part in colour)
 
 
-def _players(draw, left, top, right, bottom, fill):
-    """Bars of rising and falling heights: players online."""
-    heights = (0.3, 0.45, 0.38, 0.6, 0.78, 0.66, 0.92, 0.7, 0.5)
-    step = (right - left) / len(heights)
-    for index, height in enumerate(heights):
-        x = left + index * step
-        draw.rectangle((x, bottom - (bottom - top) * height, x + step * 0.62, bottom), fill=fill)
-
-
 def _rising(draw, left, top, right, bottom, fill):
     """Three arrowheads climbing to the right."""
     width, height = (right - left) / 3, bottom - top
@@ -51,8 +42,8 @@ def _rising(draw, left, top, right, bottom, fill):
                       (x + half, y + thick), (x, y + drop + thick)), fill=fill)
 
 
-# What is drawn before the slant, and how wide; the best sellers' title leaves no room for one.
-FIGURES = {"played": (_players, 76), "movers": (_rising, 54)}
+# What is drawn before the slant, and how wide; the side column's titles leave no room for one.
+FIGURES = {"movers": (_rising, 78)}
 
 
 def white_glyph(badge):

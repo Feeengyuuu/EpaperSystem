@@ -131,7 +131,7 @@ def test_the_movers_board_ranks_by_the_gain_it_shows(monkeypatch):
         {"rank": 3, "app_id": 3, "name": "Surging", "current_players": 25_055, "avg_week": 2118,
          "change_24h_fmt": "+513%"}]}
     monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [dict(game) for game in games[source]])
-    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
+    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, **_options: None)
     monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
 
     movers = plugin._fetch_combined_chart_groups(5, show_images=False)[0]["games"]
@@ -243,14 +243,14 @@ def test_the_most_played_stand_as_bars_on_one_scale(monkeypatch):
     image = plugin._render_live_overview((800, 480), [top], {}, {"mode": "day"}, "刷新时间 12/25 10:51")
 
     texts = {text for text, _xy in drawn}
-    assert {"1,000,000", "500,000", "历史最高 181.8万", "特别好评 ", "85%", "49%"} <= texts
-    # A game SteamCharts does not follow has no record; its first day stands there.
-    assert {"2026/11/04 上线", "尚未发售"} <= texts
-    left, right = overview_page.COVER[0] + overview_page.TEXT_GAP, overview_page.PLAYED_RIGHT
+    assert {"1,000,000", "500,000", "100,000", "现在", "24h 峰值"} <= texts
+    # The small board says no more than that of a game.
+    assert not {"85%", "Valve", "49%", "Kefir"} & texts
+    left, right = overview_page.SIDE_LEFT + overview_page.PLAYED_COVER_W + overview_page.TEXT_GAP, overview_page.SIDE_RIGHT
     blue = overview_page.ACCENTS["day"]["blue"]
 
     def ends(row):
-        y = overview_page.ROWS_TOP + row * overview_page.ROW_H + 32
+        y = overview_page.ROWS_TOP + row * overview_page.PLAYED_ROW_H + 32
         solid = [x for x in range(left, right + 1) if image.getpixel((x, y)) == blue]
         shown = [x for x in range(left, right + 1) if image.getpixel((x, y)) != (255, 255, 255)]
         return max(solid) - left, max(shown) - left
@@ -260,7 +260,7 @@ def test_the_most_played_stand_as_bars_on_one_scale(monkeypatch):
     assert ends(1)[0] == ends(1)[1] and abs(ends(1)[0] - width * 0.4) <= 1
 
 
-def test_both_boards_stand_on_one_grid_with_the_best_sellers_under_the_movers(monkeypatch):
+def test_the_movers_fill_the_left_and_the_most_played_stand_over_the_best_sellers_on_the_right(monkeypatch):
     plugin = _plugin()
     drawn = _captured(monkeypatch)
 
@@ -275,13 +275,14 @@ def test_both_boards_stand_on_one_grid_with_the_best_sellers_under_the_movers(mo
         {"table_variant": "trending", "games": movers},
         {"table_variant": "top_games", "games": played, "sellers": sellers}], {}, {"mode": "day"}, "")
 
-    def middle(left, row):
-        return page.getpixel((left + 60, overview_page.ROWS_TOP + row * overview_page.ROW_H + 29))[0]
+    def middle(left, row, height):
+        return page.getpixel((left + 60, overview_page.ROWS_TOP + row * height + 29))[0]
 
-    # The art stands at the left end of its row on both boards, the last row ending the page.
-    assert [middle(0, row) for row in range(7)] == [rank * 10 for rank in range(1, 8)]
-    assert [middle(overview_page.MOVERS_LEFT, row) for row in range(5)] == [100 + rank * 10 for rank in range(1, 6)]
-    assert overview_page.ROWS_TOP + 7 * overview_page.ROW_H == 480
+    # The art stands at the left end of its row on both boards, the movers' last row ending the page.
+    assert [middle(0, row, overview_page.MOVER_ROW_H) for row in range(5)] == [100 + rank * 10 for rank in range(1, 6)]
+    assert page.getpixel((60, 479))[0] == 150
+    assert [middle(overview_page.SIDE_LEFT, row, overview_page.PLAYED_ROW_H) for row in range(7)] == [
+        rank * 10 for rank in range(1, 8)]
     assert [page.getpixel((x, y))[0] for y in (405, 478) for x in (530, 640, 799)] == [190, 200, 210, 220, 230, 240]
     assert "在线人数 TOP 7" in {text for text, _xy in drawn} and "本周热销 TOP 6" in {text for text, _xy in drawn}
     # A seller without its art is left out, and with none the title is too.
@@ -291,20 +292,24 @@ def test_both_boards_stand_on_one_grid_with_the_best_sellers_under_the_movers(mo
     assert not any("本周热销" in text for text, _xy in drawn)
 
 
-def test_steams_own_chart_decides_the_most_played_and_steamcharts_adds_their_history(monkeypatch):
+def test_steams_own_chart_decides_the_most_played_and_steamcharts_adds_only_a_missing_peak(monkeypatch):
     plugin = _plugin()
-    played = [{"appid": "730", "players": 1_100_000, "peak": 1_280_000}, {"appid": "4262460", "players": 317_000, "peak": 0}]
+    played = [{"appid": "730", "players": 1_100_000, "peak": 1_280_000}, {"appid": "570", "players": 500_000, "peak": 0},
+              {"appid": "4262460", "players": 317_000, "peak": 0}]
     monkeypatch.setattr(plugin, "_most_played", lambda: played)
     monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [] if "trending" in source else 1 / 0)
-    monkeypatch.setattr(plugin, "_fetch_chart_data_batch", lambda ids, **options: {
-        730: {"peak_all": 1_818_368, "current_players": 5, "peak_24h": 6}, 4262460: {}})
-    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
+    asked = []
+    monkeypatch.setattr(plugin, "_fetch_chart_data_batch", lambda ids, **options: asked.append(ids) or {
+        570: {"current_players": 5, "peak_24h": 600_000}, 4262460: {}})
+    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, **_options: None)
     monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
 
     board = plugin._fetch_combined_chart_groups(5, show_images=False)[1]
 
-    assert [(game["app_id"], game["current_players"], game["peak_24h"], game.get("peak_all")) for game in board["games"]] == [
-        (730, 1_100_000, 1_280_000, 1_818_368), (4262460, 317_000, None, None)]
+    assert [(game["app_id"], game["current_players"], game["peak_24h"]) for game in board["games"]] == [
+        (730, 1_100_000, 1_280_000), (570, 500_000, 600_000), (4262460, 317_000, None)]
+    # Its history is megabytes: Counter-Strike 2, whose peak Steam gave, is not asked for.
+    assert asked == [[570, 4262460]]
     assert board["sellers"] == []
 
 
@@ -381,7 +386,7 @@ def test_the_top_board_ranks_by_the_count_it_shows(monkeypatch):
         {"rank": 1, "app_id": 730, "name": "CS2", "current_players": 576_038},
         {"rank": 2, "app_id": 570, "name": "Dota 2", "current_players": 629_214}]}
     monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [dict(game) for game in games[source]])
-    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
+    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, **_options: None)
     monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
 
     top = plugin._fetch_combined_chart_groups(5, show_images=False)[1]["games"]
@@ -534,10 +539,10 @@ def test_a_row_shows_the_official_logo_alone_an_emblem_with_the_name_and_no_phot
     def page(**store):
         drawn.clear()
         game = {"rank": 1, "name": "Game", "current_players": 5, "store": {"studio": "Grinding Gear Games", **store}}
-        image = plugin._render_live_overview((800, 480), [{"table_variant": "top_games", "games": [game]}], {},
+        image = plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": [game]}], {},
                                              {"mode": "day"}, "")
-        left = overview_page.COVER[0] + overview_page.TEXT_GAP
-        mark = image.crop((left, overview_page.ROWS_TOP + 38, left + 30, overview_page.ROWS_TOP + 57))
+        left = overview_page.MOVER_COVER_W + overview_page.TEXT_GAP
+        mark = image.crop((left, overview_page.ROWS_TOP + 60, left + 30, overview_page.ROWS_TOP + 79))
         return mark, next((xy[0] for text, xy in drawn if text == "Grinding Gear Games"), None), left
 
     red = (200, 30, 30)
@@ -585,7 +590,7 @@ def test_the_art_wears_its_rank_and_one_tag_and_a_blank_one_the_games_name(monke
     assert "新上榜" in texts and {"-90%", "$1.99", "免费", "Eternity"} <= set(texts)
     # Its name stands in its row and on the ground where its art would be; "Up" is on the board already.
     assert len({xy for text, xy in drawn if text == "Leaf it Alone"}) >= 2
-    assert all(xy[1] < overview_page.ROWS_TOP + overview_page.ROW_H for text, xy in drawn if text == "新上榜")
+    assert all(xy[1] < overview_page.ROWS_TOP + overview_page.MOVER_ROW_H for text, xy in drawn if text == "新上榜")
 
 
 @pytest.mark.parametrize("mode", ["day", "night"])
@@ -637,8 +642,9 @@ def test_both_boards_lay_the_games_name_on_its_key_art_else_its_cover_else_the_p
     page = _plugin()._render_live_overview((800, 480), [{"table_variant": "top_games", "games": games},
                                                        {"table_variant": "trending", "games": games}], {}, {"mode": "day"}, "")
 
-    for x in (overview_page.COVER[0] + 2, overview_page.MOVERS_LEFT + overview_page.COVER[0] + 2):
-        key_art, cover, bare = (page.getpixel((x, overview_page.ROWS_TOP + row * overview_page.ROW_H + 1)) for row in range(3))
+    for x, height in ((overview_page.MOVER_COVER_W + 2, overview_page.MOVER_ROW_H),
+                      (overview_page.SIDE_LEFT + overview_page.PLAYED_COVER_W + 2, overview_page.PLAYED_ROW_H)):
+        key_art, cover, bare = (page.getpixel((x, overview_page.ROWS_TOP + row * height + 1)) for row in range(3))
         assert key_art[2] > 80 and key_art[0] == 0
         assert cover[0] > 80 and cover[2] == 0
         assert bare == (255, 255, 255)
