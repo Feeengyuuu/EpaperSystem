@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from plugins.steam_charts import overview_page, overview_skyline, store_data  # noqa: E402
+from plugins.steam_charts import overview_page, overview_skyline, overview_titles, store_data  # noqa: E402
 from plugins.steam_charts.steam_charts import SteamCharts  # noqa: E402
 
 HOUR = 3_600_000
@@ -175,10 +175,10 @@ def test_a_mover_leads_with_its_gain_over_a_line_dashed_at_the_weeks_average(mon
     accents = overview_page.ACCENTS["day"]
     assert [(colour, options.get("base")) for colour, options in lines] == [
         (accents["up"], 332), (accents["down"], 626), (accents["up"], None)]
-    # With no week average on the board, its note names the figure's source instead.
+    # With no week average on the board, its note says what SteamCharts' own figure spans instead.
     drawn.clear()
     plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": games[2:]}], {}, {"mode": "day"}, "")
-    assert "SteamCharts 24 小时涨幅" in [text for text, _xy in drawn]
+    assert "24 小时涨幅" in [text for text, _xy in drawn]
 
 
 def test_every_overview_icon_is_a_generated_badge_with_its_provenance():
@@ -585,3 +585,30 @@ def test_the_art_wears_its_rank_and_one_tag_and_a_blank_one_the_games_name(monke
     # Its name stands in its row and on the ground where its art would be; "Up" is on the board already.
     assert len({xy for text, xy in drawn if text == "Leaf it Alone"}) >= 2
     assert all(xy[1] < overview_page.ROWS_TOP + overview_page.ROW_H for text, xy in drawn if text == "新上榜")
+
+
+@pytest.mark.parametrize("mode", ["day", "night"])
+def test_each_section_title_stands_in_white_on_a_ribbon_of_its_own_colour(monkeypatch, mode):
+    boxes = []
+    draw_ribbon = overview_page.draw_ribbon
+    monkeypatch.setattr(overview_page, "draw_ribbon",
+                        lambda image, box, section: boxes.append((section, box)) or draw_ribbon(image, box, section))
+    page = _plugin()._render_live_overview((800, 480), [{"table_variant": "top_games", "games": []},
+                                                       {"table_variant": "trending", "games": []}], {}, {"mode": mode}, "")
+
+    assert [section for section, _box in boxes] == ["played", "movers"]
+    for section, (left, top, _right, bottom) in boxes:
+        colour = overview_titles.RIBBONS[section]
+        assert overview_page.contrast_ratio(overview_titles.WHITE, colour) >= 4.5
+        # To the board's edge and down to its first row of art.
+        assert page.getpixel((left, top + 2)) == page.getpixel((left, bottom - 1)) == colour
+        assert bottom == overview_page.ROWS_TOP
+
+
+def test_a_badge_gives_its_white_drawing_without_its_disc():
+    for name in ("live", "trending", "price"):
+        badge = overview_page._icon(name, 64)
+        glyph = overview_titles.white_glyph(badge)
+        assert glyph.width < badge.width and glyph.height < badge.height
+        assert 0.15 < sum(value > 128 for value in glyph.getchannel("A").get_flattened_data()) / (glyph.width * glyph.height) < 0.95
+    assert overview_titles.white_glyph(Image.new("RGBA", (64, 64), (0, 0, 80, 255))) is None

@@ -21,6 +21,7 @@ from PIL import Image, ImageDraw, ImageOps
 
 from plugins.base_plugin import steam_studios
 from plugins.steam_charts.overview_skyline import draw_skyline
+from plugins.steam_charts.overview_titles import WHITE, draw_ribbon, white_glyph
 from utils.flat_icons import draw_icon
 from utils.image_badges import draw_image_badge
 from utils.theme_utils import contrast_ratio
@@ -31,13 +32,15 @@ SOURCE_ICON_PATH = Path(__file__).resolve().parent / "assets" / "steamcharts_ico
 SOURCE_ICON_SIZE = 16
 # The header: the wordmark, the skyline and the users online, all standing on one rule.
 HEADER_H, SKYLINE_LEFT, SKYLINE_TOP = 47, 268, 18
-SECTION_TOP, ROWS_TOP = 51, 74
+SECTION_TOP, ROWS_TOP = 49, 74
+# How far a section's ribbon runs from its board's left edge.
+PLAYED_RIBBON, SIDE_RIBBON = 296, 206
 # Both boards share one row and one size of art (Steam's own 460x215), at each board's left end.
 PLAYED_LEFT, PLAYED_RIGHT, MOVERS_LEFT, MOVERS_RIGHT = 0, 452, 468, 792
 ROW_H, COVER, TEXT_GAP = 58, (124, 58), 10
 PLAYED_ROWS, MOVER_ROWS = 7, 5
 # The best sellers' art (published 231x87) fills what the movers leave of their column.
-SELLERS_TOP, SELLER_GRID = ROWS_TOP + MOVER_ROWS * ROW_H + 4, (3, 2)
+SELLERS_TOP, SELLERS_ART_TOP, SELLER_GRID = ROWS_TOP + MOVER_ROWS * ROW_H + 2, 390, (3, 2)
 BAR_H, MOVER_SPARK_W = 9, 66
 # The paler tone that carries a bar on to its peak.
 PEAK_TONE = 0.32
@@ -212,26 +215,33 @@ class LiveOverviewMixin:
                 draw.rectangle((text_left - 11, 7, text_left - 5, 13), fill=colors["gold"])
         draw.line((0, HEADER_H, 800, HEADER_H), fill=colors["ink"], width=2)
 
-    def _overview_heading(self, image, draw, left, right, y, icon, fallback, title, note, colour, colors, size=15):
-        """A section's icon, title and, at its right end, what its figures measure."""
-        self._overview_icon(image, draw, icon, fallback, (left, y + 1), size + 3, colour, colors)
-        title_font, note_font = self._font(size, "bold"), self._font(10)
-        draw.text((left + size + 8, y), title, font=title_font, fill=colors["ink"])
-        room = right - (left + size + 8 + draw.textlength(title, font=title_font) + 8)
-        if draw.textlength(note, font=note_font) <= room:
-            draw.text((right - draw.textlength(note, font=note_font), y + size - 11), note, font=note_font,
-                      fill=colors["muted"])
+    def _overview_heading(self, image, draw, section, box, note_right, icon, title, note, colors):
+        """A section's title in white on its ribbon and, at the board's right end, what its figures
+        measure."""
+        left, top, right, bottom = box
+        draw_ribbon(image, box, section)
+        middle, x = (top + bottom) / 2, left + 8
+        badge = _icon(icon, 64)
+        glyph = white_glyph(badge) if badge is not None else None
+        if glyph is not None:
+            glyph = ImageOps.contain(glyph, (18, 16), method=Image.Resampling.LANCZOS)
+            image.paste(glyph, (x, round(middle - glyph.height / 2)), glyph)
+            x += glyph.width + 7
+        draw.text((x, middle), title, font=self._font(17, "bold"), fill=WHITE, anchor="lm")
+        note_font = self._font(10)
+        if draw.textlength(note, font=note_font) <= note_right - right - 4:
+            draw.text((note_right, middle), note, font=note_font, fill=colors["ink"], anchor="rm")
 
     # -- the most played -------------------------------------------------------------
     def _overview_played(self, image, draw, group, colors):
         games = (group.get("games") or [])[:PLAYED_ROWS]
-        self._overview_heading(image, draw, 8, PLAYED_RIGHT, SECTION_TOP, "live", "pulse", f"在线人数 TOP {len(games) or PLAYED_ROWS}", "",
-                               colors["blue"], colors)
+        self._overview_heading(image, draw, "played", (PLAYED_LEFT, SECTION_TOP, PLAYED_LEFT + PLAYED_RIBBON, ROWS_TOP),
+                               PLAYED_RIGHT, "live", f"在线人数 TOP {len(games) or PLAYED_ROWS}", "", colors)
         # One scale for all the bars: the most any of them had in the last 24 hours.
         counts = [value for game in games for value in (game.get("current_players"), game.get("peak_24h"))
                   if isinstance(value, (int, float))]
         if any(isinstance(game.get("peak_24h"), (int, float)) for game in games):
-            self._overview_bar_key(draw, PLAYED_RIGHT, SECTION_TOP + 10, colors)
+            self._overview_bar_key(draw, PLAYED_RIGHT, (SECTION_TOP + ROWS_TOP) / 2, colors)
         for index, game in enumerate(games):
             top = ROWS_TOP + index * ROW_H
             self._overview_cover(image, draw, (PLAYED_LEFT, top), COVER, game, colors)
@@ -281,9 +291,9 @@ class LiveOverviewMixin:
         rows = rows[:columns * lines]
         if not rows:
             return
-        self._overview_heading(image, draw, MOVERS_LEFT, MOVERS_RIGHT, SELLERS_TOP, "price", "tag",
-                               f"本周热销 TOP {len(rows)}", "Steam 美区", colors["blue"], colors, size=13)
-        top = SELLERS_TOP + 20
+        top = SELLERS_ART_TOP
+        self._overview_heading(image, draw, "sellers", (MOVERS_LEFT, SELLERS_TOP, MOVERS_LEFT + SIDE_RIBBON, top),
+                               MOVERS_RIGHT, "price", f"本周热销 TOP {len(rows)}", "Steam 美区", colors)
         for index, row in enumerate(rows):
             column, line = index % columns, index // columns
             x, y = (MOVERS_LEFT + (800 - MOVERS_LEFT) * column // columns, top + (480 - top) * line // lines)
@@ -294,9 +304,9 @@ class LiveOverviewMixin:
     # -- the movers ------------------------------------------------------------------
     def _overview_movers(self, image, draw, group, colors):
         games = (group.get("games") or [])[:MOVER_ROWS]
-        note = "较前 7 天均值" if any(_week_base(game) for game in games) else "SteamCharts 24 小时涨幅"
-        self._overview_heading(image, draw, MOVERS_LEFT, MOVERS_RIGHT, SECTION_TOP, "trending", "fire", "热门飙升", note,
-                               colors["up"], colors)
+        note = "较前 7 天均值" if any(_week_base(game) for game in games) else "24 小时涨幅"
+        self._overview_heading(image, draw, "movers", (MOVERS_LEFT, SECTION_TOP, MOVERS_LEFT + SIDE_RIBBON, ROWS_TOP),
+                               MOVERS_RIGHT, "trending", "热门飙升", note, colors)
         for index, game in enumerate(games):
             top = ROWS_TOP + index * ROW_H
             self._overview_cover(image, draw, (MOVERS_LEFT, top), COVER, game, colors)
