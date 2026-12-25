@@ -76,6 +76,35 @@ def cut_ground(logo, tolerance=30, least=0.04):
     return mark.crop(alpha.getbbox())
 
 
+def one_ink_mark(logo, ink, tolerance=30, grey=0.97):
+    """A logo published in black, white and greys on a flat ground (white gears on black), redrawn in
+    ``ink`` alone (RGBA, cropped): each pixel as solid as it stands out from the ground, so its dark
+    details stay open instead of filling in. None for one with colour or without a flat ground."""
+    from PIL import Image, ImageChops
+
+    art = logo.convert("RGB")
+    red, green, blue = art.split()
+    spread = ImageChops.subtract(ImageChops.lighter(ImageChops.lighter(red, green), blue),
+                                 ImageChops.darker(ImageChops.darker(red, green), blue))
+    if sum(spread.histogram()[:tolerance]) < art.width * art.height * grey:
+        return None
+    tone = art.convert("L")
+    corners = [tone.getpixel(point) for point in ((0, 0), (art.width - 1, 0), (0, art.height - 1),
+                                                  (art.width - 1, art.height - 1))]
+    if max(corners) - min(corners) > tolerance:
+        return None
+    ground = sum(corners) // 4
+    # What the ground's own noise reaches stays clear; the farthest tone is solid.
+    reach = max(abs(low_or_high - ground) for low_or_high in tone.getextrema())
+    if reach <= tolerance * 2:
+        return None
+    alpha = tone.point([min(255, max(0, round((abs(value - ground) - tolerance) * 255 / (reach - tolerance))))
+                        for value in range(256)])
+    mark = Image.new("RGBA", art.size, (*ink, 0))
+    mark.putalpha(alpha)
+    return mark.crop(alpha.getbbox())
+
+
 def peel_plate(mark, tolerance=30, ring_share=0.85, least=0.04, solid=0.55):
     """A cut-out logo (RGBA) without the plate its letters sit on (Valve's white box round its red
     letters): when at least ``ring_share`` of its outline is one colour, and that colour fills at

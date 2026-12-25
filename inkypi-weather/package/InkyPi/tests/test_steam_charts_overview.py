@@ -1,15 +1,18 @@
 """The native live overview: Steam-wide totals, store facts, peaks and the two boards."""
 
+import base64
 import json
 import sys
-import time
+from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 
-from PIL import ImageDraw
+import pytest
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from plugins.steam_charts import overview_page  # noqa: E402
+from plugins.steam_charts import overview_page, overview_skyline, store_data  # noqa: E402
 from plugins.steam_charts.steam_charts import SteamCharts  # noqa: E402
 
 HOUR = 3_600_000
@@ -83,14 +86,22 @@ def test_store_facts_pick_genres_developer_price_release_and_reviews():
 
 
 def test_steam_totals_read_the_logged_in_series(monkeypatch):
-    payload = [{"label": "Steam users logged in", "data": [[1, 30_000_000], [2, 41_000_000], [3, 35_700_000]]}]
+    # A count now, one 24 hours back (with another in its hour) and one between.
+    now = 1_798_218_000_000
+    payload = [{"label": "Steam users logged in", "data": [
+        [now - 24 * HOUR, 30_000_000], [now - 24 * HOUR + 600_000, 32_000_000], [now - 9 * HOUR, 41_000_000],
+        [now, 35_700_000]]}]
     monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client",
                         lambda: type("C", (), {"request_json": lambda self, *a, **k: type("R", (), {"data": payload})()})())
 
     totals = _plugin()._steam_totals()
 
     assert (totals["online"], totals["online_peak"]) == (35_700_000, 41_000_000)
-    assert totals["spark"] == [30_000_000, 41_000_000, 35_700_000] and "ingame" not in totals
+    assert totals["day_ago"] == 30_000_000 and "ingame" not in totals
+    # The hours the skyline builds on: start, average, highest and lowest.
+    assert [hour[1:] for hour in totals["hours"]] == [[31_000_000, 32_000_000, 30_000_000], [41_000_000] * 3,
+                                                      [35_700_000] * 3]
+    assert SteamCharts._day_ago([[now, 5]]) is None
 
 
 def test_counts_read_in_wan_and_yi():
@@ -121,7 +132,6 @@ def test_the_movers_board_ranks_by_the_gain_it_shows(monkeypatch):
     monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [dict(game) for game in games[source]])
     monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
     monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
-    monkeypatch.setattr(plugin, "_steam_weekly_ranks", lambda: {})
 
     movers = plugin._fetch_combined_chart_groups(5, show_images=False)[0]["games"]
 
@@ -129,42 +139,46 @@ def test_the_movers_board_ranks_by_the_gain_it_shows(monkeypatch):
     assert [(game["name"], game["rank"]) for game in movers] == [("Surging", 1), ("New", 2), ("Faded", 3)]
 
 
-def test_a_mover_prints_the_two_counts_its_gain_compares(monkeypatch):
-    plugin = _plugin()
+def _captured(monkeypatch):
+    """What the page writes, as (text, xy), while it draws as before."""
     drawn = []
     original = ImageDraw.ImageDraw.text
     monkeypatch.setattr(ImageDraw.ImageDraw, "text",
                         lambda self, xy, text, *args, **kwargs: drawn.append((str(text), xy)) or original(
                             self, xy, text, *args, **kwargs))
+    return drawn
+
+
+def _uri(picture):
+    buffer = BytesIO()
+    picture.save(buffer, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def test_a_mover_leads_with_its_gain_over_a_line_dashed_at_the_weeks_average(monkeypatch):
+    plugin = _plugin()
+    drawn = _captured(monkeypatch)
     lines = []
     spark = plugin._overview_spark
     monkeypatch.setattr(plugin, "_overview_spark",
                         lambda draw, box, values, colour, colors, **options: lines.append((colour, options)) or spark(
                             draw, box, values, colour, colors, **options))
     games = [{"rank": 1, "name": "人中之龙 极", "current_players": 3914, "avg_week": 332, "change_24h_fmt": "+647.1%",
-              "spark": [300, 900, 3914], "spark_base": 2271},
-             {"rank": 2, "name": "Big", "current_players": 1_250_055, "avg_week": 121_180, "spark": [1, 2, 3]},
-             {"rank": 3, "name": "Faded", "current_players": 313, "avg_week": 626, "spark": [5, 9, 3]},
-             {"rank": 4, "name": "New", "current_players": 900, "change_24h_fmt": "+610.5%", "spark": [1, 2, 9]}]
+              "spark": [300, 900, 3914]},
+             {"rank": 2, "name": "Faded", "current_players": 313, "avg_week": 626, "spark": [5, 9, 3]},
+             {"rank": 3, "name": "New", "current_players": 900, "change_24h_fmt": "+610.5%", "spark": [1, 2, 9]}]
 
     plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": games}], {}, {"mode": "day"}, "")
 
     texts = [text for text, _xy in drawn]
-    assert {"+1,079%", "周均 332 → 3,914 人", "-50.0%", "周均 626 → 313 人", "+610%", "900 在线"} <= set(texts)
-    assert "当前在线 较前 7 天均值 ‧ 走势 48h" in texts
-    # A pair too long for the column shortens the average, and stays inside the column.
-    pairs = {"周均 332 → 3,914 人", "周均 626 → 313 人", "周均 12.1万→125.0万 人"}
-    assert pairs <= set(texts)
-    assert all(394 - overview_page.METRIC_W <= xy[0] < 394 for text, xy in drawn if text in pairs)
-    # Each line wears its chip's colour over a dashed line at the week's average (not the count 24
-    # hours back); the row without an average has no such line.
+    assert {"+1,079%", "-50%", "313 人", "+610%", "900 人", "较前 7 天均值"} <= set(texts)
     accents = overview_page.ACCENTS["day"]
     assert [(colour, options.get("base")) for colour, options in lines] == [
-        (accents["up"], 332), (accents["up"], 121_180), (accents["down"], 626), (accents["up"], None)]
+        (accents["up"], 332), (accents["down"], 626), (accents["up"], None)]
     # With no week average on the board, its note names the figure's source instead.
     drawn.clear()
-    plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": games[3:]}], {}, {"mode": "day"}, "")
-    assert "SteamCharts 24 小时涨幅 ‧ 走势 48h" in [text for text, _xy in drawn]
+    plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": games[2:]}], {}, {"mode": "day"}, "")
+    assert "SteamCharts 24 小时涨幅" in [text for text, _xy in drawn]
 
 
 def test_every_overview_icon_is_a_generated_badge_with_its_provenance():
@@ -180,64 +194,132 @@ def test_every_overview_icon_is_a_generated_badge_with_its_provenance():
     assert overview_page._icon("no-such-icon", 18) is None
 
 
-def test_the_wordmark_skyline_grows_into_the_header_space():
+def test_the_header_holds_a_skyline_of_the_last_48_hours(monkeypatch):
     plugin = _plugin()
-    source = plugin._theme_title_wordmark({"ink": (0, 0, 0), "paper": (255, 255, 255)})
-    lettering, skyline = overview_page._split_wordmark(source)
-    # Every shown pixel lands in one half or the other (both keep the underline where they join).
-    for x in range(0, source.width, 3):
-        for y in range(source.height):
-            if source.getpixel((x, y))[3] > 24:
-                assert lettering.getpixel((x, y))[3] or skyline.getpixel((x, y))[3]
+    drawn = _captured(monkeypatch)
+    skylines = []
+    draw_skyline = overview_page.draw_skyline
+    monkeypatch.setattr(overview_page, "draw_skyline", lambda draw, box, *args: skylines.append(box) or draw_skyline(draw, box, *args))
+    now = datetime(2026, 12, 25, 9, 30, tzinfo=timezone.utc)
+    start = int(now.timestamp()) // 3600 * 3600 - 47 * 3600
+    counts = [30_000_000] * 48
+    counts[10], counts[30] = 40_000_000, 20_000_000
+    hours = [[start + index * 3600, count, count + 100_000, count - 100_000] for index, count in enumerate(counts)]
 
-    image = plugin._render_live_overview((800, 480), [{"games": []}, {"games": []}], {"online": 35_000_000},
-                                         {"mode": "day"}, "")
+    image = plugin._render_live_overview((800, 480), [], {"online": 30_500_000, "day_ago": 30_000_000, "hours": hours,
+                                                          "online_peak": 40_100_000}, {"mode": "day"}, "", now=now)
 
-    def inked(x_range, y_range):
-        return [(x, y) for x in x_range for y in y_range if sum(image.getpixel((x, y))) < 600]
+    assert {"3050万", "Steam 在线 ‧ 较昨日 +1.7%", "近 48 小时在线", "最高 4010万"} <= {text for text, _xy in drawn}
+    (left, top, right, bottom), = skylines
+    accents, tones = overview_page.ACCENTS["day"], overview_skyline.TONES["day"]
 
-    # "STEAM CHARTS" stands about twice its old height on the header rule (its underline and the
-    # rule are one line), and the skyline reaches on to WORDMARK_RIGHT.
-    lettering = inked(range(70, 230), range(2, overview_page.HEADER_H - 3))
-    assert min(y for _x, y in lettering) < 30
-    assert not inked(range(70, 230), range(overview_page.HEADER_H + 3, overview_page.HEADER_H + 6))
-    assert max(x for x, _y in inked(range(236, overview_page.WORDMARK_RIGHT + 1), range(2, 52))) > 350
-    # The users-online badge sits right of the 48-hour line, by the source and refresh time.
-    badge = [x for x, _y in inked(range(380, 700), range(10, 28))
-             if image.getpixel((x, _y))[2] > 150 and image.getpixel((x, _y))[0] < 80]
-    assert badge and min(badge) > 500
+    def building(index):
+        x = round(left + index * (right - left) / 48)
+        column = [y for y in range(top, bottom) if image.getpixel((x, y)) != (255, 255, 255)]
+        return image.getpixel((x, bottom - 2)), min(column)
+
+    # The busiest hour is gold and the tallest, the hour now green; night is dark and day light
+    # (23 December 22:00 and 24 December 12:00).
+    assert building(10) == (accents["gold"], top) and building(47)[0] == accents["up"]
+    assert building(12)[0] == tones["night"] and building(26)[0] == tones["day"]
+    assert building(30)[1] > building(29)[1] > building(10)[1]
+    # Without the hours the page still draws, and says nothing of them.
+    drawn.clear()
+    plugin._render_live_overview((800, 480), [], {}, {"mode": "night"}, "", now=now)
+    assert not any("48 小时" in text for text, _xy in drawn)
 
 
-def test_overview_draws_both_boards_with_totals_and_store_facts(monkeypatch):
+def test_the_most_played_stand_as_bars_on_one_scale(monkeypatch):
     plugin = _plugin()
-    drawn = []
-    original = ImageDraw.ImageDraw.text
-
-    def capture(self, xy, text, *args, **kwargs):
-        drawn.append(str(text))
-        return original(self, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
-    store = {"genres": ["动作", "冒险"], "developer": "Evil Raptor", "price": "$15.99", "discount": 20,
-             "release": "2026 年 10 月 16 日", "recommendations": 1200}
-    trending = {"table_variant": "trending", "games": [
-        {"rank": 1, "name": "遥遥西土", "secondary_name": "Far Far West", "current_players": 5979,
-         "change_24h_fmt": "+320.0%", "spark": [1, 2, 5], "store": store}]}
+    drawn = _captured(monkeypatch)
     top = {"table_variant": "top_games", "games": [
-        {"rank": 1, "name": "Counter-Strike 2", "current_players": 1_146_659, "peak_24h": 1_274_983,
-         "peak_all": 1_818_000, "peak_all_ts": 1_742_000_000_000, "avg_30d": 808_000, "spark": [3, 2, 4],
-         "store": {"genres": ["动作", "免费开玩"], "developer": "Valve"}}]}
-    totals = {"online": 35_630_000, "online_peak": 40_120_000, "spark": [1, 3, 2]}
+        {"rank": 1, "name": "Counter-Strike 2", "current_players": 1_000_000, "peak_24h": 1_250_000,
+         "peak_all": 1_818_000, "store": {"studio": "Valve", "review_percent": 85, "review_label": "特别好评"}},
+        {"rank": 2, "name": "ROB RUN", "current_players": 500_000, "peak_24h": 500_000,
+         "store": {"studio": "Kefir", "review_percent": 49, "release": "2026 年 11 月 4 日"}},
+        {"rank": 3, "name": "Deadlock", "current_players": 100_000, "store": {"studio": "Valve", "release": "即将宣布"}}]}
 
-    image = plugin._render_live_overview((800, 480), [trending, top], totals, {"mode": "night"}, "刷新时间 10/23 10:51")
+    image = plugin._render_live_overview((800, 480), [top], {}, {"mode": "day"}, "刷新时间 12/25 10:51")
 
-    assert image.size == (800, 480) and image.getpixel((5, 5)) == (0, 0, 0)
-    assert {"3563万", "5,979 在线", "+320%", "1,146,659", "Valve · 动作 / 免费开玩"} <= set(drawn)
-    # Each peak names its span: the header's 48 hours, a row's last 24, and the all-time record.
-    assert {"48h 峰值 4012万", "24h 峰值 1,274,983", "历史 181.8万", "走势 30 天"} <= set(drawn)
-    # Steam's own discount block, then the price (its dollar sign drawn apart in green); the
-    # record and the month's average.
-    assert {"-20%", "$", "15.99", "月均 80.8万"} <= set(drawn)
+    texts = {text for text, _xy in drawn}
+    assert {"1,000,000", "500,000", "历史最高 181.8万", "特别好评 ", "85%", "49%"} <= texts
+    # A game SteamCharts does not follow has no record; its first day stands there.
+    assert {"2026/11/04 上线", "尚未发售"} <= texts
+    left, right = overview_page.COVER[0] + overview_page.TEXT_GAP, overview_page.PLAYED_RIGHT
+    blue = overview_page.ACCENTS["day"]["blue"]
+
+    def ends(row):
+        y = overview_page.ROWS_TOP + row * overview_page.ROW_H + 28
+        solid = [x for x in range(left, right + 1) if image.getpixel((x, y)) == blue]
+        shown = [x for x in range(left, right + 1) if image.getpixel((x, y)) != (255, 255, 255)]
+        return max(solid) - left, max(shown) - left
+
+    width = right - left
+    assert abs(ends(0)[0] - width * 0.8) <= 1 and ends(0)[1] == width
+    assert ends(1)[0] == ends(1)[1] and abs(ends(1)[0] - width * 0.4) <= 1
+
+
+def test_both_boards_stand_on_one_grid_with_the_best_sellers_under_the_movers(monkeypatch):
+    plugin = _plugin()
+    drawn = _captured(monkeypatch)
+
+    def art(red):
+        return _uri(Image.new("RGB", (460, 215), (red, 20, 90)))
+
+    played = [{"rank": rank, "name": f"Played {rank}", "current_players": 100, "image": art(rank * 10)} for rank in range(1, 8)]
+    movers = [{"rank": rank, "name": f"Mover {rank}", "current_players": 100, "image": art(100 + rank * 10)}
+              for rank in range(1, 6)]
+    sellers = [{"rank": rank, "name": f"Seller {rank}", "image": art(180 + rank * 10)} for rank in range(1, 7)]
+    page = plugin._render_live_overview((800, 480), [
+        {"table_variant": "trending", "games": movers},
+        {"table_variant": "top_games", "games": played, "sellers": sellers}], {}, {"mode": "day"}, "")
+
+    def middle(left, row):
+        return page.getpixel((left + 60, overview_page.ROWS_TOP + row * overview_page.ROW_H + 29))[0]
+
+    # The art stands at the left end of its row on both boards, the last row ending the page.
+    assert [middle(0, row) for row in range(7)] == [rank * 10 for rank in range(1, 8)]
+    assert [middle(overview_page.MOVERS_LEFT, row) for row in range(5)] == [100 + rank * 10 for rank in range(1, 6)]
+    assert overview_page.ROWS_TOP + 7 * overview_page.ROW_H == 480
+    assert [page.getpixel((x, y))[0] for y in (405, 478) for x in (530, 640, 799)] == [190, 200, 210, 220, 230, 240]
+    assert "在线人数 TOP 7" in {text for text, _xy in drawn} and "本周热销 TOP 6" in {text for text, _xy in drawn}
+    # A seller without its art is left out, and with none the title is too.
+    drawn.clear()
+    plugin._render_live_overview((800, 480), [{"table_variant": "top_games", "games": [], "sellers": [{"rank": 1, "image": ""}]}],
+                                 {}, {"mode": "day"}, "")
+    assert not any("本周热销" in text for text, _xy in drawn)
+
+
+def test_steams_own_chart_decides_the_most_played_and_steamcharts_adds_their_history(monkeypatch):
+    plugin = _plugin()
+    played = [{"appid": "730", "players": 1_100_000, "peak": 1_280_000}, {"appid": "4262460", "players": 317_000, "peak": 0}]
+    monkeypatch.setattr(plugin, "_most_played", lambda: played)
+    monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [] if "trending" in source else 1 / 0)
+    monkeypatch.setattr(plugin, "_fetch_chart_data_batch", lambda ids, **options: {
+        730: {"peak_all": 1_818_368, "current_players": 5, "peak_24h": 6}, 4262460: {}})
+    monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
+    monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
+
+    board = plugin._fetch_combined_chart_groups(5, show_images=False)[1]
+
+    assert [(game["app_id"], game["current_players"], game["peak_24h"], game.get("peak_all")) for game in board["games"]] == [
+        (730, 1_100_000, 1_280_000, 1_818_368), (4262460, 317_000, None, None)]
+    assert board["sellers"] == []
+
+
+def test_steams_charts_are_read_in_order_and_an_empty_one_is_an_error():
+    def client(response):
+        return type("C", (), {"request_json": lambda self, *a, **k: type("R", (), {"data": {"response": response}})()})()
+
+    ranks = [{"appid": 570, "concurrent_in_game": 5, "peak_in_game": 9}, {"appid": 730, "concurrent_in_game": 8},
+             {"appid": "x", "concurrent_in_game": 7}, None]
+    assert store_data.most_played(client({"ranks": ranks})) == [
+        {"appid": "730", "players": 8, "peak": 0}, {"appid": "570", "players": 5, "peak": 9}]
+    sellers = [{"rank": 1, "appid": 730, "item": {"name": "CS2"}}, {"rank": 2, "appid": 1}, "x"]
+    assert store_data.weekly_sellers(client({"ranks": sellers})) == [{"appid": "730", "rank": 1, "name": "CS2"}]
+    for read in (store_data.most_played, store_data.weekly_sellers):
+        with pytest.raises(ValueError):
+            read(client({}))
 
 
 def test_a_top_games_daily_line_ends_on_the_past_day_not_the_new_utc_day():
@@ -267,6 +349,13 @@ def test_rows_show_their_move_since_the_board_last_changed(tmp_path, monkeypatch
     plugin._mark_rank_moves(second)
     assert [game.get("rank_move") for game in second[0]["games"]] == [2, -1, "new"]
 
+    # A board that has grown holds games it had no room for before: they are not new to it.
+    grown = [{"key": "grown", "games": [{"app_id": 1, "rank": 1}]}]
+    plugin._mark_rank_moves(grown)
+    grown = [{"key": "grown", "games": [{"app_id": 1, "rank": 1}, {"app_id": 2, "rank": 2}]}]
+    plugin._mark_rank_moves(grown)
+    assert "rank_move" not in grown[0]["games"][1]
+
     # The same order again keeps showing how it last changed.
     again = board(30, 10, 40)
     plugin._mark_rank_moves(again)
@@ -293,7 +382,6 @@ def test_the_top_board_ranks_by_the_count_it_shows(monkeypatch):
     monkeypatch.setattr(plugin, "_fetch_games", lambda source, count: [dict(game) for game in games[source]])
     monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
     monkeypatch.setattr(plugin, "_mark_rank_moves", lambda groups: None)
-    monkeypatch.setattr(plugin, "_steam_weekly_ranks", lambda: {})
 
     top = plugin._fetch_combined_chart_groups(5, show_images=False)[1]["games"]
 
@@ -363,88 +451,106 @@ class _Steam:
         return type("R", (), {"data": buffer.getvalue()})()
 
 
-def test_rows_get_their_studios_logos_a_few_new_ones_a_refresh_and_kept(tmp_path, monkeypatch):
+def _studio_games(*app_ids):
+    return [{"app_id": app_id, "store": {"studio": f"Studio {app_id}"}} for app_id in app_ids]
+
+
+def _items(clans):
+    return {str(app_id): {"appid": app_id, "basic_info": {"developers": [{"name": "S", "creator_clan_account_id": clan}]}}
+            for app_id, clan in clans.items()}
+
+
+def test_a_studios_official_logo_comes_first_and_its_steam_avatar_stands_in(tmp_path, monkeypatch):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
+    asked = []
+    logos = {"Studio 730": Image.new("RGBA", (120, 30), (244, 80, 77, 255))}
+    monkeypatch.setattr(store_data, "official_logo", lambda client, name: asked.append(name) or logos.get(name))
     avatar = "https://avatars.fastly.steamstatic.com/" + "a" * 40 + "_full.jpg"
-    steam = _Steam({730: 4, 570: 4, 578080: 7, 1: 9, 2: 0}, {"4": avatar, "7": avatar, "9": ""})
+    steam = _Steam({}, {"4": avatar, "7": avatar, "9": ""})
     monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client", lambda: steam)
-    plugin = _plugin()
+    plugin, items = _plugin(), _items({730: 4, 578080: 7, 1: 9})
 
-    def games():
-        return [{"app_id": app_id, "store": {"developer": "Studio"}} for app_id in (730, 570, 578080, 1, 2)]
-
-    first = games()
-    plugin._attach_studio_logos(first)
-    # One batch for the clans; Valve's logo once for both its games, then PUBG's (two new a refresh).
-    assert steam.asked == ["items", "clan 4", "avatar", "clan 7", "avatar"]
-    assert [bool(game["store"].get("studio_logo")) for game in first] == [True, True, True, False, False]
-
-    second = games()
-    plugin._attach_studio_logos(second)
-    # The next refresh asks only for the studio still unknown (one without an avatar), then keeps all.
-    assert steam.asked[5:] == ["clan 9"]
-    assert second[0]["store"]["studio_logo"].startswith("data:image/png;base64,")
-    plugin._attach_studio_logos(games())
-    assert len(steam.asked) == 6
-    # A lookup that found nothing (no creator page, no avatar) is asked again after a day, in case
-    # Steam only answered a busy page; what was found is kept its week and month.
-    clock = time.time()
-    monkeypatch.setattr("plugins.steam_charts.steam_charts.time.time", lambda: clock + 25 * 3600)
-    steam.avatars["9"] = avatar
-    later = games()
-    plugin._attach_studio_logos(later)
-    assert steam.asked[6:] == ["items", "clan 9", "avatar"]
-    assert [bool(game["store"].get("studio_logo")) for game in later] == [True, True, True, True, False]
+    first = _studio_games(730, 578080, 1)
+    plugin._attach_studio_logos(first, items)
+    # The studio with an official logo needs no avatar.
+    assert asked == ["Studio 730", "Studio 578080", "Studio 1"] and steam.asked == ["clan 7", "avatar", "clan 9"]
+    assert first[0]["store"]["studio_wordmark"].startswith("data:image/png;base64,")
+    assert "studio_logo" not in first[0]["store"] and first[1]["store"]["studio_logo"]
+    assert not {"studio_logo", "studio_wordmark"} & set(first[2]["store"])
+    # All of it is kept, the lookups that found nothing too, and the clans when the store is silent.
+    second = _studio_games(730, 578080, 1)
+    plugin._attach_studio_logos(second, {})
+    assert len(asked) == 3 and len(steam.asked) == 3 and second == first
 
 
-def test_a_refused_studio_page_stops_the_lookups_until_the_next_refresh(tmp_path, monkeypatch):
+def test_a_failed_logo_lookup_stops_the_new_ones_until_the_next_refresh(tmp_path, monkeypatch):
     monkeypatch.setenv("INKYPI_CACHE_DIR", str(tmp_path))
-    steam = _Steam({730: 4, 578080: 7}, {"7": "https://avatars.steamstatic.com/" + "b" * 40 + "_full.jpg"}, refuse={"4"})
+    asked = []
+
+    def refuse(client, name):
+        asked.append(name)
+        raise RuntimeError("429")
+
+    monkeypatch.setattr(store_data, "official_logo", refuse)
+    steam = _Steam({}, {"7": ""}, refuse={"4"})
     monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client", lambda: steam)
-    games = [{"app_id": app_id, "store": {"developer": "Studio"}} for app_id in (730, 578080)]
+    plugin, games = _plugin(), _studio_games(730, 578080)
+    plugin._attach_studio_logos(games, _items({730: 4, 578080: 7}))
+    assert asked == ["Studio 730"] and steam.asked == ["clan 4"]
+    plugin._attach_studio_logos(games, _items({730: 4, 578080: 7}))
+    assert len(asked) == 2
 
-    _plugin()._attach_studio_logos(games)
 
-    assert steam.asked == ["items", "clan 4"]
-    assert not any(game["store"].get("studio_logo") for game in games)
+def test_the_official_logo_is_the_wordmark_of_the_game_studio_of_that_name():
+    asked = []
+
+    class Client:
+        def request_json(self, method, url, params, **kwargs):
+            asked.append(params.get("property") or params["action"])
+            if params["action"] == "wbsearchentities":
+                data = {"search": [{"id": "Q193559", "label": "Valve Corporation", "description": "American video game company"}]}
+            else:
+                data = {"claims": {"P154": [{"rank": "normal", "mainsnak": {"datavalue": {"value": "Valve logo.svg"}}}]}}
+            return type("R", (), {"data": data})()
+
+        def request_bytes(self, method, url, **kwargs):
+            asked.append(url.rsplit("/", 1)[1])
+            buffer = BytesIO()
+            logo = Image.new("RGBA", (250, 70), (0, 0, 0, 0))
+            logo.paste((244, 80, 77, 255), (0, 0, 250, 64))
+            logo.save(buffer, format="PNG")
+            return type("R", (), {"data": buffer.getvalue()})()
+
+    assert store_data.official_logo(Client(), "Valve").size == (250, 64)
+    assert asked == ["wbsearchentities", "P154", "250px-Valve_logo.svg.png"]
+    assert store_data.official_logo(Client(), "Another Studio") is None
 
 
-def test_a_rows_studio_logo_stands_for_the_studio_in_place_of_its_name(monkeypatch):
-    import base64
-    from io import BytesIO
-
-    from PIL import Image
-
-    buffer = BytesIO()
-    Image.new("RGB", (48, 48), (200, 30, 30)).save(buffer, format="PNG")
-    logo = "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode("ascii")
+def test_a_row_shows_the_official_logo_alone_an_emblem_with_the_name_and_no_photo(monkeypatch):
     plugin = _plugin()
-    drawn = []
-    original = ImageDraw.ImageDraw.text
+    drawn = _captured(monkeypatch)
 
-    def capture(self, xy, text, *args, **kwargs):
-        drawn.append((str(text), xy))
-        return original(self, xy, text, *args, **kwargs)
+    def page(**store):
+        drawn.clear()
+        game = {"rank": 1, "name": "Game", "current_players": 5, "store": {"studio": "Grinding Gear Games", **store}}
+        image = plugin._render_live_overview((800, 480), [{"table_variant": "top_games", "games": [game]}], {},
+                                             {"mode": "day"}, "")
+        left = overview_page.COVER[0] + overview_page.TEXT_GAP
+        mark = image.crop((left, overview_page.ROWS_TOP + 38, left + 30, overview_page.ROWS_TOP + 57))
+        return mark, next((xy[0] for text, xy in drawn if text == "Grinding Gear Games"), None), left
 
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
-    game = {"rank": 1, "name": "影之刃零", "secondary_name": "Phantom Blade Zero", "current_players": 321_591,
-            "peak_24h": 775_647, "spark": [1, 2, 3],
-            "store": {"genres": ["动作"], "developer": "S-GAME", "studio_logo": logo}}
-    image = plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": []},
-                                                      {"table_variant": "top_games", "games": [game]}], {}, {"mode": "day"}, "")
-
-    text, (x, y) = next(item for item in drawn if item[0].startswith("Phantom"))
-    # The logo in place of the studio's name, then the English name (the line is cut to the row).
-    assert not any("S-GAME" in item[0] for item in drawn)
-    # The logo stands just before it, on the same line.
-    assert image.getpixel((round(x) - overview_page.STUDIO_MARK // 2 - 4, round(y) + 6)) == (200, 30, 30)
-    # Without a logo the studio is named as before.
-    drawn.clear()
-    game["store"].pop("studio_logo")
-    game["secondary_name"] = ""
-    plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": []},
-                                              {"table_variant": "top_games", "games": [game]}], {}, {"mode": "day"}, "")
-    assert any("S-GAME" in item[0] for item in drawn)
+    red = (200, 30, 30)
+    mark, name_x, _left = page(studio_wordmark=_uri(Image.new("RGBA", (120, 40), (*red, 255))))
+    assert name_x is None and red in set(mark.get_flattened_data())
+    # A white emblem on black is redrawn in the page's ink, before the name.
+    avatar = Image.new("RGB", (96, 96), (0, 0, 0))
+    ImageDraw.Draw(avatar).rectangle((20, 20, 76, 76), fill=(255, 255, 255))
+    mark, name_x, left = page(studio_logo=_uri(avatar))
+    assert name_x > left + 10 and (0, 0, 0) in set(mark.crop((0, 0, 12, 19)).get_flattened_data())
+    # A photo says nothing about a studio at this size: the name stands alone.
+    photo = Image.linear_gradient("L").resize((96, 96)).convert("RGB")
+    ImageDraw.Draw(photo).rectangle((0, 0, 40, 40), fill=red)
+    assert page(studio_logo=_uri(photo))[1] == left
 
 
 def test_a_studio_mark_that_melts_into_the_page_takes_its_ink_and_one_that_reads_keeps_its_colours():
@@ -452,136 +558,30 @@ def test_a_studio_mark_that_melts_into_the_page_takes_its_ink_and_one_that_reads
 
     paper, ink = (255, 255, 255), (20, 20, 20)
     white = Image.new("RGBA", (10, 5), (255, 255, 255, 255))
-    assert overview_page._on_page(white, paper, ink).getpixel((1, 1))[:3] == ink
+    assert overview_page._on_page(white, paper, ink, 1.7).getpixel((1, 1))[:3] == ink
     red = Image.new("RGBA", (10, 5), (244, 80, 77, 255))
-    assert overview_page._on_page(red, paper, ink).getpixel((1, 1))[:3] == (244, 80, 77)
+    assert overview_page._on_page(red, paper, ink, 1.7).getpixel((1, 1))[:3] == (244, 80, 77)
     # By night a dark mark turns to the page's light ink; its bright parts keep their colour.
     mark = Image.new("RGBA", (10, 5), (30, 40, 60, 255))
     mark.putpixel((9, 4), (230, 120, 20, 255))
-    night = overview_page._on_page(mark, (0, 0, 0), (240, 240, 240))
+    night = overview_page._on_page(mark, (0, 0, 0), (240, 240, 240), 3.0)
     assert night.getpixel((1, 1))[:3] == (240, 240, 240) and night.getpixel((9, 4))[:3] == (230, 120, 20)
 
 
-def test_steams_weekly_chart_moves_the_most_played_board_and_fills_a_missing_peak(monkeypatch):
-    payload = {"response": {"rollup_date": 1793491200, "ranks": [
-        {"rank": 1, "appid": 730, "last_week_rank": 1, "peak_in_game": 1_288_020},
-        {"rank": 5, "appid": 4115450, "last_week_rank": -1, "peak_in_game": 833_921},
-        {"rank": 9, "appid": 1091500, "last_week_rank": 7, "peak_in_game": 168_742},
-        {"rank": "x", "appid": 1, "last_week_rank": 1}]}}
-    requests = []
-
-    class Client:
-        def request_json(self, method, url, **kwargs):
-            requests.append((url, kwargs))
-            return type("R", (), {"data": payload})()
-
-    monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client", lambda: Client())
-    SteamCharts._steam_weekly_ranks_cached.cache_clear()
+def test_the_art_wears_its_rank_and_one_tag_and_a_blank_one_the_games_name(monkeypatch):
     plugin = _plugin()
-    groups = [{"key": "trending", "table_variant": "trending", "games": [{"app_id": 1091500, "rank_move": 2}]},
-              {"key": "player_count", "table_variant": "top_games", "games": [
-                  {"app_id": 730, "rank_move": 3, "peak_24h": 1_300_000},
-                  {"app_id": 4115450, "peak_24h": None},
-                  {"app_id": 1091500},
-                  {"app_id": 999, "rank_move": -1}]}]
+    drawn = _captured(monkeypatch)
+    movers = {"table_variant": "trending", "games": [
+        {"rank": 1, "name": "Leaf it Alone", "current_players": 5002, "change_24h_fmt": "+164%", "rank_move": "new",
+         "store": {"studio": "Eternity", "price": "$1.99", "discount": 90}},
+        {"rank": 2, "name": "Up", "current_players": 800, "change_24h_fmt": "+90%", "rank_move": 3,
+         "store": {"price": "免费"}}]}
 
-    plugin._mark_weekly_moves(groups)
-    plugin._mark_weekly_moves(groups)
+    plugin._render_live_overview((800, 480), [movers], {}, {"mode": "day"}, "")
 
-    cs2, new, cyberpunk, unlisted = groups[1]["games"]
-    assert (cs2["rank_move"], cs2["steam_rank"], cs2["peak_24h"]) == (0, 1, 1_300_000)
-    assert (new["rank_move"], new["peak_24h"]) == ("new", 833_921)
-    assert cyberpunk["rank_move"] == -2 and cyberpunk["rank_move_weekly"] is True
-    # A game off Steam's top 100 keeps the board's own move; the trending board is untouched.
-    assert unlisted == {"app_id": 999, "rank_move": -1}
-    assert groups[0]["games"] == [{"app_id": 1091500, "rank_move": 2}]
-    # One small request an hour, with a byte limit.
-    assert len(requests) == 1 and requests[0][1]["max_bytes"] == 128 * 1024
-    SteamCharts._steam_weekly_ranks_cached.cache_clear()
-
-
-def test_a_failed_weekly_chart_leaves_the_boards_own_moves(monkeypatch):
-    class Client:
-        def request_json(self, *args, **kwargs):
-            raise RuntimeError("offline")
-
-    monkeypatch.setattr("plugins.steam_charts.steam_charts.get_http_client", lambda: Client())
-    SteamCharts._steam_weekly_ranks_cached.cache_clear()
-    groups = [{"key": "player_count", "table_variant": "top_games", "games": [{"app_id": 730, "rank_move": 2}]}]
-    _plugin()._mark_weekly_moves(groups)
-    assert groups[0]["games"] == [{"app_id": 730, "rank_move": 2}]
-    SteamCharts._steam_weekly_ranks_cached.cache_clear()
-
-
-def test_rows_wear_metacritic_on_the_art_a_weekly_move_and_the_achievement_count(monkeypatch):
-    plugin = _plugin()
-    drawn = []
-    original = ImageDraw.ImageDraw.text
-
-    def capture(self, xy, text, *args, **kwargs):
-        drawn.append(str(text))
-        return original(self, xy, text, *args, **kwargs)
-
-    monkeypatch.setattr(ImageDraw.ImageDraw, "text", capture)
-    trending = {"table_variant": "trending", "games": [
-        {"rank": 1, "name": "Leaf it Alone", "current_players": 5002, "change_24h_fmt": "+164%", "spark": [1, 2, 5],
-         "rank_move": "new",
-         "store": {"developer": "Eternity", "price": "$1.99", "discount": 90, "achievements": 54, "metacritic": 81,
-                   "recommendations": 1955}},
-        {"rank": 2, "name": "Free", "current_players": 800, "change_24h_fmt": "+90%", "spark": [1, 2, 5],
-         "store": {"price": "免费", "achievements": 77, "recommendations": 19_700}}]}
-    top = {"table_variant": "top_games", "games": [
-        {"rank": 1, "name": "Dota 2", "current_players": 423_683, "peak_24h": 697_106, "spark": [3, 2, 4],
-         "rank_move": -12, "rank_move_weekly": True, "steam_rank": 59,
-         "store": {"developer": "Valve", "metacritic": 90}},
-        {"rank": 2, "name": "Fresh", "current_players": 300_000, "peak_24h": 310_000, "spark": [3, 2, 4],
-         "rank_move": "new", "rank_move_weekly": True, "steam_rank": 5, "store": {}},
-        {"rank": 3, "name": "Steady", "current_players": 200_000, "peak_24h": 210_000, "spark": [3, 2, 4],
-         "rank_move": 0, "rank_move_weekly": True, "steam_rank": 3, "store": {"achievements": 12}}]}
-
-    image = plugin._render_live_overview((800, 480), [trending, top], {}, {"mode": "day"}, "")
-
-    # A move on Steam's chart names that chart and the place there; an unmoved game has no chip.
-    assert {"MC 81", "MC 90", "日活第59", "12", "日活榜", "新进", "走势 30 天 ‧ 角标：Steam 日活榜较上周"} <= set(drawn)
-    assert "日活第3" not in drawn and "周" not in drawn
-    # New to this board is said in the board's own words, apart from a new release's tag.
-    assert "新上榜" in drawn and "NEW" not in drawn
-    # Behind the large price a tight row keeps the review count's figure by its thumb; an
-    # achievement count shows only with its word (a bare figure by a star reads as a rating).
-    assert "1,955" in drawn and "54" not in drawn and "54 成就" not in drawn
-    assert {"2.0万 评测", "12 成就"} <= set(drawn) and "77" not in drawn and "77 成就" not in drawn
-    # The score sits on the art's top right corner in Metacritic's green.
-    colours = {image.getpixel((x, y)) for x in range(90, 128) for y in range(97, 108)}
-    assert overview_page.ACCENTS["day"]["up"] in colours
-
-
-def test_each_board_has_quiet_doodles_in_its_own_colour_under_its_rows(monkeypatch):
-    plugin = _plugin()
-    game = {"rank": 1, "name": "Dota 2", "current_players": 625_995, "peak_24h": 729_567, "spark": [1, 2, 3],
-            "store": {"genres": ["动作"], "developer": "Valve"}}
-    groups = [{"table_variant": "trending", "games": [dict(game, change_24h=120.0)]},
-              {"table_variant": "top_games", "games": [game]}]
-    laid = []
-    paint = overview_page.paint_doodles
-    monkeypatch.setattr(overview_page, "paint_doodles",
-                        lambda image, box, pattern, tint, **options: laid.append((box, Path(pattern).name, tint)) or paint(
-                            image, box, pattern, tint, **options))
-    image = plugin._render_live_overview((800, 480), groups, {}, {"mode": "day"}, "")
-    monkeypatch.setattr(overview_page, "paint_doodles", lambda *args, **kwargs: False)
-    plain = plugin._render_live_overview((800, 480), groups, {}, {"mode": "day"}, "")
-
-    accents = overview_page.ACCENTS["day"]
-    assert [(name, tint) for _box, name, tint in laid] == [("trending.png", accents["up"]), ("players.png", accents["blue"])]
-    assert all(overview_page.BOARD_DOODLES[key].is_file() for key in (True, False))
-    # Under the rows only (the header and the boards' titles are as they were), and quiet: in the
-    # empty rows no doodle pixel is far from the paper.
-    assert image.crop((0, 0, 800, laid[0][0][1])).tobytes() == plain.crop((0, 0, 800, laid[0][0][1])).tobytes()
-    empty = (12, 300, 394, 470)
-    changed = [pixel for pixel, before in zip(image.crop(empty).get_flattened_data(), plain.crop(empty).get_flattened_data())
-               if pixel != before]
-    assert changed and all(min(pixel) >= 190 for pixel in changed)
-    # A board without games has none.
-    laid.clear()
-    monkeypatch.setattr(overview_page, "paint_doodles", lambda *args, **kwargs: laid.append(args) or False)
-    plugin._render_live_overview((800, 480), [{"table_variant": "trending", "games": []}], {}, {"mode": "day"}, "")
-    assert laid == []
+    texts = [text for text, _xy in drawn]
+    # (_captured hears a text of both Chinese and Latin twice: whole, then in its parts.)
+    assert "新上榜" in texts and {"-90%", "$1.99", "免费", "Eternity"} <= set(texts)
+    # Its name stands in its row and on the ground where its art would be; "Up" is on the board already.
+    assert len({xy for text, xy in drawn if text == "Leaf it Alone"}) >= 2
+    assert all(xy[1] < overview_page.ROWS_TOP + overview_page.ROW_H for text, xy in drawn if text == "新上榜")

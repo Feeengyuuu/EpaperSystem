@@ -142,7 +142,7 @@ def test_combined_page_downloads_the_homepage_once(monkeypatch, tmp_path):
     monkeypatch.setattr(module.steamcharts_rate_limiter, "wait", lambda: None)
     monkeypatch.setattr(plugin, "_fetch_chart_data_batch", lambda *args, **kwargs: {})
     monkeypatch.setattr(plugin, "_apply_store_metadata", lambda games, include_images=True: None)
-    monkeypatch.setattr(plugin, "_steam_weekly_ranks", lambda: {})
+    monkeypatch.setattr(plugin, "_studio_wordmark", lambda name, state, budget: ("", budget))
 
     groups = plugin._fetch_combined_chart_groups(5, show_images=False)
 
@@ -172,8 +172,8 @@ def test_combined_boards_share_details_and_art_but_keep_each_rows_metrics(monkey
         covers.append(app)
         return f"cover-{app}"
 
-    def clans(rows, state):
-        studios.append(len(rows))
+    def clans(rows, items, state):
+        studios.append(len({row["app_id"] for row in rows}))
         return {str(row["app_id"]): "one-studio" for row in rows}
 
     monkeypatch.setattr(plugin, "_fetch_games", games)
@@ -181,7 +181,7 @@ def test_combined_boards_share_details_and_art_but_keep_each_rows_metrics(monkey
     monkeypatch.setattr(plugin, "_resolve_cover_image", get_cover)
     monkeypatch.setattr(plugin, "_developer_clans", clans)
     monkeypatch.setattr(plugin, "_studio_logo", lambda *args: (studios.append("logo") or "data:sample", 0))
-    monkeypatch.setattr(plugin, "_steam_weekly_ranks", lambda: {})
+    monkeypatch.setattr(plugin, "_studio_wordmark", lambda name, state, budget: ("", budget))
     for _ in range(2):
         lookups.clear()
         covers.clear()

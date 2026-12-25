@@ -240,7 +240,7 @@ def test_generate_image_combined_mode_renders_two_top_five_live_groups(tmp_path,
     assert result.size == (800, 480)
     assert calls["sources"] == [
         ("steamcharts_trending", 5),
-        ("steamcharts_top_games", 5),
+        ("steamcharts_top_games", 7),
     ]
     assert calls["metadata_batches"] == [([730, 570], False)]
 
@@ -1053,7 +1053,7 @@ def test_a_store_refresh_in_tests_asks_steam_nothing_and_leaves_the_checkout_alo
     kept = plugin.cache_dir(leaf="media")
     assert beside_the_code != kept and beside_the_code not in kept.parents
     assert listing() == before
-    assert "Steam studio logos unavailable: RuntimeError" in caplog.text
+    assert "Steam store items unavailable: RuntimeError" in caplog.text
     assert "studio_logo" not in games[0]["store"]
 
 def test_header_bar_asset_is_exact_transparent_slot():

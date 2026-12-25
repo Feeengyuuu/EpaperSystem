@@ -1,5 +1,6 @@
 """Cover recovery at the metadata-to-render boundary, including cached misses."""
 import sys
+import json
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -87,7 +88,7 @@ def test_store_metadata_failure_is_retried_on_next_refresh(monkeypatch, first):
     class Client:
         def request_json(self, *args, **kwargs):
             calls.append(1)
-            if len(calls) == 1 or (first == "unsuccessful" and len(calls) == 2):
+            if len(calls) == 1 or (first == "unsuccessful" and len(calls) <= 3):
                 if first == "transport":
                     raise RuntimeError("connection reset")
                 if first == "wrong_id":
@@ -101,7 +102,7 @@ def test_store_metadata_failure_is_retried_on_next_refresh(monkeypatch, first):
     assert SteamCharts._fetch_store_appdetails(1867240, "english") == {}
     assert SteamCharts._fetch_store_appdetails(1867240, "english")["name"] == "WARDOGS"
     assert SteamCharts._fetch_store_appdetails(1867240, "english")["name"] == "WARDOGS"
-    assert len(calls) == (3 if first == "unsuccessful" else 2)
+    assert len(calls) == (4 if first == "unsuccessful" else 2)
 
 
 @pytest.mark.parametrize("failure", ["absent", "transport", "page_timeout", "cdn_available", "cdn_recovered"])
@@ -110,10 +111,12 @@ def test_only_confirmed_missing_listing_and_cover_use_a_short_negative_cache(mon
     calls = []
     plugin = SteamCharts({"id": "steam_charts"})
     monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(plugin, "_attach_studio_logos", lambda games: None)
+    monkeypatch.setattr(plugin, "_attach_studio_logos", lambda games, items: None)
 
     class Client:
         def request_json(self, *args, params, **kwargs):
+            if "input_json" in params:
+                return SimpleNamespace(data={"response": {}})  # the store items know nothing of it either
             calls.append((params["l"], params.get("cc")))
             if failure == "transport" and params["l"] == "english" and not now[0]:
                 raise TimeoutError
@@ -172,6 +175,8 @@ def test_region_fallback_supplies_localized_name_cover_and_caches_without_warnin
     class Client:
         def request_json(self, *args, **kwargs):
             params = dict(kwargs["params"])
+            if "input_json" in params:
+                return SimpleNamespace(data={"response": {}})
             metadata_calls.append(params)
             assert params["appids"] == "2315040"
             if "cc" not in params:
@@ -191,7 +196,7 @@ def test_region_fallback_supplies_localized_name_cover_and_caches_without_warnin
     plugin = SteamCharts({"id": "steam_charts"})
     monkeypatch.setattr(plugin, "cache_dir", lambda **kwargs: tmp_path)
     # The studio logos ask Steam's other services; their own tests cover them.
-    monkeypatch.setattr(plugin, "_attach_studio_logos", lambda games: None)
+    monkeypatch.setattr(plugin, "_attach_studio_logos", lambda games, items: None)
     for _ in range(2):
         games = [{"app_id": 2315040, "name": "Torchlight: Infinite"}]
         plugin._apply_store_metadata(games)
@@ -393,3 +398,49 @@ def test_a_game_hidden_from_this_country_still_shows_its_cdn_header(monkeypatch)
     plugin._apply_store_metadata(games)
 
     assert games[0]["image"] == "data:image/png;base64,header" and tried == [header]
+
+
+def test_a_game_sold_only_in_japan_gets_its_details_cover_and_review_from_there(monkeypatch):
+    """ウマ娘 プリティーダービー (3564400): every store but Japan's rejects it, and its art has no
+    address without a hash, so its row stood blank."""
+    asked = []
+    art = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/3564400/hash/"
+
+    class Client:
+        def request_json(self, method, url, params, **kwargs):
+            if "input_json" in params:
+                country = json.loads(params["input_json"])["context"]["country_code"]
+                asked.append(country)
+                item = {"appid": 3564400, "success": 15, "visible": False, "name": "ウマ娘"}
+                if country == "JP":
+                    item = {"appid": 3564400, "success": 1, "visible": True, "name": "ウマ娘",
+                            "reviews": {"summary_filtered": {"review_count": 906, "percent_positive": 85,
+                                                             "review_score_label": "特别好评"}},
+                            "basic_info": {"developers": [{"name": "Cygames, Inc.", "creator_clan_account_id": 43153491}]},
+                            "assets": {"asset_url_format": "steam/apps/3564400/${FILENAME}?t=1",
+                                       "header": "hash/header.jpg"}}
+                return SimpleNamespace(data={"response": {"store_items": [item]}})
+            asked.append(params.get("cc"))
+            entry = {"success": params.get("cc") == "jp", "data": {
+                "steam_appid": 3564400, "name": "ウマ娘 プリティーダービー", "header_image": art + "header.jpg",
+                "price_overview": {"currency": "JPY", "final_formatted": "¥ 4,840"}}}
+            return SimpleNamespace(data={"3564400": entry})
+
+    monkeypatch.setattr(module, "get_http_client", Client)
+    plugin = SteamCharts({"id": "steam_charts"})
+    monkeypatch.setattr(plugin, "_image_url_to_data_uri", lambda url: url)
+    monkeypatch.setattr(plugin, "_attach_studio_logos", lambda games, items: None)
+    games = [{"app_id": 3564400, "name": "x"}]
+
+    plugin._apply_store_metadata(games)
+
+    assert asked == ["US", "JP", None, "cn", "jp", None, "cn", "jp"]
+    assert games[0]["name"] == "ウマ娘 プリティーダービー" and games[0]["image"] == art + "header.jpg"
+    # The store item alone gives the art too, when the details do not answer.
+    monkeypatch.setattr(plugin, "_resolve_cover_image", lambda *args: "")
+    plugin._apply_store_metadata(games)
+    assert games[0]["image"] == art + "header.jpg?t=1"
+    store = games[0]["store"]
+    assert (store["studio"], store["review_percent"], store["review_label"]) == ("Cygames, Inc.", 85, "特别好评")
+    # Yen and yuan share a sign, so the price says which it is.
+    assert store["price"] == "JP¥ 4,840"

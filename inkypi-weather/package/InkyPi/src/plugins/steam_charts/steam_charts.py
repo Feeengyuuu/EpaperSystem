@@ -3,6 +3,7 @@ import hashlib
 from plugins.base_plugin import steam_studios
 from plugins.base_plugin.base_plugin import BasePlugin
 from plugins.context_cache import write_context
+from plugins.steam_charts import store_data
 from plugins.steam_charts.overview_page import LiveOverviewMixin
 from runtime.refresh_contracts import TaskCancelled
 from utils.app_utils import (
@@ -79,26 +80,24 @@ STEAMCHARTS_HOME_URL = "https://steamcharts.com"
 STEAMCHARTS_CHART_URL = "https://steamcharts.com/app/{appid}/chart-data.json"
 STEAM_STORE_APPDETAILS = "https://store.steampowered.com/api/appdetails"
 STEAM_USER_STATS_URL = "https://store.steampowered.com/stats/userdata.json"
-# Steam's own most-played chart (keyless, about 7 KB): each of its top 100 apps' rank, last
-# week's rank and its day's peak in game. Asked for at most once an hour.
-STEAM_MOST_PLAYED_URL = "https://api.steampowered.com/ISteamChartsService/GetMostPlayedGames/v1/"
-STEAM_MOST_PLAYED_TTL = 3600
-STEAM_MOST_PLAYED_BYTES = 128 * 1024
 STEAM_CAPSULE_URL = "https://cdn.akamai.steamstatic.com/steam/apps/{appid}/capsule_sm_120.jpg"
 # A game the store hides from this country (appdetails fails, its page errors) still has its
 # 460x215 header on the image CDN, where newer apps have no small capsule.
 STEAM_HEADER_URL = "https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{appid}/header.jpg"
 STEAM_CAPSULE_TIMEOUT = 15
 STEAM_CAPSULE_CACHE_SIZE = 128
-# Studio logos (the developer's Steam creator clan avatar, plugins.base_plugin.steam_studios): the
-# clans kept a week and each logo a month in the media cache's state file, at most this many new
-# logos a refresh, kept this size; the newest MAX_STUDIOS of each.
+# The store is asked as this device's own country sees it; a game it refuses there is asked for as
+# these countries see it (2315040 is sold in China, 3564400 only in Japan).
+STEAM_OTHER_COUNTRIES = ("cn", "jp")
+# Studio marks: a studio's official logo (Wikidata, store_data.official_logo) or, without one, the
+# avatar of its Steam creator clan (plugins.base_plugin.steam_studios). Each is kept a month in the
+# media cache's state file, at most this many new ones of each a refresh; the newest MAX_STUDIOS.
 STUDIO_STATE_FILE = "studios.json"
-STUDIO_CLAN_TTL, STUDIO_LOGO_TTL = 7 * 24 * 3600, 30 * 24 * 3600
+STUDIO_LOGO_TTL = 30 * 24 * 3600
 # A lookup that found no creator page or no avatar is asked again this soon: Steam answering a
 # busy page once must not leave a studio without its logo for a month.
 STUDIO_EMPTY_TTL = 24 * 3600
-MAX_NEW_STUDIO_LOGOS, MAX_STUDIOS = 2, 200
+MAX_NEW_STUDIO_LOGOS, MAX_NEW_WORDMARKS, MAX_STUDIOS = 2, 3, 200
 STUDIO_LOGO_SIZE = 96
 STUDIO_PAGE_BYTES = 512 * 1024
 STEAM_STORE_TIMEOUT = 20
@@ -211,6 +210,11 @@ COMBINED_CHART_GROUPS = (
 )
 
 MAX_ITEMS = 5
+# The combined page shows the week's best sellers, which change once a week and are asked for four
+# times a day.
+SELLER_ITEMS, SELLERS_TTL = 6, 6 * 3600
+# The most played board has room for more games than the movers' (SteamCharts names five).
+PLAYED_ITEMS = 7
 
 
 class _RateLimiter:
@@ -232,7 +236,7 @@ class _MissingStoreCover(ValueError):
     """Steam returned the page without any verified cover for the requested app."""
 
 
-# An explicit rejection in both regions is distinct from a transient empty result.
+# An explicit rejection in every region is distinct from a transient empty result.
 _STORE_REJECTED = {}
 # Language None denotes an app with neither localized listing nor usable cover.
 _STORE_DETAILS = {}
@@ -279,7 +283,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             # The live overview is drawn natively: Steam-wide totals, store facts and peaks
             # need more room than the HTML table had, and it spares the Pi a browser.
             return self._render_live_overview(dimensions, chart_groups, self._steam_totals(), theme_context,
-                                              updated_at_text)
+                                              updated_at_text, now=self._device_local_datetime(device_config))
         else:
             games = self._fetch_games(mode_config["source"], items_count)
             self._apply_store_metadata(games, include_images=show_images)
@@ -351,7 +355,12 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         groups = []
         shared_homepage = _SHARED_HOMEPAGE.set([])
         try:
-            fetched = [self._fetch_games(group_config["source"], items_count)
+            # Steam's own chart decides the most played: SteamCharts lacks some games altogether.
+            played = self._most_played()
+            fetched = [self._official_top_games(played[:PLAYED_ITEMS])
+                       if played and group_config["table_variant"] == "top_games"
+                       else self._fetch_games(group_config["source"], PLAYED_ITEMS if group_config["table_variant"] == "top_games"
+                                             else items_count)
                        for group_config in COMBINED_CHART_GROUPS]
         finally:
             _SHARED_HOMEPAGE.reset(shared_homepage)
@@ -375,61 +384,75 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 "subtitle": group_config["subtitle"],
                 "source": group_config["source"],
                 "table_variant": group_config["table_variant"],
-                "games": self._prepare_compact_games(group_config["table_variant"], games),
+                "games": self._prepare_compact_games(group_config["table_variant"], games, len(games)),
             })
         SteamCharts._align_compact_metric_font_scales(groups)
         self._mark_rank_moves(groups)
-        self._mark_weekly_moves(groups)
+        groups[-1]["sellers"] = self._seller_rows(show_images)
         return groups
 
-    def _mark_weekly_moves(self, groups):
-        """On the most-played board, a game on Steam's own chart shows its move there since last
-        week (or NEW to it) instead of the board's local move, and its day's peak in game stands
-        in for a missing 24-hour peak."""
-        board = next((group for group in groups if group.get("table_variant") == "top_games"), None)
-        if not board or not board.get("games"):
-            return
-        ranks = self._steam_weekly_ranks()
-        for game in board["games"]:
-            entry = ranks.get(str(game.get("app_id")))
-            if not entry:
-                continue
-            game["steam_rank"] = entry["rank"]
-            game["rank_move"] = "new" if entry["last_week_rank"] <= 0 else entry["last_week_rank"] - entry["rank"]
-            game["rank_move_weekly"] = True
-            peak = game.get("peak_24h")
-            if not (isinstance(peak, (int, float)) and peak > 0) and entry["peak"]:
-                game["peak_24h"] = entry["peak"]
-
     @staticmethod
-    def _steam_weekly_ranks():
-        """{app id: {"rank", "last_week_rank", "peak"}} from Steam's most-played chart; {} on failure."""
+    def _most_played():
+        """Steam's 100 most played games right now; [] when its chart does not answer."""
         try:
-            return SteamCharts._steam_weekly_ranks_cached(int(time.time() // STEAM_MOST_PLAYED_TTL))
+            return store_data.most_played(get_http_client())
         except TaskCancelled:
             raise
         except Exception as error:
-            logger.warning("Steam most-played chart unavailable: %s", type(error).__name__)
-            return {}
+            logger.warning("Steam's most played chart unavailable: %s", type(error).__name__)
+            return []
+
+    def _official_top_games(self, rows):
+        """The most played board's games from Steam's own chart, with SteamCharts' history of each
+        (none for a game SteamCharts does not follow)."""
+        stats = self._fetch_chart_data_batch([int(row["appid"]) for row in rows], sparkline_hours=30 * 24,
+                                             sparkline_style="bars")
+        games = []
+        for rank, row in enumerate(rows, start=1):
+            app_id = int(row["appid"])
+            history = dict(stats.get(app_id) or {})
+            peak = row["peak"] or history.get("peak_24h")
+            games.append({**history, "rank": rank, "app_id": app_id, "name": "",
+                          "image": STEAM_CAPSULE_URL.format(appid=app_id), "current_players": row["players"],
+                          "current_players_fmt": self._format_count(row["players"]), "peak_24h": peak,
+                          "peak_players_fmt": self._format_count(peak) if peak else "--"})
+        return games
 
     @staticmethod
-    @lru_cache(maxsize=2)
-    def _steam_weekly_ranks_cached(epoch):
-        payload = get_http_client().request_json(
-            "GET", STEAM_MOST_PLAYED_URL, timeout=STEAM_STORE_TIMEOUT, max_bytes=STEAM_MOST_PLAYED_BYTES,
-        ).data
-        rows = ((payload or {}).get("response") or {}).get("ranks") if isinstance(payload, dict) else None
-        if not isinstance(rows, list):
-            raise ValueError("Steam most-played chart has no ranks")
-        ranks = {}
-        for row in rows[:100]:
-            if not isinstance(row, dict):
-                continue
-            appid, rank, last, peak = (row.get(key) for key in ("appid", "rank", "last_week_rank", "peak_in_game"))
-            if all(isinstance(value, int) and not isinstance(value, bool) for value in (appid, rank, last)) and rank > 0:
-                ranks[str(appid)] = {"rank": rank, "last_week_rank": last,
-                                     "peak": peak if isinstance(peak, int) and peak > 0 else 0}
-        return ranks
+    def _weekly_sellers():
+        try:
+            return SteamCharts._weekly_sellers_cached(int(time.time() // SELLERS_TTL))
+        except TaskCancelled:
+            raise
+        except Exception as error:
+            logger.warning("Steam's weekly top sellers unavailable: %s", type(error).__name__)
+            return []
+
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _weekly_sellers_cached(epoch):
+        return store_data.weekly_sellers(get_http_client(), SELLER_ITEMS)
+
+    def _seller_rows(self, show_images):
+        """The week's best sellers, each with its small store capsule."""
+        rows = [dict(row) for row in self._weekly_sellers()] if show_images else []
+        items = self._store_items([row["appid"] for row in rows])
+        for row in rows:
+            row["image"] = self._item_art(items.get(row["appid"]), "small_capsule")
+        return rows
+
+    @staticmethod
+    def _store_items(appids):
+        """{app id: store item} (store_data.store_items); {} when the store does not answer."""
+        if not appids:
+            return {}
+        try:
+            return store_data.store_items(get_http_client(), appids)
+        except TaskCancelled:
+            raise
+        except Exception as error:
+            logger.warning("Steam store items unavailable: %s", type(error).__name__)
+            return {}
 
     def _mark_rank_moves(self, groups):
         """Each row's move since its board's previous, different order: places up or down, or new.
@@ -459,7 +482,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             for game in games:
                 app_id = str(game.get("app_id"))
                 if app_id not in previous:
-                    game["rank_move"] = "new"
+                    # A board that has grown since holds games it only had no room for before.
+                    if int(game.get("rank") or 0) <= len(previous):
+                        game["rank_move"] = "new"
                 elif app_id in ranks:
                     game["rank_move"] = int(previous[app_id]) - ranks[app_id]
         if changed:
@@ -486,9 +511,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         return groups
 
     @staticmethod
-    def _prepare_compact_games(table_variant, games):
+    def _prepare_compact_games(table_variant, games, limit=MAX_ITEMS):
         compact_games = []
-        for index, game in enumerate(games[:MAX_ITEMS], start=1):
+        for index, game in enumerate(games[:limit], start=1):
             compact = dict(game)
             compact["rank"] = game.get("rank") or index
             compact["primary_metric"] = SteamCharts._primary_metric(table_variant, game)
@@ -1391,6 +1416,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
 
     def _apply_store_metadata(self, games, include_images=True):
         details, covers = {}, {}
+        items = self._store_items([str(game["app_id"]) for game in games if game.get("app_id") is not None])
         for game in games:
             app_id = game.get("app_id")
             if app_id is None:
@@ -1419,36 +1445,51 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
                 game["secondary_name"] = fallback_name
             else:
                 game["secondary_name"] = ""
-            game["store"] = self._store_facts(primary or secondary)
+            item = items.get(key) or {}
+            game["store"] = {**self._store_facts(primary or secondary), **store_data.item_facts(item)}
 
             if not include_images:
                 continue
 
             if key not in covers:
-                covers[key] = self._resolve_cover_image(app_id, primary, secondary)
+                covers[key] = self._resolve_cover_image(app_id, primary, secondary) or self._item_art(item, "header")
             game["image"] = covers[key]
         if include_images:
-            self._attach_studio_logos(games)
+            self._attach_studio_logos(games, items)
 
-    def _attach_studio_logos(self, games):
-        """Each game's studio logo (store["studio_logo"], a data URI) where its developer's Steam
-        creator clan has an avatar: the clans asked for in one batch a week, each logo kept a month,
-        at most MAX_NEW_STUDIO_LOGOS new ones a refresh (Steam's community pages rate-limit)."""
+    def _item_art(self, item, kind):
+        """One of a store item's pictures as a data URI, or ""."""
+        try:
+            return self._image_url_to_data_uri(store_data.art_url(item, kind))
+        except TaskCancelled:
+            raise
+        except Exception as error:
+            logger.debug("Steam %s failed: %s", kind, error)
+            return ""
+
+    def _attach_studio_logos(self, games, items):
+        """Each game's studio mark: its official logo (store["studio_wordmark"], a data URI) or,
+        for a studio without one, its Steam creator clan's avatar (store["studio_logo"]). Each is
+        kept a month, a few new ones a refresh (Steam's community pages rate-limit)."""
         try:
             state_path = self.cache_dir(leaf="media") / STUDIO_STATE_FILE
             state = self._read_studio_state(state_path)
-            unique = {str(game["app_id"]): game for game in games if game.get("app_id") is not None}
-            clans = self._developer_clans(list(unique.values()), state)
-            budget = MAX_NEW_STUDIO_LOGOS
-            logos = {}
+            clans = self._developer_clans(games, items, state)
+            avatars, wordmarks = MAX_NEW_STUDIO_LOGOS, MAX_NEW_WORDMARKS
+            marks = {}
             for game in games:
-                clan = clans.get(str(game.get("app_id")))
-                if clan and isinstance(game.get("store"), dict):
-                    if clan not in logos:
-                        logos[clan], budget = self._studio_logo(clan, state, budget)
-                    logo = logos[clan]
-                    if logo:
-                        game["store"]["studio_logo"] = logo
+                store = game.get("store")
+                if not isinstance(store, dict):
+                    continue
+                name = str(store.get("studio") or store.get("developer") or "")
+                clan = clans.get(str(game.get("app_id")), "")
+                if (name, clan) not in marks:
+                    wordmark, wordmarks = self._studio_wordmark(name, state, wordmarks)
+                    avatar = ""
+                    if clan and not wordmark:
+                        avatar, avatars = self._studio_logo(clan, state, avatars)
+                    marks[name, clan] = {"studio_wordmark": wordmark, "studio_logo": avatar}
+                store.update({key: mark for key, mark in marks[name, clan].items() if mark})
             atomic_write_json(state_path, state)
         except TaskCancelled:
             raise
@@ -1460,31 +1501,50 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         try:
             state = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return {"clans": {}, "logos": {}}
-        return {key: dict(state.get(key) or {}) for key in ("clans", "logos")} if isinstance(state, dict) else {
-            "clans": {}, "logos": {}}
+            state = {}
+        state = state if isinstance(state, dict) else {}
+        return {key: dict(state.get(key) or {}) for key in ("clans", "logos", "wordmarks")}
 
-    def _developer_clans(self, games, state):
-        """{app id: creator clan} for these games, from GetItems for those not asked within a week."""
-        now = time.time()
-        known = state["clans"]
-        appids = [str(game.get("app_id")) for game in games if str(game.get("app_id") or "").isdecimal()]
-        stale = [appid for appid in appids if now - float((known.get(appid) or {}).get("at") or 0) > (
-            STUDIO_CLAN_TTL if (known.get(appid) or {}).get("clan") else STUDIO_EMPTY_TTL)]
-        if stale:
-            query = {"ids": [{"appid": int(appid)} for appid in stale],
-                     "context": {"language": STEAM_PRIMARY_GAME_LANGUAGE, "country_code": "US"},
-                     "data_request": {"include_basic_info": True}}
-            payload = get_http_client().request_json(
-                "GET", steam_studios.STORE_ITEMS_URL,
-                params={"input_json": json.dumps(query, separators=(",", ":"))}, timeout=STEAM_STORE_TIMEOUT,
-            ).data
-            response = payload.get("response") if isinstance(payload, dict) else None
-            found = steam_studios.developer_clans((response or {}).get("store_items"))
-            for appid in stale:
-                known[appid] = {"clan": found.get(appid, ""), "at": now}
-            state["clans"] = dict(sorted(known.items(), key=lambda pair: float(pair[1].get("at") or 0))[-MAX_STUDIOS:])
-        return {appid: state["clans"][appid]["clan"] for appid in appids if (state["clans"].get(appid) or {}).get("clan")}
+    @staticmethod
+    def _developer_clans(games, items, state):
+        """{app id: creator clan}: as the store items name them now, else as they last did."""
+        known, now = state["clans"], time.time()
+        for appid, clan in steam_studios.developer_clans(items.values()).items():
+            known[appid] = {"clan": clan, "at": now}
+        state["clans"] = SteamCharts._newest_studios(known)
+        appids = {str(game.get("app_id")) for game in games}
+        return {appid: entry["clan"] for appid, entry in state["clans"].items() if appid in appids and entry.get("clan")}
+
+    @staticmethod
+    def _newest_studios(entries):
+        return dict(sorted(entries.items(), key=lambda pair: float(pair[1].get("at") or 0))[-MAX_STUDIOS:])
+
+    def _studio_wordmark(self, name, state, budget):
+        """(The studio's official logo as a data URI or "", the new-lookup budget left). What a
+        lookup found, or that it found nothing, is kept a month; a failed one is asked again."""
+        key = steam_studios.name_key(name)
+        if not key:
+            return "", budget
+        path = self.cache_dir(leaf="media") / f"wordmark_{hashlib.sha256(key.encode('utf-8')).hexdigest()[:24]}.png"
+        entry = state["wordmarks"].get(key) or {}
+        current = bool(entry) and time.time() - float(entry.get("at") or 0) < STUDIO_LOGO_TTL and (
+            not entry.get("found") or path.is_file())
+        if not current and budget > 0:
+            budget -= 1
+            try:
+                logo = store_data.official_logo(get_http_client(), name)
+                if logo is not None:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    logo.save(path)
+                entry = {"at": time.time(), "found": logo is not None}
+                state["wordmarks"][key] = entry
+                state["wordmarks"] = self._newest_studios(state["wordmarks"])
+            except TaskCancelled:
+                raise
+            except Exception as error:
+                logger.warning("Studio logo lookup on Wikidata failed: %s", type(error).__name__)
+                budget = 0
+        return (self._png_data_uri(path) if entry.get("found") and path.is_file() else ""), budget
 
     def _studio_logo(self, clan, state, budget):
         """(The studio's logo as a data URI or "", the new-fetch budget left). A logo is kept a month;
@@ -1514,7 +1574,7 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             logger.warning("Steam studio logo lookup failed: %s", type(exc).__name__)
             return (self._png_data_uri(path) if path.is_file() else ""), 0
         state["logos"][clan] = {"at": time.time(), "url": url}
-        state["logos"] = dict(sorted(state["logos"].items(), key=lambda pair: float(pair[1].get("at") or 0))[-MAX_STUDIOS:])
+        state["logos"] = self._newest_studios(state["logos"])
         return (self._png_data_uri(path) if url else ""), budget - 1
 
     @staticmethod
@@ -1539,6 +1599,9 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             price_text = "免费"
         else:
             price_text = str(price.get("final_formatted") or "")
+            # Yen and yuan share a sign; a price from the Japanese store says which it is.
+            if price.get("currency") == "JPY":
+                price_text = "JP" + price_text
         return {
             "genres": [str(item.get("description")) for item in details.get("genres") or []
                        if isinstance(item, dict) and item.get("description")][:2],
@@ -1572,8 +1635,27 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
             totals[key] = int(points[-1][1])
             totals[f"{key}_peak"] = int(max(point[1] for point in points))
             if key == "online":
-                totals["spark"] = [point[1] for point in self._downsample_chart_points(points, target_points=48)]
+                totals["hours"] = self._hourly_counts(points)
+                totals["day_ago"] = self._day_ago(points)
         return totals
+
+    @staticmethod
+    def _day_ago(points):
+        """The count 24 hours before the last of (milliseconds, value) points, or None when none was
+        taken within half an hour of then."""
+        then = points[-1][0] - 24 * 3_600_000
+        stamp, value = min(points, key=lambda point: abs(point[0] - then))
+        return value if abs(stamp - then) <= 1_800_000 else None
+
+    @staticmethod
+    def _hourly_counts(points, count=48):
+        """The last ``count`` clock hours of (milliseconds, value) points, as [hour's start in seconds,
+        average, highest, lowest], oldest first; an hour without points is left out."""
+        hours = {}
+        for stamp, value in points:
+            if isinstance(stamp, (int, float)):
+                hours.setdefault(int(stamp // 3_600_000), []).append(value)
+        return [[hour * 3600, sum(values) / len(values), max(values), min(values)] for hour, values in sorted(hours.items())[-count:]]
 
     def _resolve_cover_image(self, app_id, primary, secondary):
         """Try real store assets before the legacy CDN path, which newer apps lack."""
@@ -1710,23 +1792,27 @@ class SteamCharts(LiveOverviewMixin, BasePlugin):
         # (e.g. 2315040) are unavailable in the default store but visible in CN.
         # Retry only an explicit business rejection, not malformed responses,
         # transport failures or a different app's data.
-        regional_fallback = isinstance(entry, dict) and entry.get("success") is False
-        if regional_fallback:
+        # A game sold in one country only (3564400, in Japan) is rejected by every other.
+        regional_fallback = ""
+        for country in STEAM_OTHER_COUNTRIES:
+            if not (isinstance(entry, dict) and entry.get("success") is False):
+                break
+            regional_fallback = country
             payload = get_http_client().request_json(
                 "GET", STEAM_STORE_APPDETAILS,
-                params={"appids": appid, "l": language, "cc": "cn"}, timeout=STEAM_STORE_TIMEOUT,
+                params={"appids": appid, "l": language, "cc": country}, timeout=STEAM_STORE_TIMEOUT,
             ).data
             entry = payload.get(appid) if isinstance(payload, dict) else None
-            if isinstance(entry, dict) and entry.get("success") is False:
-                return _STORE_REJECTED
+        if isinstance(entry, dict) and entry.get("success") is False:
+            return _STORE_REJECTED
         data = entry.get("data") if isinstance(entry, dict) and entry.get("success") else None
         if not isinstance(data, dict) or not data:
             raise ValueError(f"Steam response has no successful data for app {appid}")
         if str(data.get("steam_appid", appid)) != appid:
             raise ValueError(f"Steam response app ID does not match {appid}")
         if regional_fallback:
-            logger.info("Steam store metadata resolved using country fallback. | app_id: %s | language: %s | country: cn",
-                        appid, language)
+            logger.info("Steam store metadata resolved using country fallback. | app_id: %s | language: %s | country: %s",
+                        appid, language, regional_fallback)
         return data
 
     def _fetch_homepage(self, failure_message):
