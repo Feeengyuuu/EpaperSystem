@@ -245,7 +245,7 @@ def magazine_png_bytes(color="red", size=(32, 48)):
 
 
 @pytest.mark.parametrize("force_key", ["forceRefresh", "force_refresh"])
-def test_magazine_force_refresh_attempts_provider_for_full_bank_without_consuming_selection(
+def test_magazine_force_refresh_attempts_provider_for_full_bank_and_shows_another_cover(
     tmp_path,
     monkeypatch,
     force_key,
@@ -272,9 +272,10 @@ def test_magazine_force_refresh_attempts_provider_for_full_bank_without_consumin
     assert len(calls) <= magazine_module.DATA_PROVIDER_ATTEMPT_LIMIT
     assert profile["last_provider_status"] == "success"
     assert datetime.fromisoformat(profile["library_last_attempt_at"]).tzinfo is not None
-    assert profile["current_selection"] == current
+    assert not set(profile["current_selection"]["record_keys"]) & set(current["record_keys"])
+    assert profile["date_buckets"] == magazine_profile(before)["date_buckets"]
     assert profile["pending_selection"] is None
-    assert read_source_provenance(image) is SourceProvenance.FRESH_CACHE
+    assert read_source_provenance(image) in {SourceProvenance.FRESH_CACHE, SourceProvenance.LIVE}
 
 
 def test_magazine_forced_provider_failure_marks_legacy_cache_stale_and_skips_cache(

@@ -836,6 +836,8 @@ class MagazineCovers(BasePlugin):
             selection_hold_hours=self._selection_hold_hours(settings),
             historical_percent=self._historical_percent(settings),
             now=now,
+            # A refresh asked for by hand shows other covers; the background ones keep the group.
+            replace=force_refresh and profile.get("last_provider_status") != "error",
         )
         try:
             selected = bank.selection_records(profile, current, load_media=True, now=now)

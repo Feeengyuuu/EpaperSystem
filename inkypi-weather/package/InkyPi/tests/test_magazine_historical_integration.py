@@ -525,7 +525,6 @@ def test_forced_data_catalog_change_filters_removed_ids_and_preserves_scan_progr
     _state, first_profile = profile_state(plugin, "catalog-growth-progress")
     first_batch = list(loaded_source_ids)
     protected_before = {
-        "current_selection": first_profile["current_selection"],
         "pending_selection": first_profile["pending_selection"],
         "date_buckets": first_profile["date_buckets"],
         "epoch_seen_cover_ids": first_profile["epoch_seen_cover_ids"],
@@ -553,8 +552,10 @@ def test_forced_data_catalog_change_filters_removed_ids_and_preserves_scan_progr
     ]
     assert second_profile["hydration_cursor"] != 0
     assert second_profile["library_pool_key"] == plugin._pool_key(second_sources)
+    assert not set(second_profile["current_selection"]["record_keys"]) & set(
+        first_profile["current_selection"]["record_keys"]
+    )
     assert {
-        "current_selection": second_profile["current_selection"],
         "pending_selection": second_profile["pending_selection"],
         "date_buckets": second_profile["date_buckets"],
         "epoch_seen_cover_ids": second_profile["epoch_seen_cover_ids"],
@@ -716,6 +717,46 @@ def test_a_random_page_looks_for_covers_anywhere_in_the_library(tmp_path, monkey
 
     assert loaded == [plugin._source_id(item) for item in sources[40:46]]
     assert plugin._hydration_start({"hydration_cursor": 7}, sources, {**settings, "rotationMode": "sequential"}) == 7
+
+
+def test_a_refresh_by_hand_shows_other_covers_and_a_background_one_does_not(tmp_path, monkeypatch):
+    plugin = make_plugin(tmp_path)
+    settings = {**comprehensive_settings(instance_uuid="by-hand"), "rotationMode": "random"}
+    now = datetime(2026, 9, 1, 0, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(plugin, "_now_utc", lambda: now)
+    monkeypatch.setattr(plugin, "_presentation_date_key", lambda _device: "2026-09-01")
+    monkeypatch.setattr(magazine_module, "write_context", lambda *_args, **_kwargs: None)
+    seed_comprehensive_bank(plugin, settings, fetched_at=now)
+    monkeypatch.setattr(plugin, "_comprehensive_data_sources", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(plugin, "_load_cover", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("offline")))
+
+    def shown():
+        _state, profile = profile_state(plugin, "by-hand")
+        return set(profile["current_selection"]["record_keys"])
+
+    # The group on screen was shown just now, so the page's own turn would hold it.
+    plugin.prepare_presentation(settings, DummyDeviceConfig(),
+                                request=request("a" * 32, now, origin="before"), resolved_theme_context=None)
+    plugin.reconcile_presentation_receipt(settings, receipt("a" * 32, now, display="shown"))
+    first = shown()
+    plugin.generate_image(settings, DummyDeviceConfig())
+    assert shown() == first
+
+    # With the providers failing, the refresh is not stored: the group stays as well.
+    plugin.generate_image({**settings, "forceRefresh": True}, DummyDeviceConfig())
+    assert shown() == first
+
+    index = iter(range(200, 300))
+    monkeypatch.setattr(plugin, "_load_cover", lambda source, *_args, **_kwargs: {
+        "image": cover_image(next(index)),
+        "image_url": source["url"] + "/cover.jpg",
+        "page_url": source["url"],
+        "title": source["name"],
+    })
+    plugin.generate_image({**settings, "forceRefresh": True}, DummyDeviceConfig())
+    second = shown()
+    assert len(second) == 3
+    assert not second & first
 
 
 def test_three_hour_hold_uses_trusted_display_time_and_rotates_at_boundary(

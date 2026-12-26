@@ -1279,14 +1279,19 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
         hold_hours=None,
         historical_percent=80,
         now=None,
+        replace=False,
     ):
+        """The group to draw now: the current one while its covers are fresh, or, with
+        ``replace``, another one if the bank holds enough other covers."""
+        group_size = 3 if str(fit_mode).lower() in {"triptych", "three_covers", "gallery"} else 1
+        replace = replace and len(self._not_on_screen(profile, ready)) >= group_size
         records_by_key = {
             record["record_key"]: record for record in profile["records"]
         }
         valid_keys = set(records_by_key)
         current = profile.get("current_selection")
         replace_uncommitted_current = False
-        if self._selection_is_valid(current, valid_keys):
+        if not replace and self._selection_is_valid(current, valid_keys):
             current_records = [
                 records_by_key[record_key]
                 for record_key in current["record_keys"]
@@ -1319,6 +1324,9 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
         if replace_uncommitted_current:
             selection_profile = deepcopy(profile)
             selection_profile["current_selection"] = None
+        elif replace:
+            # The hold is for the page's own turns; the group on screen is still left out.
+            selection_profile = {**profile, "current_selection_committed_at": None}
         current = self.choose_selection(
             selection_profile,
             ready,
