@@ -317,6 +317,8 @@ LIVE_QUEUE_ROW_TILE_MIN_W = 96
 LIVE_QUEUE_ONE_ROW_MAX = 5
 LIVE_WALL_OFFLINE_MIN_W = 176
 OFFLINE_LIST_MIN_ROW_H = 24
+OFFLINE_LIST_COLUMN_MIN_W = 176
+OFFLINE_WIDE_ROWS = 4
 OFFLINE_CARDS_MIN_W = 300
 # Replays get a wall of their own beside a slim OFFLINE list once the right
 # column has room for both; the wall keeps the LIVE TOO tiles in a replay frame.
@@ -2017,11 +2019,14 @@ class LiveRadar(BasePlugin):
             live_w = offline_w = int(row_w / 2)
         live_queue_box = (margin, bottom_y, live_w, bottom_h)
         offline_box = (margin + live_w + col_gap, bottom_y, offline_w, bottom_h)
+        if not queued_live_cards:
+            # LIVE NOW already shows every live stream: OFFLINE starts at the page's left margin.
+            offline_box = (margin, bottom_y, width - 2 * margin, bottom_h)
         replay_box = None
         if show_replays and offline_w >= OFFLINE_SLIM_MIN_W + col_gap + REPLAY_SECTION_MIN_W:
             replay_w = max(REPLAY_SECTION_MIN_W, int((offline_w - col_gap) * REPLAY_SECTION_SHARE))
             replay_w = min(replay_w, offline_w - col_gap - OFFLINE_SLIM_MIN_W)
-            offline_list_w = offline_w - col_gap - replay_w
+            offline_list_w = offline_box[2] - col_gap - replay_w
             replay_box = (offline_box[0] + offline_list_w + col_gap, bottom_y, replay_w, bottom_h)
             offline_box = (offline_box[0], bottom_y, offline_list_w, bottom_h)
         live_queue_max = LIVE_QUEUE_MAX_ITEMS
@@ -2067,24 +2072,6 @@ class LiveRadar(BasePlugin):
                 snapshot_cache_seconds=snapshot_cache_seconds,
                 live_total=len(live_cards),
             )
-        else:
-            self._draw_snapshot_mini_section(
-                image,
-                draw,
-                live_queue_box,
-                "SNAPSHOT MINI",
-                self._snapshot_mini_candidates(
-                    (offline_cards + error_cards) if replay_box else (replay_cards + offline_cards + error_cards),
-                    live_cards[:live_limit],
-                    max_items=4,
-                ),
-                theme,
-                max_items=4,
-                snapshot_cache_seconds=snapshot_cache_seconds,
-                avatar_cache_seconds=avatar_cache_seconds,
-                caption="quiet slots",
-                live_count=len(live_cards),
-            )
         if replay_box:
             self._draw_live_queue_section(
                 image,
@@ -2099,7 +2086,7 @@ class LiveRadar(BasePlugin):
                 snapshot_cache_seconds=snapshot_cache_seconds,
                 replay=True,
             )
-        if replay_box or (landscape_wall and offline_w < OFFLINE_CARDS_MIN_W):
+        if replay_box or not queued_live_cards or (landscape_wall and offline_w < OFFLINE_CARDS_MIN_W):
             self._draw_offline_list_section(
                 image,
                 draw,
@@ -2107,7 +2094,7 @@ class LiveRadar(BasePlugin):
                 "OFFLINE",
                 offline_cards + error_cards,
                 theme,
-                max_items=max_offline,
+                max_items=max_offline if queued_live_cards else max(max_offline, OFFLINE_WIDE_ROWS),
                 avatar_cache_seconds=avatar_cache_seconds,
             )
         else:
@@ -2587,7 +2574,8 @@ class LiveRadar(BasePlugin):
         max_items,
         avatar_cache_seconds=AVATAR_CACHE_SECONDS,
     ):
-        """Slim OFFLINE beside a wide cover wall: one frame, a row per streamer."""
+        """OFFLINE in one frame, a row per streamer: a slim list beside a cover wall, and as many
+        columns as its width has room for (``max_items`` rows each), read across."""
         x, y, w, h = box
         sub_font = self._font(13, "bold")
         self._draw_section_title(image, draw, x, y, title, len(cards), theme, sub_font)
@@ -2601,21 +2589,27 @@ class LiveRadar(BasePlugin):
                       message, fill=theme["muted"], font=font)
             return 0
         slots = max(1, min(int(max_items), int((bottom - top) // OFFLINE_LIST_MIN_ROW_H)))
-        visible = cards[:slots]
-        row_edges = [round(top + (bottom - top) * index / slots) for index in range(len(visible) + 1)]
+        columns = max(1, min((right - left) // OFFLINE_LIST_COLUMN_MIN_W, math.ceil(len(cards) / slots)))
+        visible = cards[:slots * columns]
+        rows = math.ceil(len(visible) / columns)
+        row_edges = [round(top + (bottom - top) * index / slots) for index in range(rows + 1)]
+        column_edges = [round(left + (right - left) * index / columns) for index in range(columns + 1)]
         frame = (left, top, right, row_edges[-1])
         self._rounded_rectangle(draw, frame, radius=LIVE_QUEUE_RADIUS, fill=theme["panel"])
         for index, card in enumerate(visible):
+            row, column = divmod(index, columns)
             self._draw_offline_list_row(
                 image,
                 draw,
-                (left, row_edges[index], right - left, row_edges[index + 1] - row_edges[index]),
+                (column_edges[column], row_edges[row], column_edges[column + 1] - column_edges[column],
+                 row_edges[row + 1] - row_edges[row]),
                 card,
                 theme,
                 avatar_cache_seconds,
             )
         for edge in row_edges[1:-1]:
-            draw.line((left + 8, edge, right - 8, edge), fill=theme["line"], width=1)
+            for column_left, column_right in zip(column_edges, column_edges[1:]):
+                draw.line((column_left + 8, edge, column_right - 8, edge), fill=theme["line"], width=1)
         self._clip_outside_round(image, frame, LIVE_QUEUE_RADIUS, theme.get("backdrop") or theme["bg"])
         self._rounded_rectangle(draw, frame, radius=LIVE_QUEUE_RADIUS, outline=theme["line"], width=1)
         if theme.get("comic"):
@@ -2649,14 +2643,18 @@ class LiveRadar(BasePlugin):
         text_x = avatar_x + avatar + 6
         text_w = max(12, right - 2 - text_x)
         name = self._card_display_name(card)
-        name_font = self._fit_font(draw, name, text_w, 11, 8, "bold")
         detail = str(card.get("title") or "").strip() or self._meta_text(card)
-        detail_font = self._fit_font(draw, detail, text_w, 9, 7, "bold") if detail else None
-        name_top, name_bottom = self._glyph_extent(name_font)
-        detail_top, detail_bottom = self._glyph_extent(detail_font) if detail_font else (0, 0)
-        gap = 2
-        block = name_bottom - name_top
-        show_detail = detail_font is not None and block + gap + detail_bottom - detail_top <= h - 4
+        # A low row takes both lines a size smaller before it gives up the second one.
+        for name_size, detail_size, gap in ((11, 9, 2), (10, 9, 1), (10, 8, 1), (11, 0, 0)):
+            name_font = self._fit_font(draw, name, text_w, name_size, 8, "bold")
+            name_top, name_bottom = self._glyph_extent(name_font)
+            block = name_bottom - name_top
+            show_detail = bool(detail and detail_size)
+            if show_detail:
+                detail_font = self._fit_font(draw, detail, text_w, detail_size, 7, "bold")
+                detail_top, detail_bottom = self._glyph_extent(detail_font)
+                if block + gap + detail_bottom - detail_top <= h - 4:
+                    break
         if show_detail:
             block += gap + detail_bottom - detail_top
         block_top = y + (h - block) // 2
@@ -2765,118 +2763,10 @@ class LiveRadar(BasePlugin):
             self._draw_text_right(draw, more, x + w, y, sub_font, theme["muted"])
         return len(visible)
 
-    def _snapshot_mini_candidates(self, cards, excluded_cards=None, max_items=4):
-        excluded = {
-            (card.get("platform"), card.get("id"))
-            for card in (excluded_cards or [])
-        }
-        candidates = []
-        for card in cards:
-            key = (card.get("platform"), card.get("id"))
-            if key in excluded:
-                continue
-            candidates.append(card)
-
-        def sort_key(card):
-            has_cover = 0 if card.get("cover") else 1
-            return (
-                has_cover,
-                STATUS_RANK.get(card.get("status"), 99),
-                0 if card.get("is_fav") else 1,
-                -self._safe_int(card.get("heat"), 0),
-                self._card_display_name(card).lower(),
-            )
-
-        return sorted(candidates, key=sort_key)[: max(0, int(max_items))]
-
-    def _draw_snapshot_mini_section(
-        self,
-        image,
-        draw,
-        box,
-        title,
-        cards,
-        theme,
-        max_items=4,
-        snapshot_cache_seconds=90,
-        avatar_cache_seconds=AVATAR_CACHE_SECONDS,
-        caption=None,
-        live_count=None,
-    ):
-        x, y, w, h = box
-        sub_font = self._font(13, "bold")
-        if any(
-            card.get("status") == "replay"
-            for card in list(cards or [])[: max(1, int(max_items))]
-        ):
-            title = "REPLAY"
-        self._draw_section_title(image, draw, x, y, title, len(cards), theme, sub_font)
-        if cards and caption:
-            self._draw_text_right(draw, caption, x + w, y, self._font(9, "bold"), theme["muted"])
-
-        content_y = y + 24
-        content_h = max(1, h - 24)
-        if not cards:
-            self._rounded_rectangle(
-                draw,
-                (x, content_y, x + w, y + h),
-                radius=8,
-                fill=theme["panel"],
-                outline=theme["line"],
-                width=1,
-            )
-            muted_font = self._font(13, "bold")
-            msg = "No snapshots"
-            msg_w = draw.textlength(msg, font=muted_font)
-            draw.text((x + (w - msg_w) / 2, content_y + max(14, int((content_h - self._line_height(muted_font)) / 2))), msg, fill=theme["muted"], font=muted_font)
-            return 0
-
-        visible = cards[: max(1, int(max_items))]
-        gap = 6
-        col_gap = 8
-        columns = 2 if w >= 300 and len(visible) > 1 else 1
-        rows = max(1, int(math.ceil(len(visible) / columns)))
-        card_w = int((w - col_gap * (columns - 1)) / columns)
-        row_h = max(34, int((content_h - gap * (rows - 1)) / rows))
-        if rows == 1 and columns == 2 and len(visible) == 2:
-            row_h = min(row_h, max(56, int(content_h * 0.72)))
-
-        for index, card in enumerate(visible):
-            column = index % columns
-            row = index // columns
-            card_x = x + column * (card_w + col_gap)
-            card_y = content_y + row * (row_h + gap)
-            self._draw_snapshot_mini_card(
-                image,
-                draw,
-                (card_x, card_y, card_w, row_h),
-                card,
-                theme,
-                snapshot_cache_seconds,
-                avatar_cache_seconds,
-            )
-        if columns == 2 and len(visible) < max_items and len(visible) % columns == 1:
-            placeholder_index = len(visible)
-            column = placeholder_index % columns
-            row = placeholder_index // columns
-            card_x = x + column * (card_w + col_gap)
-            card_y = content_y + row * (row_h + gap)
-            self._draw_snapshot_mini_placeholder(
-                image, draw, (card_x, card_y, card_w, row_h), theme, live_count=live_count,
-            )
-        return len(visible)
-
-    def _draw_snapshot_mini_placeholder(self, image, draw, box, theme, framed=True, live_count=None):
-        """An empty slot says how many streams are live instead of staying blank."""
-        self._draw_live_status_tile(image, draw, box, theme, live_count, framed=framed)
-
-    def _draw_live_status_tile(self, image, draw, box, theme, live_count, framed=False):
+    def _draw_live_status_tile(self, image, draw, box, theme, live_count):
         """A quiet tile for free slots: a live dot, the live count and that all are shown."""
         x, y, w, h = [int(value) for value in box]
-        if framed:
-            self._rounded_rectangle(draw, (x, y, x + w, y + h), radius=5, fill=theme["panel"], outline=theme["line"], width=1)
-        else:
-            draw.rectangle((x, y, x + w - 1, y + h - 1), fill=theme["panel"])
+        draw.rectangle((x, y, x + w - 1, y + h - 1), fill=theme["panel"])
         if not live_count:
             lines = [("暂无直播", self._font(10, "bold"), theme["ink"])]
         else:
@@ -2899,116 +2789,6 @@ class LiveRadar(BasePlugin):
                              fill=placeholder_art.GREEN, outline=theme["ink"])
             draw.text((left + lead, line_top - glyph_top), text, fill=fill, font=font)
             line_top += glyph_bottom - glyph_top + gap
-
-    def _draw_snapshot_mini_card(self, image, draw, box, card, theme, snapshot_cache_seconds=90, avatar_cache_seconds=AVATAR_CACHE_SECONDS):
-        x, y, w, h = [int(value) for value in box]
-        fill, ink, muted, line = self._card_palette(card["status"], theme)
-        self._rounded_rectangle(draw, (x, y, x + w, y + h), radius=5, fill=fill, outline=self._brand_line(card, line), width=1)
-
-        pad = 5
-        thumb_h_max = max(18, h - 2 * pad)
-        available_w = max(1, w - 2 * pad)
-        min_text_w = max(62, min(92, int(w * 0.34)))
-        thumb_w = min(max(42, available_w - min_text_w - 8), max(42, int(thumb_h_max * 16 / 9)))
-        thumb_h = max(18, min(thumb_h_max, int(thumb_w * 9 / 16)))
-        thumb_y = y + max(pad, int((h - thumb_h) / 2))
-        thumb_box = (x + pad, thumb_y, x + pad + thumb_w, thumb_y + thumb_h)
-        snapshot = self._load_cover_source(
-            card.get("cover"), self._cover_cache_seconds(card, snapshot_cache_seconds))
-        if snapshot:
-            try:
-                size = (max(1, thumb_box[2] - thumb_box[0]), max(1, thumb_box[3] - thumb_box[1]))
-                fitted = self._prepare_snapshot_image(snapshot, size, card["status"])
-                image.paste(fitted, (thumb_box[0], thumb_box[1]))
-            except TaskCancelled:
-                raise
-            except Exception as exc:
-                logger.warning("LiveRadar mini cover render failed for %s/%s: %s", card.get("platform"), card.get("id"), exc)
-                self._draw_snapshot_placeholder(image, draw, thumb_box, card, theme, False)
-        else:
-            self._draw_snapshot_placeholder(image, draw, thumb_box, card, theme, False)
-        draw.rectangle(thumb_box, outline=ink, width=1)
-        platform = PLATFORMS.get(card["platform"], {"short": card["platform"][:2].upper()})
-
-        text_x = thumb_box[2] + 8
-        text_w = max(20, x + w - pad - text_x)
-        avatar_size = max(12, min(16, h - 24, int(h * 0.36)))
-        owner_text = self._card_display_name(card)
-        room_title = str(card.get("title") or "").strip()
-        name_x = text_x + avatar_size + 6
-        name_w = max(12, text_w - avatar_size - 6)
-        star = 11 if card.get("is_fav") else 0
-        grow = round(star * (SUPERFAV_BADGE_SCALE - 1) / 2) if self._fav_icon_kind(card) == "superfav" else 0
-        if star:
-            # Reserve the whole favourite, including the super-favourite's rays, before fitting text.
-            name_w = max(0, name_w - star - 2 * grow - 4)
-        name_font = self._fit_font(draw, owner_text, name_w, 11, 8, "bold")
-        name_h = self._line_height(name_font)
-        icon_h = max(9, min(11, h - avatar_size - 8))
-        room_title_font = (
-            self._fit_font(draw, room_title, text_w, 9, 7, "bold")
-            if room_title
-            else None
-        )
-        room_title_h = self._line_height(room_title_font) if room_title_font else 0
-        first_row_h = max(avatar_size, name_h, star + 2 * grow)
-        block_h = first_row_h + 3 + icon_h
-        if room_title_font:
-            block_h += 2 + room_title_h
-        block_y = y + max(4, int((h - block_h) / 2))
-        avatar_y = block_y + max(0, int((first_row_h - avatar_size) / 2))
-        self._draw_avatar(
-            image,
-            draw,
-            (text_x, avatar_y, avatar_size),
-            card,
-            platform,
-            fill,
-            ink,
-            line,
-            avatar_cache_seconds,
-            show_fav_badge=False,
-        )
-
-        name_y = block_y + max(0, int((first_row_h - name_h) / 2)) - 1
-        draw.text((name_x, name_y), self._fit_text(draw, owner_text, name_font, name_w), fill=ink, font=name_font)
-
-        meta_y = block_y + first_row_h + 3
-        if meta_y + icon_h <= y + h - 2:
-            platform_label = platform["short"]
-            uptime_text = self._format_uptime(card.get("start_time")) if card["status"] == "live" else ""
-            platform_font = self._fit_font(draw, platform_label, max(12, name_w), 8, 7, "bold")
-            platform_text = self._fit_text(draw, platform_label, platform_font, max(12, name_w))
-            platform_y = meta_y + max(0, int((icon_h - self._line_height(platform_font)) / 2)) - 1
-            draw.text((name_x, platform_y), platform_text, fill=muted, font=platform_font)
-            if uptime_text:
-                uptime_x = name_x + int(draw.textlength(platform_text, font=platform_font)) + 5
-                uptime_w = max(0, x + w - pad - uptime_x)
-                if uptime_w >= 10:
-                    uptime_font = self._fit_font(draw, uptime_text, uptime_w, 8, 7, "bold")
-                    uptime_y = meta_y + max(0, int((icon_h - self._line_height(uptime_font)) / 2)) - 1
-                    draw.text(
-                        (uptime_x, uptime_y),
-                        self._fit_text(draw, uptime_text, uptime_font, uptime_w),
-                        fill=LIVE_STATUS_DOT,
-                        font=uptime_font,
-                    )
-        if room_title_font:
-            room_title_y = meta_y + icon_h + 2
-            if room_title_y + room_title_h <= y + h - 2:
-                draw.text(
-                    (text_x, room_title_y),
-                    self._fit_text(draw, room_title, room_title_font, text_w),
-                    fill=ink,
-                    font=room_title_font,
-                )
-        if star:
-            star_right = x + w - pad - grow
-            star_top = block_y + (first_row_h - star) // 2
-            self._draw_icon_badge(
-                image, draw, (star_right - star, star_top, star_right, star_top + star),
-                self._fav_icon_kind(card), fill=fill, ink=ink, outline=muted,
-            )
 
     def _live_queue_visible_count(self, box, card_count, max_items):
         return self._live_queue_layout(box, card_count, max_items)["visible_count"]

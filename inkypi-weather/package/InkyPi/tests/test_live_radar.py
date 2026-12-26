@@ -3270,83 +3270,6 @@ def test_live_queue_section_fits_two_columns_of_remaining_live_rows():
     assert len(set(image.crop((210, 38, 386, 134)).get_flattened_data())) > 2
 
 
-def test_snapshot_mini_candidates_prefer_cover_cards_and_skip_visible_live():
-    plugin = _plugin()
-
-    visible_live = {
-        "platform": "twitch",
-        "id": "xqc",
-        "owner": "xQc",
-        "label": "",
-        "status": "live",
-        "is_fav": True,
-        "heat": 999,
-        "cover": "https://covers.test/xqc.jpg",
-    }
-    candidates = [
-        {
-            "platform": "twitch",
-            "id": "offline-no-cover",
-            "owner": "No Cover",
-            "label": "",
-            "status": "offline",
-            "is_fav": True,
-            "heat": 1000,
-            "cover": "",
-        },
-        {
-            "platform": "douyu",
-            "id": "replay-cover",
-            "owner": "Replay Cover",
-            "label": "",
-            "status": "replay",
-            "is_fav": False,
-            "heat": 1,
-            "cover": "https://covers.test/replay.jpg",
-        },
-        {
-            "platform": "bilibili",
-            "id": "offline-cover",
-            "owner": "Offline Cover",
-            "label": "",
-            "status": "offline",
-            "is_fav": False,
-            "heat": 2,
-            "cover": "https://covers.test/offline.jpg",
-        },
-        visible_live,
-    ]
-
-    picked = plugin._snapshot_mini_candidates(candidates, [visible_live], max_items=2)
-
-    assert [card["id"] for card in picked] == ["replay-cover", "offline-cover"]
-
-
-def test_snapshot_mini_section_labels_replay_when_replay_card_is_visible(monkeypatch):
-    plugin = _plugin()
-    image = Image.new("RGB", (240, 120), "white")
-    draw = ImageDraw.Draw(image)
-    theme = plugin._theme({"themeMode": "day"}, FakeDeviceConfig())
-    labels = []
-    monkeypatch.setattr(
-        plugin,
-        "_draw_section_title",
-        lambda _image, _draw, _x, _y, title, _count, _theme, _font: labels.append(title),
-    )
-    monkeypatch.setattr(plugin, "_draw_snapshot_mini_card", lambda *_args, **_kwargs: None)
-
-    plugin._draw_snapshot_mini_section(
-        image,
-        draw,
-        (10, 10, 220, 100),
-        "SNAPSHOT MINI",
-        [{"platform": "bilibili", "id": "1", "status": "replay", "title": "昨夜回放"}],
-        theme,
-    )
-
-    assert labels == ["REPLAY"]
-
-
 def test_replay_snapshot_is_grayscale_while_live_snapshot_stays_colored():
     plugin = _plugin()
     source = Image.new("RGB", (32, 18), (210, 40, 10))
@@ -3359,39 +3282,9 @@ def test_replay_snapshot_is_grayscale_while_live_snapshot_stays_colored():
     assert live.getpixel((4, 4)) == (210, 40, 10)
 
 
-def test_replay_snapshot_mini_card_draws_room_title(monkeypatch):
-    plugin = _plugin()
-    image = Image.new("RGB", (260, 110), "white")
-    draw = ImageDraw.Draw(image)
-    theme = plugin._theme({"themeMode": "day"}, FakeDeviceConfig())
-    fitted_text = []
-    original_fit_text = plugin._fit_text
-
-    def capture_fit_text(draw_obj, text, font, max_width):
-        fitted_text.append(str(text))
-        return original_fit_text(draw_obj, text, font, max_width)
-
-    monkeypatch.setattr(plugin, "_fit_text", capture_fit_text)
-    monkeypatch.setattr(plugin, "_load_cover_source", lambda *_args: Image.new("RGB", (160, 90), "red"))
-    monkeypatch.setattr(plugin, "_draw_avatar", lambda *_args, **_kwargs: None)
-    card = {
-        "platform": "bilibili",
-        "id": "545318",
-        "owner": "主播名",
-        "label": "主播名",
-        "title": "这是房间标题",
-        "status": "replay",
-        "start_time": None,
-    }
-
-    plugin._draw_snapshot_mini_card(image, draw, (10, 20, 240, 76), card, theme)
-
-    assert "这是房间标题" in fitted_text
-
-
 @pytest.mark.parametrize("renderer,box", [
-    ("mini", (10, 10, 146, 34)),
-    ("mini", (10, 10, 240, 76)),
+    ("list", (10, 10, 185, 26)),
+    ("list", (10, 10, 150, 35)),
     ("small", (10, 10, 150, 48)),
     ("small", (10, 10, 220, 60)),
 ])
@@ -3421,8 +3314,8 @@ def test_secondary_cards_keep_favourites_clear_of_long_text(renderer, box, mode,
         platform=platform, id=room_id, status=status, is_fav=True,
         owner="LongStreamerNameThatMustYieldToTheFavourite", title="RoomTitleThatMustNeverCoverTheFavourite",
     )
-    if renderer == "mini":
-        plugin._draw_snapshot_mini_card(image, draw, box, card, theme)
+    if renderer == "list":
+        plugin._draw_offline_list_row(image, draw, box, card, theme)
     else:
         plugin._draw_card(image, draw, box, card, theme, large=False)
 
@@ -3438,172 +3331,6 @@ def test_secondary_cards_keep_favourites_clear_of_long_text(renderer, box, mode,
     for xy, text, font in content:
         text_left, text_top, text_right, text_bottom = draw.textbbox(xy, text, font=font)
         assert text_right <= left or text_left >= right or text_bottom <= top or text_top >= bottom
-
-
-def test_snapshot_mini_section_draws_cover_thumbnails():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (260, 130), theme["bg"])
-    draw = ImageDraw.Draw(image)
-    cover = Image.new("RGB", (80, 50), (24, 180, 240))
-    avatar = Image.new("RGB", (40, 40), (240, 80, 32))
-    plugin._load_cover_source = lambda url, cache_seconds: cover if url == "https://covers.test/offline.jpg" else None
-    plugin._load_avatar_source = lambda url, cache_seconds: avatar if url == "https://avatars.test/offline.png" else None
-    cards = [
-        {
-            "platform": "twitch",
-            "id": "offline-cover",
-            "owner": "Offline Cover",
-            "label": "",
-            "title": "Recent stream",
-            "status": "offline",
-            "is_fav": False,
-            "heat": 0,
-            "cover": "https://covers.test/offline.jpg",
-            "avatar": "https://avatars.test/offline.png",
-        }
-    ]
-
-    visible = plugin._draw_snapshot_mini_section(image, draw, (10, 10, 220, 100), "SNAPSHOT MINI", cards, theme)
-
-    assert visible == 1
-    assert (24, 180, 240) in set(image.crop((18, 42, 52, 62)).get_flattened_data())
-    assert (24, 180, 240) in set(image.crop((112, 58, 126, 72)).get_flattened_data())
-    assert (240, 80, 32) not in set(image.crop((18, 82, 40, 104)).get_flattened_data())
-    assert (240, 80, 32) in set(image.crop((140, 58, 158, 78)).get_flattened_data())
-
-
-def test_snapshot_mini_card_keeps_single_tall_thumbnail_landscape():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (280, 130), theme["bg"])
-    draw = ImageDraw.Draw(image)
-    cover = Image.new("RGB", (160, 90), (24, 180, 240))
-    plugin._load_cover_source = lambda url, cache_seconds: cover if url == "https://covers.test/live.jpg" else None
-    plugin._load_avatar_source = lambda url, cache_seconds: None
-    card = {
-        "platform": "twitch",
-        "id": "live-cover",
-        "owner": "Live Cover",
-        "label": "",
-        "title": "Live stream",
-        "status": "live",
-        "is_fav": False,
-        "heat": 0,
-        "start_time": None,
-        "cover": "https://covers.test/live.jpg",
-        "avatar": "",
-    }
-
-    plugin._draw_snapshot_mini_card(image, draw, (10, 20, 220, 76), card, theme)
-
-    assert image.getpixel((120, 52)) == (24, 180, 240)
-    assert image.getpixel((136, 52)) != (24, 180, 240)
-
-
-def test_snapshot_mini_section_keeps_two_thumbnails_landscape():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (420, 170), theme["bg"])
-    draw = ImageDraw.Draw(image)
-    covers = {
-        "https://covers.test/0.jpg": Image.new("RGB", (160, 90), (24, 180, 240)),
-        "https://covers.test/1.jpg": Image.new("RGB", (160, 90), (220, 90, 50)),
-    }
-    plugin._load_cover_source = lambda url, cache_seconds: covers.get(url)
-    plugin._load_avatar_source = lambda url, cache_seconds: None
-    cards = [
-        {
-            "platform": "twitch",
-            "id": f"live-cover-{index}",
-            "owner": f"Live Cover {index}",
-            "label": "",
-            "title": "Live stream",
-            "status": "live",
-            "is_fav": False,
-            "heat": 0,
-            "start_time": None,
-            "cover": f"https://covers.test/{index}.jpg",
-            "avatar": "",
-        }
-        for index in range(2)
-    ]
-
-    visible = plugin._draw_snapshot_mini_section(image, draw, (10, 10, 376, 129), "LIVE TOO", cards, theme)
-
-    assert visible == 2
-    assert image.getpixel((108, 80)) == (24, 180, 240)
-    assert image.getpixel((300, 80)) == (220, 90, 50)
-    assert image.getpixel((18, 126)) == theme["bg"]
-
-
-def test_snapshot_mini_section_keeps_three_thumbnails_landscape():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (420, 170), theme["bg"])
-    draw = ImageDraw.Draw(image)
-    covers = {
-        "https://covers.test/0.jpg": Image.new("RGB", (160, 90), (24, 180, 240)),
-        "https://covers.test/1.jpg": Image.new("RGB", (160, 90), (220, 90, 50)),
-        "https://covers.test/2.jpg": Image.new("RGB", (160, 90), (90, 160, 120)),
-    }
-    plugin._load_cover_source = lambda url, cache_seconds: covers.get(url)
-    plugin._load_avatar_source = lambda url, cache_seconds: None
-    cards = [
-        {
-            "platform": "twitch",
-            "id": f"live-cover-{index}",
-            "owner": f"Live Cover {index}",
-            "label": "",
-            "title": "Live stream",
-            "status": "live",
-            "is_fav": False,
-            "heat": 0,
-            "start_time": None,
-            "cover": f"https://covers.test/{index}.jpg",
-            "avatar": "",
-        }
-        for index in range(3)
-    ]
-
-    visible = plugin._draw_snapshot_mini_section(image, draw, (10, 10, 376, 129), "LIVE TOO", cards, theme)
-
-    assert visible == 3
-    assert image.getpixel((82, 50)) == (24, 180, 240)
-    assert image.getpixel((274, 50)) == (220, 90, 50)
-    assert image.getpixel((82, 106)) == (90, 160, 120)
-
-
-def test_snapshot_mini_section_draws_exact_size_placeholder_for_empty_fourth_slot():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (420, 170), theme["bg"])
-    draw = ImageDraw.Draw(image)
-    seen = {}
-    plugin._load_cover_source = lambda url, cache_seconds: Image.new("RGB", (160, 90), (24, 180, 240))
-    plugin._load_avatar_source = lambda url, cache_seconds: None
-    plugin._draw_snapshot_mini_placeholder = lambda _image, _draw, box, _theme, **_kwargs: seen.__setitem__("box", box)
-    cards = [
-        {
-            "platform": "twitch",
-            "id": f"live-cover-{index}",
-            "owner": f"Live Cover {index}",
-            "label": "",
-            "title": "Live stream",
-            "status": "live",
-            "is_fav": False,
-            "heat": 0,
-            "start_time": None,
-            "cover": f"https://covers.test/{index}.jpg",
-            "avatar": "",
-        }
-        for index in range(3)
-    ]
-
-    visible = plugin._draw_snapshot_mini_section(image, draw, (10, 10, 376, 129), "LIVE TOO", cards, theme)
-
-    assert visible == 3
-    assert seen["box"] == (202, 89, 184, 49)
 
 
 def test_live_queue_section_merges_the_last_rows_empty_cells_into_one_status_tile():
@@ -3950,8 +3677,6 @@ def test_card_borders_use_the_platform_brand_colour(platform, mode):
            live, (10, 10, 248, 196), "live", 2)
     border(lambda image, draw, box, card: plugin._draw_compact_card(image, draw, box, card, theme),
            offline, (10, 10, 377, 48), "offline", 1)
-    border(lambda image, draw, box, card: plugin._draw_snapshot_mini_card(image, draw, box, card, theme),
-           live, (10, 10, 184, 49), "live", 1)
 
 
 def test_live_queue_section_passes_snapshot_settings_to_each_tile():
@@ -4000,170 +3725,16 @@ def test_live_queue_tile_puts_the_streamer_avatar_before_the_name():
     assert name_x >= avatar_x + size + 2
 
 
-def test_snapshot_mini_section_keeps_four_thumbnails_landscape():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (420, 170), theme["bg"])
-    draw = ImageDraw.Draw(image)
-    covers = {
-        "https://covers.test/0.jpg": Image.new("RGB", (160, 90), (24, 180, 240)),
-        "https://covers.test/1.jpg": Image.new("RGB", (160, 90), (220, 90, 50)),
-        "https://covers.test/2.jpg": Image.new("RGB", (160, 90), (90, 160, 120)),
-        "https://covers.test/3.jpg": Image.new("RGB", (160, 90), (180, 120, 220)),
-    }
-    plugin._load_cover_source = lambda url, cache_seconds: covers.get(url)
-    plugin._load_avatar_source = lambda url, cache_seconds: None
-    cards = [
-        {
-            "platform": "twitch",
-            "id": f"live-cover-{index}",
-            "owner": f"Live Cover {index}",
-            "label": "",
-            "title": "Live stream",
-            "status": "live",
-            "is_fav": False,
-            "heat": 0,
-            "start_time": None,
-            "cover": f"https://covers.test/{index}.jpg",
-            "avatar": "",
-        }
-        for index in range(4)
-    ]
-
-    visible = plugin._draw_snapshot_mini_section(image, draw, (10, 10, 376, 129), "LIVE TOO", cards, theme)
-
-    assert visible == 4
-    assert image.getpixel((82, 50)) == (24, 180, 240)
-    assert image.getpixel((274, 50)) == (220, 90, 50)
-    assert image.getpixel((82, 106)) == (90, 160, 120)
-    assert image.getpixel((274, 106)) == (180, 120, 220)
-
-
-def test_snapshot_mini_card_uses_platform_text_and_uptime_instead_of_live_dot():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    image = Image.new("RGB", (260, 120), theme["bg"])
-    real_draw = ImageDraw.Draw(image)
-    seen = {"texts": [], "ellipses": []}
-
-    class DrawSpy:
-        def __getattr__(self, name):
-            return getattr(real_draw, name)
-
-        def text(self, xy, text, fill=None, font=None, *args, **kwargs):
-            seen["texts"].append((xy, text, fill))
-            return real_draw.text(xy, text, fill=fill, font=font, *args, **kwargs)
-
-        def ellipse(self, xy, fill=None, outline=None, *args, **kwargs):
-            seen["ellipses"].append((xy, fill, outline))
-            return real_draw.ellipse(xy, fill=fill, outline=outline, *args, **kwargs)
-
-    draw = DrawSpy()
-    cover = Image.new("RGB", (80, 50), (24, 180, 240))
-    avatar = Image.new("RGB", (40, 40), (240, 80, 32))
-
-    plugin._load_cover_source = lambda url, cache_seconds: cover if url == "https://covers.test/live.jpg" else None
-    plugin._load_avatar_source = lambda url, cache_seconds: avatar if url == "https://avatars.test/live.png" else None
-
-    def fail_platform_badge(*args, **kwargs):
-        raise AssertionError("mini cards should use platform text, not platform badge icons")
-
-    plugin._draw_platform_badge = fail_platform_badge
-    now = 1_700_000_000.0
-    card = {
-        "platform": "twitch",
-        "id": "live-cover",
-        "owner": "Live Cover",
-        "label": "",
-        "title": "Live stream",
-        "status": "live",
-        "is_fav": False,
-        "heat": 0,
-        "start_time": (now - 3720) * 1000,
-        "cover": "https://covers.test/live.jpg",
-        "avatar": "https://avatars.test/live.png",
-    }
-
-    original_time = live_radar_module.time.time
-    try:
-        live_radar_module.time.time = lambda: now
-        plugin._draw_snapshot_mini_card(image, draw, (10, 20, 220, 76), card, theme)
-    finally:
-        live_radar_module.time.time = original_time
-
-    meta_pixels = set(image.crop((160, 58, 220, 80)).get_flattened_data())
-    assert theme["live_muted"] in meta_pixels
-    assert any(text == "TW" and fill == theme["live_muted"] for _xy, text, fill in seen["texts"])
-    assert any(text == "1h 02m" and fill == LIVE_STATUS_DOT for _xy, text, fill in seen["texts"])
-    assert not any(fill == LIVE_STATUS_DOT or outline == LIVE_STATUS_DOT for _xy, fill, outline in seen["ellipses"])
-
-
-def test_dashboard_uses_snapshot_mini_when_no_extra_live():
-    plugin = _plugin()
-    theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    seen = {}
-
-    def draw_snapshot_mini(_image, _draw, _box, _title, cards, _theme, max_items=4, snapshot_cache_seconds=90, avatar_cache_seconds=0, caption=None, live_count=None):
-        seen["live_count"] = live_count
-        seen["ids"] = [card["id"] for card in cards]
-        seen["caption"] = caption
-        return len(cards)
-
-    def fail_live_queue(*_args, **_kwargs):
-        raise AssertionError("live queue should not draw when there are no extra live cards")
-
-    plugin._draw_snapshot_mini_section = draw_snapshot_mini
-    plugin._draw_live_queue_section = fail_live_queue
-    cards = [
-        {
-            "platform": "twitch",
-            "id": "xqc",
-            "owner": "xQc",
-            "label": "",
-            "title": "Live",
-            "status": "live",
-            "is_fav": False,
-            "heat": 10,
-            "start_time": None,
-            "cover": "",
-            "avatar": "",
-        },
-        {
-            "platform": "douyu",
-            "id": "recent-cover",
-            "owner": "Recent Cover",
-            "label": "",
-            "title": "Recent",
-            "status": "offline",
-            "is_fav": False,
-            "heat": 0,
-            "start_time": None,
-            "cover": "https://covers.test/recent.jpg",
-            "avatar": "",
-        },
-    ]
-
-    plugin._render_dashboard(cards, (800, 480), theme, datetime.now(timezone.utc), False, None)
-
-    assert seen["ids"] == ["recent-cover"]
-    assert seen["caption"] == "quiet slots"
-    assert seen["live_count"] == sum(card["status"] == "live" for card in cards)
-
-
 def test_dashboard_uses_the_cover_wall_for_any_extra_live_cards():
     plugin = _plugin()
     theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
     seen = {}
-
-    def fail_snapshot_mini(*_args, **_kwargs):
-        raise AssertionError("snapshot mini only fills the quiet slots when nobody else is live")
 
     def draw_live_queue(_image, _draw, _box, title, cards, _theme, max_items, **_kwargs):
         seen["title"] = title
         seen["ids"] = [card["id"] for card in cards]
         return len(cards)
 
-    plugin._draw_snapshot_mini_section = fail_snapshot_mini
     plugin._draw_live_queue_section = draw_live_queue
 
     plugin._render_dashboard(_live_cards(7), (800, 480), theme, datetime.now(timezone.utc), False, None)
@@ -4176,9 +3747,6 @@ def test_dashboard_draws_the_cover_wall_for_many_live_cards():
     theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
     seen = {}
 
-    def fail_snapshot_mini(*_args, **_kwargs):
-        raise AssertionError("snapshot mini only fills the quiet slots when nobody else is live")
-
     def draw_live_queue(_image, _draw, _box, title, cards, _theme, max_items, avatar_cache_seconds=0, show_snapshot=False, snapshot_cache_seconds=0, live_total=None):
         seen["title"] = title
         seen["count"] = len(cards)
@@ -4186,7 +3754,6 @@ def test_dashboard_draws_the_cover_wall_for_many_live_cards():
         seen["snapshot_cache_seconds"] = snapshot_cache_seconds
         return len(cards)
 
-    plugin._draw_snapshot_mini_section = fail_snapshot_mini
     plugin._draw_live_queue_section = draw_live_queue
     cards = [
         {
@@ -4259,17 +3826,67 @@ def _bottom_boxes(plugin, cards, dimensions):
         seen["live"] = (box, max_items)
         return 0
 
-    def snapshot_mini(_image, _draw, box, *_args, **_kwargs):
-        seen["live"] = (box, None)
-        return 0
-
     plugin._draw_live_queue_section = live_queue
-    plugin._draw_snapshot_mini_section = snapshot_mini
     plugin._draw_compact_section = lambda _image, _draw, box, *_args, **_kwargs: seen.__setitem__("offline", ("cards", box))
     plugin._draw_offline_list_section = lambda _image, _draw, box, *_args, **_kwargs: seen.__setitem__("offline", ("list", box))
     theme = plugin._theme({"themeMode": "light"}, FakeDeviceConfig())
     plugin._render_dashboard(cards, dimensions, theme, datetime.now(timezone.utc), False, None, {"show_snapshots": True})
     return seen
+
+
+@pytest.mark.parametrize("live", [0, 1, 3])
+def test_offline_takes_the_whole_row_when_live_now_shows_every_stream(live):
+    seen = _bottom_boxes(_plugin(), _live_cards(live) + _offline_cards(5), (800, 480))
+
+    kind, (x, _y, w, _h) = seen["offline"]
+    assert "live" not in seen
+    assert (kind, x, x + w) == ("list", 16, 800 - 16)
+
+
+def test_offline_reaches_the_left_margin_beside_the_replay_wall():
+    seen = _bottom_boxes(_plugin(), _live_cards(3) + _replay_cards(5) + _offline_cards(20), (800, 480))
+
+    _kind, (x, _y, w, _h) = seen["offline"]
+    (replay_x, _replay_y, replay_w, _replay_h), _max_items = seen["live"]  # the only wall drawn is REPLAY
+    assert x == 16 and x + w + 14 == replay_x and replay_x + replay_w == 800 - 16
+    assert w > 2 * replay_w
+
+
+def test_a_wide_offline_list_reads_across_in_equal_columns():
+    plugin = _plugin()
+    theme = plugin._theme({"themeMode": "light"}, FakeDeviceConfig())
+    image = Image.new("RGB", (800, 160), theme["bg"])
+    rows = []
+    plugin._draw_offline_list_row = lambda _image, _draw, box, card, *_args: rows.append((card["id"], box))
+
+    shown = plugin._draw_offline_list_section(
+        image, ImageDraw.Draw(image), (16, 10, 555, 129), "OFFLINE", _offline_cards(20), theme, max_items=4)
+
+    assert shown == 12 and [card_id for card_id, _box in rows] == [f"offline{index}" for index in range(12)]
+    assert [box[0] for _id, box in rows[:3]] == [16, 201, 386] and {box[1] for _id, box in rows[:3]} == {34}
+    assert {box[2] for _id, box in rows} == {185} and rows[-1][1][1] + rows[-1][1][3] == 139
+
+    rows.clear()
+    plugin._draw_offline_list_section(
+        image, ImageDraw.Draw(image), (16, 10, 555, 129), "OFFLINE", _offline_cards(3), theme, max_items=4)
+    assert [box[2] for _id, box in rows] == [555] * 3
+
+
+@pytest.mark.parametrize("height", [26, 27, 35])
+def test_an_offline_row_keeps_a_chinese_name_and_title_inside_it(height):
+    plugin = _plugin()
+    theme = plugin._theme({"themeMode": "light"}, FakeDeviceConfig())
+    image = Image.new("RGB", (220, 60), theme["bg"])
+    texts = []
+    draw = _TextSpy(ImageDraw.Draw(image), texts)
+    card = _queue_row_card(platform="bilibili", status="offline", owner="不死鸟总监", title="足球经理27 正式版")
+
+    plugin._draw_offline_list_row(image, draw, (10, 10, 185, height), card, theme)
+
+    lines = [(xy, font) for xy, text, _fill, font in texts if text in (card["owner"], card["title"])]
+    assert len(lines) == 2
+    extents = [(xy[1] + plugin._glyph_extent(font)[0], xy[1] + plugin._glyph_extent(font)[1]) for xy, font in lines]
+    assert 10 + 2 <= extents[0][0] and extents[0][1] < extents[1][0] and extents[1][1] <= 10 + height - 2
 
 
 def test_dense_live_dashboard_widens_live_too_and_slims_offline():
@@ -4922,7 +4539,7 @@ def _replay_cards(count):
 def test_replays_get_a_framed_wall_beside_a_slim_offline_list(live):
     plugin = _plugin()
     theme = plugin._theme({"themeMode": "dark"}, FakeDeviceConfig())
-    walls, slim, compact, mini = [], [], [], []
+    walls, slim, compact = [], [], []
 
     def queue(_image, _draw, box, title, cards, _theme, max_items, **kwargs):
         walls.append((title, box, [card["id"] for card in cards], kwargs.get("replay", False)))
@@ -4931,7 +4548,6 @@ def test_replays_get_a_framed_wall_beside_a_slim_offline_list(live):
     plugin._draw_live_queue_section = queue
     plugin._draw_offline_list_section = lambda _image, _draw, box, *_args, **_kwargs: slim.append(box)
     plugin._draw_compact_section = lambda *_args, **_kwargs: compact.append(True)
-    plugin._draw_snapshot_mini_section = lambda _i, _d, _b, _t, cards, *_a, **_k: mini.extend(card["id"] for card in cards)
 
     cards = _live_cards(live) + _replay_cards(5) + _offline_cards(4)
     plugin._render_dashboard(cards, (800, 480), theme, datetime.now(timezone.utc), False, None)
@@ -4943,7 +4559,6 @@ def test_replays_get_a_framed_wall_beside_a_slim_offline_list(live):
     offline_box, replay_box = slim[0], replay[0][1]
     assert offline_box[0] + offline_box[2] < replay_box[0]
     assert replay_box[2] >= 190 and offline_box[2] >= 150
-    assert not any(card_id.startswith("replay") for card_id in mini)
 
 
 def test_without_replays_the_offline_column_keeps_its_layout():
