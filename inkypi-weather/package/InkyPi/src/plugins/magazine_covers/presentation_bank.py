@@ -62,6 +62,9 @@ COVER_FRESH_SECONDS = 20 * 60 * 60
 HISTORICAL_FRESH_SECONDS = 30 * 24 * 60 * 60
 SELECTION_TIME_BAG_SIZE = 15
 EPOCH_RECENT_GUARD_SIZE = 12
+# Unseen covers without a featured one among them join the next round when fewer than this are
+# left; more than that are shown first, or a rare featured cover would keep starting new rounds.
+EPOCH_TAIL_SIZE = 6
 PERCEPTUAL_HASH_HAMMING_THRESHOLD = 6
 MAGAZINE_CATEGORIES = (
     "art_design",
@@ -1001,7 +1004,9 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             )
         )
         needs_new_epoch = not candidates or (
-            strict_editorial and not tail_has_editorial_group
+            strict_editorial
+            and not tail_has_editorial_group
+            and len(tail_candidates) < EPOCH_TAIL_SIZE
         )
         if needs_new_epoch:
             candidates = self._new_epoch_candidates(profile, ready, fit_mode=fit_mode)
@@ -1036,19 +1041,25 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
                     strict_editorial=strict_editorial,
                 )
             except RuntimeError:
-                fallback = self._committed_compliant_current(profile, ready)
-                if strict_editorial and fallback is not None:
-                    return fallback
-                raise
+                if not strict_editorial:
+                    raise
+                chosen = []
+        if strict_editorial and not _triptych_group_is_compliant(chosen):
+            # One featured cover beside two discoveries is the mix the page prefers, not a
+            # condition for changing it: without a featured cover to spare, any three do.
+            working, chosen, reset_seen = self._any_triptych(
+                profile,
+                ready,
+                tail_candidates,
+                rotation_mode=rotation_mode,
+                historical_percent=slot_percent,
+            )
+            if not chosen:
+                held = self._committed_current(profile, ready)
+                if held is not None:
+                    return held
         if not chosen:
             raise RuntimeError("Magazine presentation bank could not choose a cover")
-        if strict_editorial and not _triptych_group_is_compliant(chosen):
-            fallback = self._committed_compliant_current(profile, ready)
-            if fallback is not None:
-                return fallback
-            raise RuntimeError(
-                "Magazine presentation bank lacks a compliant editorial triptych"
-            )
         return {
             "record_keys": [record["record_key"] for record in chosen],
             "request_id": None,
@@ -1058,18 +1069,54 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             "rotation_state": self._rotation_state(working),
         }
 
-    def _committed_compliant_current(self, profile, ready):
+    def _any_triptych(
+        self,
+        profile,
+        ready,
+        unseen,
+        *,
+        rotation_mode,
+        historical_percent,
+    ):
+        """Three covers whatever their tier: unseen ones, else ones not shown lately, else any
+        not on screen. Returns the rotation state after them, the covers (none when the bank
+        holds fewer than three others) and whether a new round of the bank begins."""
+        working = deepcopy(profile)
+        candidates = unseen
+        reset_seen = len(candidates) < 3
+        if reset_seen:
+            candidates = self._new_epoch_candidates(profile, ready, fit_mode="triptych")
+            if len(candidates) < 3:
+                current_keys = set((profile.get("current_selection") or {}).get("record_keys", []))
+                candidates = [
+                    record
+                    for record in _unique_content_records(ready)
+                    if record.get("record_key") not in current_keys
+                ]
+            if len(candidates) < 3:
+                return working, [], False
+            working["selection_time_bag"] = []
+            working["selection_time_bag_cursor"] = 0
+            working["selection_time_bag_historical_percent"] = None
+            working["category_bags"] = {category: [] for category in MAGAZINE_CATEGORIES}
+        chosen = self._take_from_selection_time_bag(
+            working,
+            candidates,
+            ready=ready,
+            count=3,
+            rotation_mode=rotation_mode,
+            historical_percent=historical_percent,
+            strict_editorial=False,
+        )
+        return working, chosen, reset_seen
+
+    def _committed_current(self, profile, ready):
+        """The group last shown, if all its covers are still ready."""
         current = profile.get("current_selection")
         if not self._selection_matches_committed_group(profile, current):
             return None
-        by_key = {record.get("record_key"): record for record in ready}
-        records = [
-            by_key.get(record_key)
-            for record_key in current.get("record_keys") or []
-        ]
-        if any(record is None for record in records) or not _triptych_group_is_compliant(
-            records
-        ):
+        ready_keys = {record.get("record_key") for record in ready}
+        if not set(current.get("record_keys") or []) <= ready_keys:
             return None
         return deepcopy(current)
 
@@ -1099,6 +1146,12 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
 
     def unseen_ready_count(self, profile, ready):
         return len(self._unseen_ready_records(profile, ready))
+
+    def unseen_featured_count(self, profile, ready):
+        return sum(
+            record.get("curation_tier") == "featured"
+            for record in self._unseen_ready_records(profile, ready)
+        )
 
     def needs_unseen_refill(
         self,

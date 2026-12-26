@@ -241,6 +241,10 @@ DEFAULT_HISTORICAL_PERCENT = 80
 # Archives whose pictures no longer load: their catalog entries would only use up download attempts.
 UNREACHABLE_ARCHIVES = frozenset({"gallica"})
 HISTORICAL_CATALOG_PAGE_SIZE = 40
+# Each group is to hold one featured issue. They are about one in nine of the catalogue and stand
+# at the front of the library scan, so the bank is topped up with them apart from that scan.
+FEATURED_UNSEEN_TARGET = 4
+FEATURED_FETCH_LIMIT = 3
 MAX_PROVIDER_REDIRECTS = 4
 MAX_HTML_BYTES = 2 * 1024 * 1024
 MAX_IMAGE_BYTES = 16 * 1024 * 1024
@@ -619,6 +623,11 @@ class MagazineCovers(BasePlugin):
         )
         if refill_needed:
             profile["refill_in_progress"] = True
+        featured_source_ids = (
+            self._featured_sources_to_fetch(bank, profile, ready, sources, known_text_pages)
+            if comprehensive_mode and not force_refresh
+            else []
+        )
 
         live_record_keys = set()
         source_by_id = {self._source_id(source): source for source in sources}
@@ -684,6 +693,10 @@ class MagazineCovers(BasePlugin):
                 for source in ordered_sources
                 if self._source_id(source) not in existing_fresh_sources
             ]
+
+        work_source_ids = featured_source_ids + [
+            source_id for source_id in work_source_ids if source_id not in featured_source_ids
+        ]
 
         attempts = 0
         provider_successes = 0
@@ -769,9 +782,10 @@ class MagazineCovers(BasePlugin):
                             record = None
                 if source_id in scan_queue:
                     scan_queue.remove(source_id)
-                profile["hydration_cursor"] = (
-                    sources.index(source) + 1
-                ) % len(sources)
+                if source_id not in featured_source_ids:
+                    profile["hydration_cursor"] = (
+                        sources.index(source) + 1
+                    ) % len(sources)
                 if record is not None:
                     existing_fresh_sources.add(record["source_id"])
                     if provider_record is record and not record.get("_content_duplicate"):
@@ -1158,6 +1172,33 @@ class MagazineCovers(BasePlugin):
         if refreshed_at is None:
             return True
         return now - refreshed_at >= self._daily_library_refresh_interval(settings)
+
+    def _featured_sources_to_fetch(self, bank, profile, ready, sources, known_text_pages):
+        """A few featured issues to fetch when too few unseen ones are banked.
+
+        They are drawn at random, so an issue that cannot be downloaded does not stand in the way
+        of the others; issues already shown come only once all have been.
+        """
+        shortage = FEATURED_UNSEEN_TARGET - bank.unseen_featured_count(profile, ready)
+        if shortage <= 0:
+            return []
+        banked = {record.get("source_id") for record in profile["records"]}
+        featured = [
+            source_id
+            for source_id in (
+                self._source_id(source)
+                for source in sources
+                if source.get("curation_tier") == "featured"
+                and source.get("temporal_class") == "historical"
+            )
+            if source_id not in banked and source_id not in known_text_pages
+        ]
+        shown = set(profile.get("epoch_seen_cover_ids") or [])
+        for bucket in (profile.get("date_buckets") or {}).values():
+            shown.update(bucket.get("seen_source_ids") or [])
+        fresh = [source_id for source_id in featured if source_id not in shown]
+        pool = fresh or featured
+        return random.sample(pool, min(len(pool), shortage, FEATURED_FETCH_LIMIT))
 
     def _content_mode(self, settings):
         mode = str((settings or {}).get("contentMode") or "comprehensive").strip().lower()

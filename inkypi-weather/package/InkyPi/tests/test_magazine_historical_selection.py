@@ -964,7 +964,7 @@ def test_editorial_triptych_allows_single_category_and_publication_fallback(tmp_
     assert {record["publication"] for record in selected.values()} == {"Sports Weekly"}
 
 
-def test_editorial_triptych_shortage_fails_or_keeps_committed_compliant_group(tmp_path):
+def test_a_shortage_of_featured_covers_does_not_hold_the_page(tmp_path):
     bank = make_bank(tmp_path)
     _document, profile = bank.load_for_data()
     records = []
@@ -987,14 +987,14 @@ def test_editorial_triptych_shortage_fails_or_keeps_committed_compliant_group(tm
         )
     ready = bank.ready_records(profile, prune=False, now="2026-09-01T00:01:00+00:00")
 
-    with pytest.raises(RuntimeError, match="compliant editorial triptych"):
-        bank.choose_selection(
-            profile,
-            ready[1:13],
-            "triptych",
-            "sequential",
-            selection_hold_hours=3,
-        )
+    without_featured = bank.choose_selection(
+        profile,
+        ready[1:13],
+        "triptych",
+        "sequential",
+        selection_hold_hours=3,
+    )
+    assert len(set(without_featured["record_keys"])) == 3
 
     sparse_tier_selection = bank.choose_selection(
         profile,
@@ -1027,7 +1027,7 @@ def test_editorial_triptych_shortage_fails_or_keeps_committed_compliant_group(tm
     profile["current_selection"] = current
     profile["current_selection_committed_at"] = "2026-09-01T00:00:00+00:00"
     profile["committed_selection_record_keys"] = list(current["record_keys"])
-    held = bank.choose_selection(
+    replacement = bank.choose_selection(
         profile,
         ready,
         "triptych",
@@ -1035,7 +1035,96 @@ def test_editorial_triptych_shortage_fails_or_keeps_committed_compliant_group(tm
         selection_hold_hours=3,
         now="2026-09-01T04:00:00+00:00",
     )
-    assert held == current
+    assert len(replacement["record_keys"]) == 3
+    assert not set(replacement["record_keys"]) & set(current["record_keys"])
+    assert replacement["reset_seen"] is False
+
+
+def test_the_page_changes_at_every_showing_when_only_the_shown_group_has_a_featured_cover(tmp_path):
+    """The state found on the device: 35 discovery covers, and the one featured cover on screen."""
+    bank = make_bank(tmp_path)
+    document, profile = bank.load_for_data()
+    records = []
+    for index in range(36):
+        publication = f"Stuck Publication {index}"
+        records.append(
+            bank.ingest(
+                profile,
+                source(publication),
+                cover(
+                    index + 520,
+                    publication=publication,
+                    temporal_class="historical",
+                    curation_tier="featured" if index == 0 else "discovery",
+                ),
+                cover_image(index + 520),
+                fetched_at="2026-09-01T00:00:00+00:00",
+            )
+        )
+    shown = [record["record_key"] for record in records[:3]]
+    profile["current_selection"] = {
+        "record_keys": shown,
+        "request_id": "0" * 32,
+        "date_key": "2026-09-01",
+        "layout": "triptych",
+        "reset_seen": False,
+    }
+    profile["current_selection_committed_at"] = "2026-09-01T00:00:00+00:00"
+    profile["committed_selection_record_keys"] = list(shown)
+    profile["recent_cover_ids"] = [record["cover_id"] for record in records[:3]]
+
+    groups = [shown]
+    for step in range(1, 9):
+        now = f"2026-09-{1 + step:02d}T00:00:00+00:00"
+        ready = bank.ready_records(profile, prune=False, now=now)
+        selection = bank.choose_selection(
+            profile, ready, "triptych", "random", selection_hold_hours=3, now=now
+        )
+        request_id = f"{step:032x}"
+        bank.set_pending(
+            document, profile, request(request_id, origin="before", requested_at=now), selection
+        )
+        assert bank.reconcile_receipt(
+            document, profile, receipt(request_id, display=f"shown-{step}", committed_at=now)
+        ), f"showing {step} brought no new group"
+        groups.append(list(selection["record_keys"]))
+
+    assert all(len(set(group)) == 3 for group in groups)
+    assert all(not set(before) & set(after) for before, after in zip(groups, groups[1:]))
+    discovery = [key for group in groups[1:] for key in group if key != shown[0]]
+    assert len(discovery) == len(set(discovery)), "a cover came back while others were still unseen"
+
+
+def test_a_group_stays_when_the_bank_holds_too_few_other_covers(tmp_path):
+    bank = make_bank(tmp_path)
+    _document, profile = bank.load_for_data()
+    records = [
+        bank.ingest(
+            profile,
+            source(f"Few Publication {index}"),
+            cover(index + 560, publication=f"Few Publication {index}", curation_tier="discovery"),
+            cover_image(index + 560),
+            fetched_at="2026-09-01T00:00:00+00:00",
+        )
+        for index in range(5)
+    ]
+    current = {
+        "record_keys": [record["record_key"] for record in records[:3]],
+        "request_id": "0" * 32,
+        "date_key": "2026-09-01",
+        "layout": "triptych",
+        "reset_seen": False,
+    }
+    profile["current_selection"] = current
+    profile["current_selection_committed_at"] = "2026-09-01T00:00:00+00:00"
+    profile["committed_selection_record_keys"] = list(current["record_keys"])
+    ready = bank.ready_records(profile, prune=False, now="2026-09-01T04:00:00+00:00")
+
+    selection = bank.choose_selection(
+        profile, ready, "triptych", "random", selection_hold_hours=3, now="2026-09-01T04:00:00+00:00"
+    )
+
+    assert selection == current
 
 
 def test_same_instance_settings_migration_preserves_protected_selections(tmp_path):
@@ -1506,7 +1595,7 @@ def test_tier_short_epoch_tail_combines_with_guarded_new_epoch_candidates(tmp_pa
     assert selected_ids.isdisjoint(recent_guard)
 
 
-def test_epoch_rollover_keeps_current_when_guard_excludes_every_featured_cover(
+def test_epoch_rollover_moves_on_when_guard_excludes_every_featured_cover(
     tmp_path,
 ):
     bank = make_bank(tmp_path)
@@ -1559,5 +1648,9 @@ def test_epoch_rollover_keeps_current_when_guard_excludes_every_featured_cover(
         now="2026-09-01T04:00:00+00:00",
     )
 
-    assert selection == profile["current_selection"]
+    by_key = {record["record_key"]: record for record in records}
+    selected_ids = {by_key[key]["cover_id"] for key in selection["record_keys"]}
+    assert len(selected_ids) == 3
+    assert selected_ids.isdisjoint(profile["recent_cover_ids"])
+    assert selection["reset_seen"] is True
     assert profile["selection_epoch"] == 0
