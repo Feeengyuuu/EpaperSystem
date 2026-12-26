@@ -689,62 +689,22 @@ def test_comprehensive_refill_stays_active_until_bank_is_full(
     assert complete_profile["refill_in_progress"] is False
 
 
-def full_discovery_bank(plugin, settings, now):
-    """A full bank of discovery covers, as left once the scan has passed the featured issues."""
-    bank = plugin._presentation_bank(
-        settings, (800, 480), "2026-09-01", plugin._sources_from_settings(settings)
-    )
-    document, profile = bank.load_for_data()
-    for index in range(36):
-        name = f"Discovery {index:02d}"
-        bank.ingest(
-            profile,
-            {"name": name, "url": f"https://archive.org/details/discovery-{index:02d}",
-             "source_id": f"archive:discovery:{index:03d}"},
-            {
-                "cover_id": f"archive:discovery:{index:03d}",
-                "publication": name,
-                "category": "sports",
-                "temporal_class": "historical",
-                "curation_tier": "discovery",
-                "image_url": f"https://archive.org/download/discovery-{index:02d}/page/n0_w600.jpg",
-                "page_url": f"https://archive.org/details/discovery-{index:02d}",
-                "title": f"{name} issue",
-            },
-            cover_image(index),
-            fetched_at=now,
-        )
-    return bank, document, profile
-
-
-def test_a_full_bank_without_unseen_featured_covers_fetches_a_few_of_them(tmp_path, monkeypatch):
+def test_a_random_page_looks_for_covers_anywhere_in_the_library(tmp_path, monkeypatch):
     plugin = make_plugin(tmp_path)
-    settings = comprehensive_settings(instance_uuid="featured-refill")
+    settings = {**comprehensive_settings(instance_uuid="random-refill"), "rotationMode": "random"}
     now = datetime(2026, 9, 1, 0, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(plugin, "_now_utc", lambda: now)
     monkeypatch.setattr(plugin, "_presentation_date_key", lambda _device: "2026-09-01")
     monkeypatch.setattr(magazine_module, "write_context", lambda *_args, **_kwargs: None)
-    candidates = [catalog_candidate(index) for index in range(60)]
-    sources = [plugin._candidate_source(candidate) for candidate in candidates]
-    featured_ids = {
-        plugin._source_id(item) for item in sources if item["curation_tier"] == "featured"
-    }
-    shown_id = sorted(featured_ids)[0]
-    bank, document, profile = full_discovery_bank(plugin, settings, now)
-    profile["library_pool_key"] = plugin._pool_key(sources)
-    profile["library_refreshed_at"] = now.isoformat()
-    profile["hydration_cursor"] = 50
-    profile["refill_in_progress"] = False
-    profile["epoch_seen_cover_ids"] = [shown_id]
-    bank.save(document)
+    sources = [plugin._candidate_source(catalog_candidate(index)) for index in range(60)]
     monkeypatch.setattr(plugin, "_comprehensive_data_sources", lambda *_args, **_kwargs: list(sources))
+    monkeypatch.setattr(magazine_module.random, "randrange", lambda size: size - 20)
     loaded = []
 
     def load_cover(item, *_args, **_kwargs):
         loaded.append(plugin._source_id(item))
-        index = 100 + len(loaded)
         return {
-            "image": cover_image(index),
+            "image": cover_image(100 + len(loaded)),
             "image_url": item["historical_candidate"]["cover_url"],
             "page_url": item["url"],
             "title": item["name"],
@@ -753,18 +713,9 @@ def test_a_full_bank_without_unseen_featured_covers_fetches_a_few_of_them(tmp_pa
     monkeypatch.setattr(plugin, "_load_cover", load_cover)
 
     plugin.generate_image(settings, DummyDeviceConfig())
-    first = list(loaded)
-    plugin.generate_image(settings, DummyDeviceConfig())
-    plugin.generate_image(settings, DummyDeviceConfig())
 
-    assert len(first) == magazine_module.FEATURED_FETCH_LIMIT
-    assert len(loaded) == magazine_module.FEATURED_UNSEEN_TARGET + 1  # one of them is the page's own
-    assert len(loaded) == len(set(loaded))
-    assert set(loaded) <= featured_ids - {shown_id}
-    _state, saved = profile_state(plugin, "featured-refill")
-    assert saved["hydration_cursor"] == 50
-    assert len(saved["records"]) == 36
-    assert sum(record["curation_tier"] == "featured" for record in saved["records"]) == len(loaded)
+    assert loaded == [plugin._source_id(item) for item in sources[40:46]]
+    assert plugin._hydration_start({"hydration_cursor": 7}, sources, {**settings, "rotationMode": "sequential"}) == 7
 
 
 def test_three_hour_hold_uses_trusted_display_time_and_rotates_at_boundary(

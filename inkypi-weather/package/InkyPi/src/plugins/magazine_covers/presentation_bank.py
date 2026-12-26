@@ -62,9 +62,6 @@ COVER_FRESH_SECONDS = 20 * 60 * 60
 HISTORICAL_FRESH_SECONDS = 30 * 24 * 60 * 60
 SELECTION_TIME_BAG_SIZE = 15
 EPOCH_RECENT_GUARD_SIZE = 12
-# Unseen covers without a featured one among them join the next round when fewer than this are
-# left; more than that are shown first, or a rare featured cover would keep starting new rounds.
-EPOCH_TAIL_SIZE = 6
 PERCEPTUAL_HASH_HAMMING_THRESHOLD = 6
 MAGAZINE_CATEGORIES = (
     "art_design",
@@ -984,80 +981,42 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
 
         slot_percent = _historical_percent(historical_percent)
         count = 3 if str(fit_mode).lower() in {"triptych", "three_covers", "gallery"} else 1
-        comprehensive_triptych = count == 3 and hold_seconds > 0
-        if comprehensive_triptych and len(ready) < 3:
-            count = 1
-        strict_editorial = comprehensive_triptych and len(ready) >= 3
+        full_group = count == 3 and hold_seconds > 0
+        if full_group and len(ready) < 3:
+            count, full_group = 1, False
         working = deepcopy(profile)
         candidates = self._unseen_ready_records(
             profile,
             ready,
             block_pending=False,
         )
-        reset_seen = False
-        epoch_bridge = None
-        tail_candidates = list(candidates)
-        tail_has_editorial_group = bool(
-            _assemble_available_editorial_groups(
-                tail_candidates,
-                max_groups=1,
-            )
-        )
-        needs_new_epoch = not candidates or (
-            strict_editorial
-            and not tail_has_editorial_group
-            and len(tail_candidates) < EPOCH_TAIL_SIZE
-        )
-        if needs_new_epoch:
+        leftover = []
+        reset_seen = not candidates or (full_group and len(candidates) < count)
+        if reset_seen:
+            # The bank has been shown through: the few covers left open the next round.
+            leftover = candidates
             candidates = self._new_epoch_candidates(profile, ready, fit_mode=fit_mode)
-            reset_seen = True
+            if full_group and len(candidates) < count:
+                candidates = self._not_on_screen(profile, ready)
+            if full_group and len(candidates) < count:
+                held = self._committed_current(profile, ready)
+                if held is not None:
+                    return held
             working["selection_time_bag"] = []
             working["selection_time_bag_cursor"] = 0
             working["selection_time_bag_historical_percent"] = None
             working["category_bags"] = {
                 category: [] for category in MAGAZINE_CATEGORIES
             }
-            if strict_editorial and tail_candidates:
-                epoch_bridge = _assemble_epoch_bridge_editorial_group(
-                    tail_candidates,
-                    candidates,
-                )
-        if epoch_bridge:
-            chosen = epoch_bridge
-            working["selection_time_bag"] = [
-                record["cover_id"] for record in chosen
-            ]
-            working["selection_time_bag_cursor"] = len(chosen)
-            working["selection_time_bag_historical_percent"] = slot_percent
-        else:
-            try:
-                chosen = self._take_from_selection_time_bag(
-                    working,
-                    candidates,
-                    ready=ready,
-                    count=count,
-                    rotation_mode=rotation_mode,
-                    historical_percent=slot_percent,
-                    strict_editorial=strict_editorial,
-                )
-            except RuntimeError:
-                if not strict_editorial:
-                    raise
-                chosen = []
-        if strict_editorial and not _triptych_group_is_compliant(chosen):
-            # One featured cover beside two discoveries is the mix the page prefers, not a
-            # condition for changing it: without a featured cover to spare, any three do.
-            working, chosen, reset_seen = self._any_triptych(
-                profile,
-                ready,
-                tail_candidates,
-                rotation_mode=rotation_mode,
-                historical_percent=slot_percent,
-            )
-            if not chosen:
-                held = self._committed_current(profile, ready)
-                if held is not None:
-                    return held
+        chosen = self._take_from_selection_time_bag(
+            working,
+            candidates,
+            ready=ready,
+            count=count,
+            rotation_mode=rotation_mode,
+            historical_percent=slot_percent,
+            first=leftover,
+        )
         if not chosen:
             raise RuntimeError("Magazine presentation bank could not choose a cover")
         return {
@@ -1069,46 +1028,14 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             "rotation_state": self._rotation_state(working),
         }
 
-    def _any_triptych(
-        self,
-        profile,
-        ready,
-        unseen,
-        *,
-        rotation_mode,
-        historical_percent,
-    ):
-        """Three covers whatever their tier: unseen ones, else ones not shown lately, else any
-        not on screen. Returns the rotation state after them, the covers (none when the bank
-        holds fewer than three others) and whether a new round of the bank begins."""
-        working = deepcopy(profile)
-        candidates = unseen
-        reset_seen = len(candidates) < 3
-        if reset_seen:
-            candidates = self._new_epoch_candidates(profile, ready, fit_mode="triptych")
-            if len(candidates) < 3:
-                current_keys = set((profile.get("current_selection") or {}).get("record_keys", []))
-                candidates = [
-                    record
-                    for record in _unique_content_records(ready)
-                    if record.get("record_key") not in current_keys
-                ]
-            if len(candidates) < 3:
-                return working, [], False
-            working["selection_time_bag"] = []
-            working["selection_time_bag_cursor"] = 0
-            working["selection_time_bag_historical_percent"] = None
-            working["category_bags"] = {category: [] for category in MAGAZINE_CATEGORIES}
-        chosen = self._take_from_selection_time_bag(
-            working,
-            candidates,
-            ready=ready,
-            count=3,
-            rotation_mode=rotation_mode,
-            historical_percent=historical_percent,
-            strict_editorial=False,
-        )
-        return working, chosen, reset_seen
+    @staticmethod
+    def _not_on_screen(profile, ready):
+        current_keys = set((profile.get("current_selection") or {}).get("record_keys", []))
+        return [
+            record
+            for record in _unique_content_records(ready)
+            if record.get("record_key") not in current_keys
+        ]
 
     def _committed_current(self, profile, ready):
         """The group last shown, if all its covers are still ready."""
@@ -1146,12 +1073,6 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
 
     def unseen_ready_count(self, profile, ready):
         return len(self._unseen_ready_records(profile, ready))
-
-    def unseen_featured_count(self, profile, ready):
-        return sum(
-            record.get("curation_tier") == "featured"
-            for record in self._unseen_ready_records(profile, ready)
-        )
 
     def needs_unseen_refill(
         self,
@@ -1219,7 +1140,7 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
         count,
         rotation_mode,
         historical_percent,
-        strict_editorial,
+        first=(),
     ):
         candidate_by_cover_id = {
             record["cover_id"]: record
@@ -1246,10 +1167,6 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
             and profile.get("selection_time_bag_historical_percent") == historical_percent
             and len(selected_ids) == min(count, len(candidate_by_cover_id))
             and all(cover_id in candidate_by_cover_id for cover_id in selected_ids)
-            and (
-                not strict_editorial
-                or _triptych_bag_is_compliant(bag, ready_by_cover_id)
-            )
         )
         if not bag_is_reusable:
             bag = self._build_selection_time_bag(
@@ -1257,7 +1174,7 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
                 candidates,
                 rotation_mode=rotation_mode,
                 historical_percent=historical_percent,
-                strict_editorial=strict_editorial,
+                first=first,
             )
             cursor = 0
         selected_ids = bag[cursor : cursor + count]
@@ -1273,110 +1190,31 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
         *,
         rotation_mode,
         historical_percent,
-        strict_editorial,
+        first=(),
     ):
+        """The next covers to show: ``first``, then a draw that keeps the historical share."""
         ordered = self._category_bag_order(profile, candidates, rotation_mode=rotation_mode)
         bag_size = min(SELECTION_TIME_BAG_SIZE, len(ordered))
-        if strict_editorial:
-            bag_size -= bag_size % 3
-            if bag_size < 3:
-                raise RuntimeError(
-                    "Magazine presentation bank lacks a compliant editorial triptych"
-                )
-            if bag_size < SELECTION_TIME_BAG_SIZE:
-                assembled = _assemble_available_editorial_groups(
-                    ordered,
-                    max_groups=bag_size // 3,
-                )
-                if not assembled:
-                    raise RuntimeError(
-                        "Magazine presentation bank lacks a compliant editorial triptych"
-                    )
-                bag = [record["cover_id"] for record in assembled]
-                selected_cover_ids = set(bag)
-                for category in MAGAZINE_CATEGORIES:
-                    profile["category_bags"][category] = [
-                        cover_id
-                        for cover_id in profile["category_bags"].get(category, [])
-                        if cover_id not in selected_cover_ids
-                    ]
-                return bag
-        selected = []
-        selected_ids = set()
-
-        def take(temporal_class, curation_tier, target):
-            matches = [
-                record
-                for record in ordered
-                if record["cover_id"] not in selected_ids
-                and record.get("temporal_class") == temporal_class
-                and record.get("curation_tier") == curation_tier
-            ]
-            for record in matches[:target]:
-                selected.append(record)
-                selected_ids.add(record["cover_id"])
-
         historical_target = _slot_target(bag_size, historical_percent)
-        latest_target = bag_size - historical_target
-        group_count = bag_size // 3
-        exact_allocation = _exact_editorial_temporal_allocation(
-            ordered,
-            historical_target=historical_target,
-            latest_target=latest_target,
-            group_count=group_count,
-            historical_percent=historical_percent,
-        )
-        if exact_allocation is None:
-            historical_featured = min(
-                historical_target,
-                _slot_target(group_count, historical_percent),
-            )
-            latest_featured = min(
-                latest_target,
-                group_count - historical_featured,
-            )
-        else:
-            historical_featured, latest_featured = exact_allocation
-        take("historical", "featured", historical_featured)
-        take("historical", "discovery", historical_target - historical_featured)
-        take("latest", "featured", latest_featured)
-        take("latest", "discovery", latest_target - latest_featured)
-
-        for temporal_class, target in (
-            ("historical", historical_target),
-            ("latest", latest_target),
-        ):
-            current = sum(record.get("temporal_class") == temporal_class for record in selected)
-            for record in ordered:
-                if current >= target:
-                    break
-                if record["cover_id"] in selected_ids or record.get("temporal_class") != temporal_class:
-                    continue
-                selected.append(record)
-                selected_ids.add(record["cover_id"])
-                current += 1
+        targets = {"historical": historical_target, "latest": bag_size - historical_target}
+        taken = {"historical": 0, "latest": 0}
+        selected = []
+        spare = []
         for record in ordered:
-            if len(selected) >= bag_size:
-                break
-            if record["cover_id"] not in selected_ids:
+            temporal_class = record.get("temporal_class")
+            if taken.get(temporal_class, 0) < targets.get(temporal_class, 0):
+                taken[temporal_class] += 1
                 selected.append(record)
-                selected_ids.add(record["cover_id"])
-
-        selected = selected[:bag_size]
-        assembled = _assemble_editorial_groups(selected)
-        if strict_editorial and not _triptych_bag_is_compliant(
-            [record["cover_id"] for record in assembled],
-            {record["cover_id"]: record for record in assembled},
-        ):
-            assembled = _assemble_available_editorial_groups(
-                ordered,
-                max_groups=bag_size // 3,
-            )
-            if not assembled:
-                raise RuntimeError(
-                    "Magazine presentation bank lacks compliant editorial triptychs"
-                )
-        bag = [record["cover_id"] for record in assembled]
+            else:
+                spare.append(record)
+        selected.extend(spare[:bag_size - len(selected)])
+        if _random_rotation(rotation_mode):
+            random.shuffle(selected)
+        first_ids = [record["cover_id"] for record in first]
+        bag = first_ids + [
+            record["cover_id"] for record in selected if record["cover_id"] not in first_ids
+        ]
+        bag = bag[:bag_size]
         selected_cover_ids = set(bag)
         for category in MAGAZINE_CATEGORIES:
             profile["category_bags"][category] = [
@@ -1401,11 +1239,7 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
 
     def _category_bag_order(self, profile, candidates, *, rotation_mode):
         candidate_by_cover_id = {record["cover_id"]: record for record in candidates}
-        random_mode = str(rotation_mode).strip().lower() not in {
-            "rotate",
-            "sequential",
-            "single",
-        }
+        random_mode = _random_rotation(rotation_mode)
         bags = {}
         for category in MAGAZINE_CATEGORIES:
             existing = [
@@ -1471,23 +1305,13 @@ class MagazinePresentationBank(kit.SelectionBookkeeping):
                     "three_covers",
                     "gallery",
                 }
-                current_is_editorial = (
-                    current.get("layout") == "triptych"
-                    and _triptych_group_is_compliant(current_records)
-                )
-                ready_has_editorial_group = bool(
-                    _assemble_available_editorial_groups(
-                        _unique_content_records(ready),
-                        max_groups=1,
-                    )
-                )
                 replace_uncommitted_current = (
                     triptych_requested
                     and hold_seconds > 0
                     and not self._selection_matches_committed_group(profile, current)
                     and not isinstance(profile.get("pending_selection"), dict)
-                    and not current_is_editorial
-                    and ready_has_editorial_group
+                    and len(current_records) < 3
+                    and len(_unique_content_records(ready)) >= 3
                 )
                 if not replace_uncommitted_current:
                     return current
@@ -2460,155 +2284,6 @@ def _bounded_unique_text_list(value, *, limit, text_limit):
     return result
 
 
-def _assemble_available_editorial_groups(records, *, max_groups):
-    featured = [
-        record for record in records if record.get("curation_tier") == "featured"
-    ]
-    discovery = [
-        record for record in records if record.get("curation_tier") == "discovery"
-    ]
-    groups = []
-    for featured_record in featured:
-        choices = []
-        for first_index, first in enumerate(discovery):
-            for second_index in range(first_index + 1, len(discovery)):
-                second = discovery[second_index]
-                if _triptych_group_is_compliant(
-                    [featured_record, first, second]
-                ):
-                    choices.append((first_index, second_index))
-        if not choices:
-            continue
-        usage = [0] * len(discovery)
-        for first_index, second_index in choices:
-            usage[first_index] += 1
-            usage[second_index] += 1
-        first_index, second_index = max(
-            choices,
-            key=lambda pair: (
-                len(
-                    {
-                        featured_record.get("category"),
-                        discovery[pair[0]].get("category"),
-                        discovery[pair[1]].get("category"),
-                    }
-                ),
-                len(
-                    {
-                        featured_record.get("publication"),
-                        discovery[pair[0]].get("publication"),
-                        discovery[pair[1]].get("publication"),
-                    }
-                ),
-                usage[pair[0]] + usage[pair[1]],
-                -pair[0],
-                -pair[1],
-            ),
-        )
-        first = discovery[first_index]
-        second = discovery[second_index]
-        groups.extend((featured_record, first, second))
-        for index in sorted((first_index, second_index), reverse=True):
-            discovery.pop(index)
-        if len(groups) // 3 >= max_groups:
-            break
-    return groups
-
-
-def _assemble_epoch_bridge_editorial_group(tail_records, epoch_candidates):
-    preferred_cover_ids = {
-        record.get("cover_id")
-        for record in tail_records
-        if isinstance(record, dict) and record.get("cover_id")
-    }
-    candidates = _unique_content_records(epoch_candidates)
-    featured = [
-        record for record in candidates if record.get("curation_tier") == "featured"
-    ]
-    discovery = [
-        record for record in candidates if record.get("curation_tier") == "discovery"
-    ]
-    choices = []
-    for featured_index, featured_record in enumerate(featured):
-        for first_index, first in enumerate(discovery):
-            for second_index in range(first_index + 1, len(discovery)):
-                second = discovery[second_index]
-                group = [featured_record, first, second]
-                if not _triptych_group_is_compliant(group):
-                    continue
-                choices.append(
-                    (
-                        sum(
-                            record.get("cover_id") in preferred_cover_ids
-                            for record in group
-                        ),
-                        len({record.get("category") for record in group}),
-                        len({record.get("publication") for record in group}),
-                        -featured_index,
-                        -first_index,
-                        -second_index,
-                        group,
-                    )
-                )
-    if not choices:
-        return []
-    return max(choices, key=lambda choice: choice[:-1])[-1]
-
-
-def _assemble_editorial_groups(records):
-    featured = [record for record in records if record.get("curation_tier") == "featured"]
-    discovery = [record for record in records if record.get("curation_tier") != "featured"]
-    groups = []
-    group_count = min(5, len(featured))
-    for featured_record in featured[:group_count]:
-        group = [featured_record]
-        for _index in range(2):
-            if not discovery:
-                break
-            used_categories = {record.get("category") for record in group}
-            used_publications = {record.get("publication") for record in group}
-            best_index = min(
-                range(len(discovery)),
-                key=lambda index: (
-                    discovery[index].get("category") in used_categories,
-                    discovery[index].get("publication") in used_publications,
-                    index,
-                ),
-            )
-            group.append(discovery.pop(best_index))
-        groups.extend(group)
-    remaining = featured[group_count:] + discovery
-    groups.extend(remaining)
-    return groups[: len(records)]
-
-
-def _triptych_group_is_compliant(records):
-    if len(records) != 3 or any(not isinstance(record, dict) for record in records):
-        return False
-    tiers = [record.get("curation_tier") for record in records]
-    return (
-        tiers.count("featured") == 1
-        and tiers.count("discovery") == 2
-        and len({record.get("cover_id") for record in records}) == 3
-    )
-
-
-def _triptych_bag_is_compliant(bag, record_by_cover_id):
-    if (
-        not isinstance(bag, list)
-        or not 3 <= len(bag) <= SELECTION_TIME_BAG_SIZE
-        or len(bag) % 3
-    ):
-        return False
-    records = [record_by_cover_id.get(cover_id) for cover_id in bag]
-    if any(record is None for record in records):
-        return False
-    return all(
-        _triptych_group_is_compliant(records[offset : offset + 3])
-        for offset in range(0, len(records), 3)
-    )
-
-
 def _normalize_temporal_class(value):
     normalized = str(value or "").strip().lower()
     if normalized in {"historical", "history", "archive", "archival"}:
@@ -2700,47 +2375,8 @@ def _slot_target(total, historical_percent):
     return min(total, max(0, (total * historical_percent + 50) // 100))
 
 
-def _exact_editorial_temporal_allocation(
-    records,
-    *,
-    historical_target,
-    latest_target,
-    group_count,
-    historical_percent,
-):
-    supply = {
-        (temporal_class, curation_tier): sum(
-            record.get("temporal_class") == temporal_class
-            and record.get("curation_tier") == curation_tier
-            for record in records
-        )
-        for temporal_class in ("historical", "latest")
-        for curation_tier in ("featured", "discovery")
-    }
-    feasible = []
-    for historical_featured in range(group_count + 1):
-        latest_featured = group_count - historical_featured
-        historical_discovery = historical_target - historical_featured
-        latest_discovery = latest_target - latest_featured
-        if historical_discovery < 0 or latest_discovery < 0:
-            continue
-        if (
-            historical_featured <= supply[("historical", "featured")]
-            and latest_featured <= supply[("latest", "featured")]
-            and historical_discovery <= supply[("historical", "discovery")]
-            and latest_discovery <= supply[("latest", "discovery")]
-        ):
-            feasible.append((historical_featured, latest_featured))
-    if not feasible:
-        return None
-    ideal_historical_featured = _slot_target(group_count, historical_percent)
-    return min(
-        feasible,
-        key=lambda allocation: (
-            abs(allocation[0] - ideal_historical_featured),
-            -allocation[0],
-        ),
-    )
+def _random_rotation(rotation_mode):
+    return str(rotation_mode).strip().lower() not in {"rotate", "sequential", "single"}
 
 
 def _selection_hold_seconds(value):

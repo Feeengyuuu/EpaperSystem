@@ -620,7 +620,7 @@ def test_unseen_low_water_interface_excludes_current_and_pending(tmp_path):
     assert bank.needs_unseen_refill(profile, ready) is True
 
 
-def test_persistent_time_bag_has_temporal_and_editorial_mix(tmp_path):
+def test_persistent_time_bag_keeps_the_temporal_mix_without_repeats(tmp_path):
     bank = make_bank(tmp_path)
     document, profile = bank.load_for_data()
     records = []
@@ -716,12 +716,6 @@ def test_persistent_time_bag_has_temporal_and_editorial_mix(tmp_path):
     assert len({record["cover_id"] for record in selected}) == 15
     assert sum(record["temporal_class"] == "historical" for record in selected) == 12
     assert sum(record["temporal_class"] == "latest" for record in selected) == 3
-    for offset in range(0, 15, 3):
-        group = selected[offset : offset + 3]
-        assert [record["curation_tier"] for record in group].count("featured") == 1
-        assert [record["curation_tier"] for record in group].count("discovery") == 2
-        assert len({record["category"] for record in group}) == 3
-        assert len({record["publication"] for record in group}) == 3
 
     assert len(active_profile["selection_time_bag"]) == 15
     assert active_profile["selection_time_bag_cursor"] == 15
@@ -770,7 +764,7 @@ def test_historical_percent_controls_the_persistent_fifteen_slot_bag(tmp_path):
         assert {by_cover_id[cover_id]["temporal_class"] for cover_id in bag} == {expected}
 
 
-def test_fifteen_slot_bag_keeps_exact_temporal_mix_when_latest_has_no_featured(
+def test_fifteen_slot_bag_keeps_exact_temporal_mix_of_one_publication(
     tmp_path,
 ):
     bank = make_bank(tmp_path)
@@ -816,10 +810,6 @@ def test_fifteen_slot_bag_keeps_exact_temporal_mix_when_latest_has_no_featured(
     assert len(bag_records) == 15
     assert sum(record["temporal_class"] == "historical" for record in bag_records) == 12
     assert sum(record["temporal_class"] == "latest" for record in bag_records) == 3
-    for offset in range(0, 15, 3):
-        group = bag_records[offset : offset + 3]
-        assert [record["curation_tier"] for record in group].count("featured") == 1
-        assert [record["curation_tier"] for record in group].count("discovery") == 2
 
 
 def test_epoch_and_bag_state_advance_only_after_matching_successful_receipt(tmp_path):
@@ -882,165 +872,7 @@ def test_epoch_and_bag_state_advance_only_after_matching_successful_receipt(tmp_
     assert profile["selection_time_bag_cursor"] == 3
 
 
-def test_partial_editorial_bank_uses_only_complete_compliant_triptychs(tmp_path):
-    bank = make_bank(tmp_path)
-    _document, profile = bank.load_for_data()
-    records = []
-    for index in range(6):
-        publication = f"Partial Publication {index}"
-        records.append(
-            bank.ingest(
-                profile,
-                source(publication),
-                cover(
-                    index + 260,
-                    publication=publication,
-                    category=EXPECTED_CATEGORIES[index],
-                    temporal_class="historical" if index < 5 else "latest",
-                    curation_tier="featured" if index in {0, 3} else "discovery",
-                ),
-                cover_image(index + 260),
-                fetched_at="2026-09-01T00:00:00+00:00",
-            )
-        )
-    ready = bank.ready_records(profile, prune=False, now="2026-09-01T00:01:00+00:00")
-
-    selection = bank.choose_selection(
-        profile,
-        ready,
-        "triptych",
-        "sequential",
-        selection_hold_hours=3,
-    )
-    bag = selection["rotation_state"]["selection_time_bag"]
-    by_cover_id = {record["cover_id"]: record for record in records}
-
-    assert len(bag) == 6
-    assert len(selection["record_keys"]) == 3
-    for offset in range(0, len(bag), 3):
-        group = [by_cover_id[cover_id] for cover_id in bag[offset : offset + 3]]
-        assert [record["curation_tier"] for record in group].count("featured") == 1
-        assert len({record["category"] for record in group}) == 3
-        assert len({record["publication"] for record in group}) == 3
-
-
-def test_editorial_triptych_allows_single_category_and_publication_fallback(tmp_path):
-    bank = make_bank(tmp_path)
-    _document, profile = bank.load_for_data()
-    records = []
-    for index in range(3):
-        records.append(
-            bank.ingest(
-                profile,
-                source("Sports Weekly"),
-                cover(
-                    index + 280,
-                    publication="Sports Weekly",
-                    category="sports",
-                    temporal_class="historical",
-                    curation_tier="featured" if index == 0 else "discovery",
-                ),
-                cover_image(index + 280),
-                fetched_at="2026-09-01T00:00:00+00:00",
-            )
-        )
-    ready = bank.ready_records(profile, prune=False, now="2026-09-01T00:01:00+00:00")
-
-    selection = bank.choose_selection(
-        profile,
-        ready,
-        "triptych",
-        "sequential",
-        selection_hold_hours=3,
-    )
-    selected = {
-        record["record_key"]: record for record in records
-        if record["record_key"] in selection["record_keys"]
-    }
-
-    assert len(selected) == 3
-    assert [record["curation_tier"] for record in selected.values()].count("featured") == 1
-    assert {record["category"] for record in selected.values()} == {"sports"}
-    assert {record["publication"] for record in selected.values()} == {"Sports Weekly"}
-
-
-def test_a_shortage_of_featured_covers_does_not_hold_the_page(tmp_path):
-    bank = make_bank(tmp_path)
-    _document, profile = bank.load_for_data()
-    records = []
-    for index in range(36):
-        publication = f"Shortage Publication {index}"
-        records.append(
-            bank.ingest(
-                profile,
-                source(publication),
-                cover(
-                    index + 220,
-                    publication=publication,
-                    category=EXPECTED_CATEGORIES[index] if index < 3 else "general_history",
-                    temporal_class="historical" if index < 15 else "latest",
-                    curation_tier="featured" if index == 0 else "discovery",
-                ),
-                cover_image(index + 220),
-                fetched_at="2026-09-01T00:00:00+00:00",
-            )
-        )
-    ready = bank.ready_records(profile, prune=False, now="2026-09-01T00:01:00+00:00")
-
-    without_featured = bank.choose_selection(
-        profile,
-        ready[1:13],
-        "triptych",
-        "sequential",
-        selection_hold_hours=3,
-    )
-    assert len(set(without_featured["record_keys"])) == 3
-
-    sparse_tier_selection = bank.choose_selection(
-        profile,
-        ready,
-        "triptych",
-        "sequential",
-        selection_hold_hours=3,
-    )
-    by_key = {record["record_key"]: record for record in records}
-    sparse_tier_records = [
-        by_key[record_key] for record_key in sparse_tier_selection["record_keys"]
-    ]
-    assert len(sparse_tier_records) == 3
-    assert (
-        [record["curation_tier"] for record in sparse_tier_records].count("featured")
-        == 1
-    )
-    assert (
-        [record["curation_tier"] for record in sparse_tier_records].count("discovery")
-        == 2
-    )
-
-    current = {
-        "record_keys": [record["record_key"] for record in records[:3]],
-        "request_id": None,
-        "date_key": "2026-09-01",
-        "layout": "triptych",
-        "reset_seen": False,
-    }
-    profile["current_selection"] = current
-    profile["current_selection_committed_at"] = "2026-09-01T00:00:00+00:00"
-    profile["committed_selection_record_keys"] = list(current["record_keys"])
-    replacement = bank.choose_selection(
-        profile,
-        ready,
-        "triptych",
-        "sequential",
-        selection_hold_hours=3,
-        now="2026-09-01T04:00:00+00:00",
-    )
-    assert len(replacement["record_keys"]) == 3
-    assert not set(replacement["record_keys"]) & set(current["record_keys"])
-    assert replacement["reset_seen"] is False
-
-
-def test_the_page_changes_at_every_showing_when_only_the_shown_group_has_a_featured_cover(tmp_path):
+def test_the_page_changes_at_every_showing_whatever_the_tiers_in_the_bank(tmp_path):
     """The state found on the device: 35 discovery covers, and the one featured cover on screen."""
     bank = make_bank(tmp_path)
     document, profile = bank.load_for_data()
@@ -1091,8 +923,32 @@ def test_the_page_changes_at_every_showing_when_only_the_shown_group_has_a_featu
 
     assert all(len(set(group)) == 3 for group in groups)
     assert all(not set(before) & set(after) for before, after in zip(groups, groups[1:]))
-    discovery = [key for group in groups[1:] for key in group if key != shown[0]]
-    assert len(discovery) == len(set(discovery)), "a cover came back while others were still unseen"
+    keys = [key for group in groups[1:] for key in group]
+    assert len(keys) == len(set(keys)), "a cover came back while others were still unseen"
+
+
+def test_random_groups_are_drawn_from_the_whole_bank(tmp_path):
+    bank = make_bank(tmp_path)
+    _document, profile = bank.load_for_data()
+    for index in range(24):
+        publication = f"Random Publication {index}"
+        bank.ingest(
+            profile,
+            source(publication),
+            cover(index + 600, publication=publication, temporal_class="historical",
+                  curation_tier="featured" if index < 4 else "discovery"),
+            cover_image(index + 600),
+            fetched_at="2026-09-01T00:00:00+00:00",
+        )
+    ready = bank.ready_records(profile, prune=False, now="2026-09-01T00:01:00+00:00")
+
+    drawn = [
+        bank.choose_selection(profile, ready, "triptych", "random", selection_hold_hours=3)["record_keys"]
+        for _draw in range(60)
+    ]
+
+    assert all(len(set(keys)) == 3 for keys in drawn)
+    assert {key for keys in drawn for key in keys} == {record["record_key"] for record in ready}
 
 
 def test_a_group_stays_when_the_bank_holds_too_few_other_covers(tmp_path):
@@ -1487,8 +1343,6 @@ def test_non_multiple_epoch_tail_rolls_over_transactionally_without_recent_repea
 
     assert selection["reset_seen"] is True
     assert len(selected) == 3
-    assert [record["curation_tier"] for record in selected].count("featured") == 1
-    assert [record["curation_tier"] for record in selected].count("discovery") == 2
     assert tail_ids.issubset(selected_ids)
     assert selected_ids.isdisjoint(current_ids)
     assert selected_ids.isdisjoint(recent_guard)
@@ -1529,7 +1383,7 @@ def test_non_multiple_epoch_tail_rolls_over_transactionally_without_recent_repea
     assert profile["selection_time_bag_cursor"] == 3
 
 
-def test_tier_short_epoch_tail_combines_with_guarded_new_epoch_candidates(tmp_path):
+def test_the_last_three_unseen_covers_are_shown_before_a_new_epoch(tmp_path):
     bank = make_bank(tmp_path)
     _document, profile = bank.load_for_data()
     records = []
@@ -1588,14 +1442,11 @@ def test_tier_short_epoch_tail_combines_with_guarded_new_epoch_candidates(tmp_pa
     selected = [by_key[record_key] for record_key in selection["record_keys"]]
     selected_ids = {record["cover_id"] for record in selected}
 
-    assert selection["reset_seen"] is True
-    assert [record["curation_tier"] for record in selected].count("featured") == 1
-    assert [record["curation_tier"] for record in selected].count("discovery") == 2
-    assert len(selected_ids & tail_ids) == 2
-    assert selected_ids.isdisjoint(recent_guard)
+    assert selection["reset_seen"] is False
+    assert selected_ids == tail_ids
 
 
-def test_epoch_rollover_moves_on_when_guard_excludes_every_featured_cover(
+def test_epoch_rollover_leaves_out_the_covers_shown_lately(
     tmp_path,
 ):
     bank = make_bank(tmp_path)
